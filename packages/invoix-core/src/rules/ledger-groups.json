@@ -1,0 +1,36 @@
+{
+  "$schema": "https://invoix.app/schemas/ledger-groups.json",
+  "version": "1.0.0",
+  "groups": [
+    { "code": "ASSET", "name": "Assets", "parent_code": null, "is_system": 1 },
+    { "code": "CURR_ASSET", "name": "Current Assets", "parent_code": "ASSET", "is_system": 1 },
+    { "code": "DEBTORS", "name": "Sundry Debtors", "parent_code": "CURR_ASSET", "is_system": 1 },
+    { "code": "CASH", "name": "Cash-in-Hand", "parent_code": "CURR_ASSET", "is_system": 1 },
+    { "code": "BANK", "name": "Bank Accounts", "parent_code": "CURR_ASSET", "is_system": 1 },
+    { "code": "STOCK", "name": "Stock-in-Hand", "parent_code": "CURR_ASSET", "is_system": 1 },
+    { "code": "LOANS_ADV", "name": "Loans & Advances (Asset)", "parent_code": "CURR_ASSET", "is_system": 1 },
+    { "code": "FIXED_ASSET", "name": "Fixed Assets", "parent_code": "ASSET", "is_system": 1 },
+    { "code": "INVESTMENT", "name": "Investments", "parent_code": "ASSET", "is_system": 1 },
+
+    { "code": "LIAB", "name": "Liabilities", "parent_code": null, "is_system": 1 },
+    { "code": "CURR_LIAB", "name": "Current Liabilities", "parent_code": "LIAB", "is_system": 1 },
+    { "code": "CREDITORS", "name": "Sundry Creditors", "parent_code": "CURR_LIAB", "is_system": 1 },
+    { "code": "DUTIES_TAXES", "name": "Duties & Taxes", "parent_code": "CURR_LIAB", "is_system": 1 },
+    { "code": "PROVISIONS", "name": "Provisions", "parent_code": "CURR_LIAB", "is_system": 1 },
+    { "code": "LOANS_LIAB", "name": "Loans (Liability)", "parent_code": "LIAB", "is_system": 1 },
+
+    { "code": "EQUITY", "name": "Equity / Capital", "parent_code": null, "is_system": 1 },
+    { "code": "CAPITAL", "name": "Capital Account", "parent_code": "EQUITY", "is_system": 1 },
+    { "code": "RESERVES", "name": "Reserves & Surplus", "parent_code": "EQUITY", "is_system": 1 },
+
+    { "code": "REVENUE", "name": "Revenue / Income", "parent_code": null, "is_system": 1 },
+    { "code": "SALES_ACC", "name": "Sales Accounts", "parent_code": "REVENUE", "is_system": 1 },
+    { "code": "DIRECT_INC", "name": "Direct Incomes", "parent_code": "REVENUE", "is_system": 1 },
+    { "code": "INDIRECT_INC", "name": "Indirect Incomes", "parent_code": "REVENUE", "is_system": 1 },
+
+    { "code": "EXPENSE", "name": "Expenses", "parent_code": null, "is_system": 1 },
+    { "code": "PURCHASE_ACC", "name": "Purchase Accounts", "parent_code": "EXPENSE", "is_system": 1 },
+    { "code": "DIRECT_EXP", "name": "Direct Expenses", "parent_code": "EXPENSE", "is_system": 1 },
+    { "code": "INDIRECT_EXP", "name": "Indirect Expenses", "parent_code": "EXPENSE", "is_system": 1 }
+  ]
+}

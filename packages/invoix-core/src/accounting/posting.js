@@ -1,0 +1,605 @@
+'use strict';
+
+const { round2, assertBalanced, UnbalancedVoucherError } = require('../util/money');
+const { computeDocumentTax } = require('../vat/gst');
+
+/**
+ * System Voucher Types enum
+ */
+const VoucherTypeKey = {
+  SALES: 'SALES',
+  PURCHASE: 'PURCHASE',
+  RECEIPT: 'RECEIPT',
+  PAYMENT: 'PAYMENT',
+  CONTRA: 'CONTRA',
+  JOURNAL: 'JOURNAL',
+  DEBIT_NOTE: 'DEBIT_NOTE',
+  CREDIT_NOTE: 'CREDIT_NOTE',
+  SALES_ORDER: 'SALES_ORDER',
+  PURCHASE_ORDER: 'PURCHASE_ORDER',
+  DELIVERY_NOTE: 'DELIVERY_NOTE',
+  RECEIPT_NOTE: 'RECEIPT_NOTE',
+  JOB_MATERIAL_IN: 'JOB_MATERIAL_IN',
+  JOB_MATERIAL_OUT: 'JOB_MATERIAL_OUT',
+  PHYSICAL_STOCK: 'PHYSICAL_STOCK',
+  STOCK_JOURNAL: 'STOCK_JOURNAL',
+  PAYROLL: 'PAYROLL',
+  POS: 'POS',
+};
+
+/**
+ * Helper to construct a ledger posting entry
+ */
+function createEntry({
+  companyId,
+  voucherId,
+  ledgerId,
+  partyId = 0,
+  costCentreId = 0,
+  entryDate,
+  narration = '',
+  debit = 0,
+  credit = 0,
+}) {
+  return {
+    company_id: companyId,
+    voucher_id: voucherId,
+    ledger_id: ledgerId,
+    party_id: partyId,
+    cost_centre_id: costCentreId,
+    entry_date: entryDate,
+    narration,
+    debit: round2(debit),
+    credit: round2(credit),
+  };
+}
+
+/**
+ * Double-Entry Posting Engine.
+ * Converts a voucher and its line items into a balanced set of ledger entries.
+ *
+ * @param {Object} voucher - header details (voucher_type, party_id, voucher_date, etc.)
+ * @param {Array} items - line items
+ * @param {Object} context - ledgers mapping, tax unit, godown, rules digest
+ * @returns {{ entries: Array, stockEntries: Array, taxSummary: Object }}
+ */
+function postVoucher(voucher, items = [], context = {}) {
+  const companyId = voucher.company_id || 1;
+  const voucherId = voucher.id || 0;
+  const voucherDate = voucher.voucher_date || new Date().toISOString().slice(0, 10);
+  const typeKey = (voucher.internal_key || voucher.type || 'SALES').toUpperCase();
+  const ledgers = context.ledgers || {};
+
+  const entries = [];
+  const stockEntries = [];
+
+  // Compute GST taxes
+  const taxSummary = computeDocumentTax(items, {
+    taxUnitStateCode: context.taxUnitStateCode || context.taxUnit?.state_code,
+    placeOfSupplyStateCode: voucher.place_of_supply || voucher.place_of_supply_code,
+    isReverseCharge: voucher.is_reverse_charge,
+  });
+
+  const narration = voucher.narration || `${typeKey} ${voucher.voucher_no || ''}`.trim();
+
+  switch (typeKey) {
+    case VoucherTypeKey.SALES:
+    case VoucherTypeKey.POS: {
+      // Sales:
+      // Dr Party (Receivable) / Cash / Bank  [Grand Total]
+      //   Cr Sales Account                   [Taxable Value / Sub Total - Discount]
+      //   Cr Output CGST                     [CGST Total]
+      //   Cr Output SGST                     [SGST Total]
+      //   Cr Output IGST                     [IGST Total]
+      //   Cr Output Cess                     [Cess Total]
+      const debitLedger = typeKey === VoucherTypeKey.POS
+        ? (voucher.payment_ledger_id || ledgers.cash || ledgers.bank || 1)
+        : (voucher.party_ledger_id || ledgers.receivable || voucher.party_id || 2);
+
+      if (taxSummary.grand_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: debitLedger,
+            partyId: voucher.party_id || 0,
+            entryDate: voucherDate,
+            narration,
+            debit: taxSummary.grand_total,
+            credit: 0,
+          })
+        );
+      }
+
+      const salesLedger = voucher.sales_ledger_id || ledgers.sales || 3;
+      if (taxSummary.taxable_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: salesLedger,
+            entryDate: voucherDate,
+            narration: `${narration} - Sales Revenue`,
+            debit: 0,
+            credit: taxSummary.taxable_total,
+          })
+        );
+      }
+
+      // Output Tax entries (only if not reverse charge)
+      if (!taxSummary.is_reverse_charge) {
+        if (taxSummary.cgst_total > 0) {
+          entries.push(
+            createEntry({
+              companyId,
+              voucherId,
+              ledgerId: ledgers.output_cgst || 4,
+              entryDate: voucherDate,
+              narration: 'Output CGST',
+              debit: 0,
+              credit: taxSummary.cgst_total,
+            })
+          );
+        }
+        if (taxSummary.sgst_total > 0) {
+          entries.push(
+            createEntry({
+              companyId,
+              voucherId,
+              ledgerId: ledgers.output_sgst || 5,
+              entryDate: voucherDate,
+              narration: 'Output SGST',
+              debit: 0,
+              credit: taxSummary.sgst_total,
+            })
+          );
+        }
+        if (taxSummary.igst_total > 0) {
+          entries.push(
+            createEntry({
+              companyId,
+              voucherId,
+              ledgerId: ledgers.output_igst || 6,
+              entryDate: voucherDate,
+              narration: 'Output IGST',
+              debit: 0,
+              credit: taxSummary.igst_total,
+            })
+          );
+        }
+        if (taxSummary.cess_total > 0) {
+          entries.push(
+            createEntry({
+              companyId,
+              voucherId,
+              ledgerId: ledgers.output_cess || 7,
+              entryDate: voucherDate,
+              narration: 'Output Cess',
+              debit: 0,
+              credit: taxSummary.cess_total,
+            })
+          );
+        }
+      }
+
+      // Stock movements for Sales
+      for (const item of taxSummary.items) {
+        if (item.product_id || item.item_id) {
+          stockEntries.push({
+            company_id: companyId,
+            voucher_id: voucherId,
+            item_id: item.product_id || item.item_id,
+            godown_id: item.godown_id || voucher.godown_id || 1,
+            batch_id: item.batch_id || 0,
+            entry_date: voucherDate,
+            in_qty: 0,
+            out_qty: item.quantity,
+            in_value: 0,
+            out_value: item.taxable_value,
+          });
+        }
+      }
+      break;
+    }
+
+    case VoucherTypeKey.PURCHASE: {
+      // Purchase:
+      // Dr Purchase Account                  [Taxable Value]
+      // Dr Input CGST                        [CGST Total]
+      // Dr Input SGST                        [SGST Total]
+      // Dr Input IGST                        [IGST Total]
+      // Dr Input Cess                        [Cess Total]
+      //   Cr Party (Payable)                 [Grand Total]
+      const purchaseLedger = voucher.purchase_ledger_id || ledgers.purchase || 8;
+      if (taxSummary.taxable_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: purchaseLedger,
+            entryDate: voucherDate,
+            narration: `${narration} - Purchase Cost`,
+            debit: taxSummary.taxable_total,
+            credit: 0,
+          })
+        );
+      }
+
+      if (taxSummary.cgst_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.input_cgst || 9,
+            entryDate: voucherDate,
+            narration: 'Input CGST',
+            debit: taxSummary.cgst_total,
+            credit: 0,
+          })
+        );
+      }
+      if (taxSummary.sgst_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.input_sgst || 10,
+            entryDate: voucherDate,
+            narration: 'Input SGST',
+            debit: taxSummary.sgst_total,
+            credit: 0,
+          })
+        );
+      }
+      if (taxSummary.igst_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.input_igst || 11,
+            entryDate: voucherDate,
+            narration: 'Input IGST',
+            debit: taxSummary.igst_total,
+            credit: 0,
+          })
+        );
+      }
+      if (taxSummary.cess_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.input_cess || 12,
+            entryDate: voucherDate,
+            narration: 'Input Cess',
+            debit: taxSummary.cess_total,
+            credit: 0,
+          })
+        );
+      }
+
+      const creditLedger = voucher.party_ledger_id || ledgers.payable || voucher.party_id || 13;
+      if (taxSummary.grand_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: creditLedger,
+            partyId: voucher.party_id || 0,
+            entryDate: voucherDate,
+            narration,
+            debit: 0,
+            credit: taxSummary.grand_total,
+          })
+        );
+      }
+
+      // Stock movements for Purchase
+      for (const item of taxSummary.items) {
+        if (item.product_id || item.item_id) {
+          stockEntries.push({
+            company_id: companyId,
+            voucher_id: voucherId,
+            item_id: item.product_id || item.item_id,
+            godown_id: item.godown_id || voucher.godown_id || 1,
+            batch_id: item.batch_id || 0,
+            entry_date: voucherDate,
+            in_qty: item.quantity,
+            out_qty: 0,
+            in_value: item.taxable_value,
+            out_value: 0,
+          });
+        }
+      }
+      break;
+    }
+
+    case VoucherTypeKey.RECEIPT: {
+      // Dr Cash / Bank
+      //   Cr Party (Receivable)
+      const amount = round2(voucher.grand_total || voucher.amount || 0);
+      const bankLedger = voucher.account_ledger_id || ledgers.bank || ledgers.cash || 1;
+      const partyLedger = voucher.party_ledger_id || ledgers.receivable || voucher.party_id || 2;
+
+      entries.push(
+        createEntry({
+          companyId,
+          voucherId,
+          ledgerId: bankLedger,
+          entryDate: voucherDate,
+          narration,
+          debit: amount,
+          credit: 0,
+        }),
+        createEntry({
+          companyId,
+          voucherId,
+          ledgerId: partyLedger,
+          partyId: voucher.party_id || 0,
+          entryDate: voucherDate,
+          narration,
+          debit: 0,
+          credit: amount,
+        })
+      );
+      break;
+    }
+
+    case VoucherTypeKey.PAYMENT: {
+      // Dr Party (Payable)
+      //   Cr Cash / Bank
+      const amount = round2(voucher.grand_total || voucher.amount || 0);
+      const partyLedger = voucher.party_ledger_id || ledgers.payable || voucher.party_id || 13;
+      const bankLedger = voucher.account_ledger_id || ledgers.bank || ledgers.cash || 1;
+
+      entries.push(
+        createEntry({
+          companyId,
+          voucherId,
+          ledgerId: partyLedger,
+          partyId: voucher.party_id || 0,
+          entryDate: voucherDate,
+          narration,
+          debit: amount,
+          credit: 0,
+        }),
+        createEntry({
+          companyId,
+          voucherId,
+          ledgerId: bankLedger,
+          entryDate: voucherDate,
+          narration,
+          debit: 0,
+          credit: amount,
+        })
+      );
+      break;
+    }
+
+    case VoucherTypeKey.CONTRA: {
+      // Transfer between Cash & Bank accounts
+      const amount = round2(voucher.grand_total || voucher.amount || 0);
+      const toLedger = voucher.to_ledger_id || ledgers.bank || 1;
+      const fromLedger = voucher.from_ledger_id || ledgers.cash || 14;
+
+      entries.push(
+        createEntry({
+          companyId,
+          voucherId,
+          ledgerId: toLedger,
+          entryDate: voucherDate,
+          narration,
+          debit: amount,
+          credit: 0,
+        }),
+        createEntry({
+          companyId,
+          voucherId,
+          ledgerId: fromLedger,
+          entryDate: voucherDate,
+          narration,
+          debit: 0,
+          credit: amount,
+        })
+      );
+      break;
+    }
+
+    case VoucherTypeKey.JOURNAL: {
+      // Custom user-selected debit/credit lines
+      for (const line of items) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: line.ledger_id,
+            costCentreId: line.cost_centre_id || 0,
+            partyId: line.party_id || voucher.party_id || 0,
+            entryDate: voucherDate,
+            narration: line.narration || narration,
+            debit: line.debit || 0,
+            credit: line.credit || 0,
+          })
+        );
+      }
+      break;
+    }
+
+    case VoucherTypeKey.CREDIT_NOTE: {
+      // Sales Return or Price Adjustment:
+      // Dr Sales Return / Sales              [Taxable Value]
+      // Dr Output CGST                       [CGST Total]
+      // Dr Output SGST                       [SGST Total]
+      // Dr Output IGST                       [IGST Total]
+      //   Cr Party (Receivable)              [Grand Total]
+      const returnLedger = voucher.sales_ledger_id || ledgers.sales_return || ledgers.sales || 3;
+      if (taxSummary.taxable_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: returnLedger,
+            entryDate: voucherDate,
+            narration: `${narration} - Credit Note Adjustment`,
+            debit: taxSummary.taxable_total,
+            credit: 0,
+          })
+        );
+      }
+      if (taxSummary.cgst_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.output_cgst || 4,
+            entryDate: voucherDate,
+            narration: 'CGST Reversal',
+            debit: taxSummary.cgst_total,
+            credit: 0,
+          })
+        );
+      }
+      if (taxSummary.sgst_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.output_sgst || 5,
+            entryDate: voucherDate,
+            narration: 'SGST Reversal',
+            debit: taxSummary.sgst_total,
+            credit: 0,
+          })
+        );
+      }
+      if (taxSummary.igst_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.output_igst || 6,
+            entryDate: voucherDate,
+            narration: 'IGST Reversal',
+            debit: taxSummary.igst_total,
+            credit: 0,
+          })
+        );
+      }
+      const partyLedger = voucher.party_ledger_id || ledgers.receivable || voucher.party_id || 2;
+      if (taxSummary.grand_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: partyLedger,
+            partyId: voucher.party_id || 0,
+            entryDate: voucherDate,
+            narration,
+            debit: 0,
+            credit: taxSummary.grand_total,
+          })
+        );
+      }
+      break;
+    }
+
+    case VoucherTypeKey.DEBIT_NOTE: {
+      // Purchase Return or Supplier Debit:
+      // Dr Party (Payable)                   [Grand Total]
+      //   Cr Purchase Return / Purchase      [Taxable Value]
+      //   Cr Input CGST                      [CGST Total]
+      //   Cr Input SGST                      [SGST Total]
+      //   Cr Input IGST                      [IGST Total]
+      const partyLedger = voucher.party_ledger_id || ledgers.payable || voucher.party_id || 13;
+      if (taxSummary.grand_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: partyLedger,
+            partyId: voucher.party_id || 0,
+            entryDate: voucherDate,
+            narration,
+            debit: taxSummary.grand_total,
+            credit: 0,
+          })
+        );
+      }
+      const returnLedger = voucher.purchase_ledger_id || ledgers.purchase_return || ledgers.purchase || 8;
+      if (taxSummary.taxable_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: returnLedger,
+            entryDate: voucherDate,
+            narration: `${narration} - Debit Note Adjustment`,
+            debit: 0,
+            credit: taxSummary.taxable_total,
+          })
+        );
+      }
+      if (taxSummary.cgst_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.input_cgst || 9,
+            entryDate: voucherDate,
+            narration: 'Input CGST Reversal',
+            debit: 0,
+            credit: taxSummary.cgst_total,
+          })
+        );
+      }
+      if (taxSummary.sgst_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.input_sgst || 10,
+            entryDate: voucherDate,
+            narration: 'Input SGST Reversal',
+            debit: 0,
+            credit: taxSummary.sgst_total,
+          })
+        );
+      }
+      if (taxSummary.igst_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.input_igst || 11,
+            entryDate: voucherDate,
+            narration: 'Input IGST Reversal',
+            debit: 0,
+            credit: taxSummary.igst_total,
+          })
+        );
+      }
+      break;
+    }
+
+    default: {
+      // For orders / non-financial notes, no financial entries are emitted
+      break;
+    }
+  }
+
+  // Assert double-entry balance: Σ debit === Σ credit to the paisa!
+  if (entries.length > 0) {
+    assertBalanced(entries, { voucherId, typeKey, voucherNo: voucher.voucher_no });
+  }
+
+  return {
+    entries,
+    stockEntries,
+    taxSummary,
+  };
+}
+
+module.exports = {
+  VoucherTypeKey,
+  postVoucher,
+};

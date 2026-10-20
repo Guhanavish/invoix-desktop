@@ -1,0 +1,20 @@
+{
+  "name": "@invoix/core",
+  "version": "1.2.0",
+  "description": "Shared accounting engine, GST tax rules, and statutory compliance for Invoix",
+  "main": "src/index.js",
+  "module": "src/index.js",
+  "private": true,
+  "exports": {
+    ".": "./src/index.js",
+    "./util/money": "./src/util/money.js",
+    "./util/date": "./src/util/date.js",
+    "./util/period": "./src/util/period.js",
+    "./tdl": "./src/tdl/index.js",
+    "./vat/gst": "./src/vat/gst.js",
+    "./accounting/posting": "./src/accounting/posting.js",
+    "./accounting/valuation": "./src/accounting/valuation.js",
+    "./accounting/numbering": "./src/accounting/numbering.js",
+    "./reports/engine": "./src/reports/engine.js"
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "$schema": "https://invoix.app/schemas/reports.json",
+  "version": "1.0.0",
+  "reports": [
+    {
+      "id": "trial-balance",
+      "name": "Trial Balance",
+      "category": "ACCOUNTING",
+      "description": "Double-entry summary of debit and credit balances for all active ledgers",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "balance-sheet",
+      "name": "Balance Sheet",
+      "category": "FINANCIAL",
+      "description": "Statement of financial position: Assets, Liabilities, and Equity",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "profit-and-loss",
+      "name": "Profit & Loss",
+      "category": "FINANCIAL",
+      "description": "Statement of operations: Revenue, Cost of Goods Sold, and Expenses",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "day-book",
+      "name": "Day Book",
+      "category": "TRANSACTION",
+      "description": "Chronological list of all vouchers posted across dates",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "sales-register",
+      "name": "Sales Register",
+      "category": "TRANSACTION",
+      "description": "Party-wise register of all sales invoices with tax breakdown and running totals",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "purchase-register",
+      "name": "Purchase Register",
+      "category": "TRANSACTION",
+      "description": "Party-wise register of all purchase bills and ITC eligibility",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "stock-summary",
+      "name": "Stock Summary",
+      "category": "INVENTORY",
+      "description": "Item, godown, and batch level stock quantities and valuation",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "gstr1",
+      "name": "GSTR-1 Portal Return",
+      "category": "STATUTORY",
+      "description": "GST outward supplies matching portal schema (B2B, B2CL, B2CS, HSN)",
+      "supported_formats": ["json", "csv"]
+    },
+    {
+      "id": "gstr3b",
+      "name": "GSTR-3B Summary",
+      "category": "STATUTORY",
+      "description": "Monthly summary return tables 3.1(a)-13",
+      "supported_formats": ["json", "csv"]
+    }
+  ]
+}
