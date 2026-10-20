@@ -102,4 +102,41 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('update:event', listener);
     return () => ipcRenderer.removeListener('update:event', listener);
   },
+
+  // Full Accounting & Statutory Suite
+  getVoucherTypes: (companyId) => ipcRenderer.invoke('voucherTypes:getAll', companyId),
+  createVoucher: (data) => ipcRenderer.invoke('vouchers:create', data),
+  getVouchers: (filters) => ipcRenderer.invoke('vouchers:getAll', filters),
+  getVoucher: (id) => ipcRenderer.invoke('vouchers:get', id),
+  cancelVoucher: (data) => ipcRenderer.invoke('vouchers:cancel', data),
+
+  getChartOfAccounts: (companyId) => ipcRenderer.invoke('ledgers:getChart', companyId),
+  createLedger: (data) => ipcRenderer.invoke('ledgers:create', data),
+  updateLedger: (id, data) => ipcRenderer.invoke('ledgers:update', { id, data }),
+  deleteLedger: (id) => ipcRenderer.invoke('ledgers:delete', id),
+
+  getGodowns: (companyId) => ipcRenderer.invoke('godowns:getAll', companyId),
+  createGodown: (data) => ipcRenderer.invoke('godowns:create', data),
+  getBatches: (companyId, itemId) => ipcRenderer.invoke('batches:getByItem', { companyId, itemId }),
+
+  getTrialBalance: (data) => ipcRenderer.invoke('reports:trialBalance', data),
+  getDayBook: (data) => ipcRenderer.invoke('reports:dayBook', data),
+
+  getGstr1Report: (data) => ipcRenderer.invoke('returns:gstr1', data),
+  exportGstr1: (data) => ipcRenderer.invoke('returns:gstr1Export', data),
+  getGstr3bReport: (data) => ipcRenderer.invoke('returns:gstr3b', data),
+  reconcileGstr2a: (data) => ipcRenderer.invoke('returns:gstr2aReconcile', data),
+
+  applyEwayBill: (data) => ipcRenderer.invoke('returns:ewaybillApply', data),
+  generateEinvoice: (invoiceId) => ipcRenderer.invoke('returns:einvoiceGenerate', invoiceId),
+
+  importBankStatement: (data) => ipcRenderer.invoke('banking:importStatement', data),
+  getBankStatementLines: (data) => ipcRenderer.invoke('banking:getStatementLines', data),
+  reconcileBank: (data) => ipcRenderer.invoke('banking:reconcile', data),
+
+  importLegacyXml: (data) => ipcRenderer.invoke('interop:importLegacyXml', data),
+  exportLegacyXml: (data) => ipcRenderer.invoke('interop:exportLegacyXml', data),
+
+  syncGetDelta: (data) => ipcRenderer.invoke('sync:getDelta', data),
+  syncApplyDelta: (data) => ipcRenderer.invoke('sync:applyDelta', data),
 });

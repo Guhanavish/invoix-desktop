@@ -1,0 +1,13 @@
+{
+  "$schema": "https://invoix.app/schemas/tax-vat-gcc.json",
+  "version": "1.0.0",
+  "regime": "GCC",
+  "standard_rate": 5.0,
+  "slabs": [
+    { "rate": 0, "name": "Zero Rated (Exports, International Transport, Healthcare, Education)", "category": "ZERO_RATED" },
+    { "rate": 0, "name": "Exempt (Financial Services, Residential Leases)", "category": "EXEMPT" },
+    { "rate": 5.0, "name": "Standard Rate (5%)", "category": "STANDARD" }
+  ],
+  "reverse_charge_applicable": true,
+  "effective_from": "2018-01-01"
+}

@@ -111,8 +111,69 @@ function computeFifoIssue(openLots = [], issueQty = 0) {
   };
 }
 
+class StockValuationEngine {
+  constructor(method = ValuationMethod.WEIGHTED_AVERAGE) {
+    this.method = method;
+    this.balances = new Map();
+  }
+
+  recordInward(itemId, godownId = 0, batchId = 0, qty = 0, rate = 0, date = '', refId = 0) {
+    const key = `${itemId}_${godownId}_${batchId}`;
+    let stock = this.balances.get(key) || { balance_qty: 0, balance_value: 0, avg_rate: 0, lots: [] };
+    const movement = { in_qty: qty, out_qty: 0, rate, in_value: round2(qty * rate) };
+    const result = computeMovingWeightedAverage(stock, movement);
+    stock.balance_qty = result.balance_qty;
+    stock.balance_value = result.balance_value;
+    stock.avg_rate = result.avg_rate;
+    stock.lots.push({ id: refId || Date.now(), qty_available: qty, rate, date });
+    this.balances.set(key, stock);
+    return {
+      balance_qty: stock.balance_qty,
+      balance_value: stock.balance_value,
+      valuation_rate: stock.avg_rate
+    };
+  }
+
+  recordOutward(itemId, godownId = 0, batchId = 0, qty = 0, date = '', refId = 0) {
+    const key = `${itemId}_${godownId}_${batchId}`;
+    let stock = this.balances.get(key) || { balance_qty: 0, balance_value: 0, avg_rate: 0, lots: [] };
+    if (this.method === ValuationMethod.FIFO) {
+      const fifoRes = computeFifoIssue(stock.lots, qty);
+      stock.lots = fifoRes.updated_lots;
+      stock.balance_qty = round2(stock.balance_qty - qty);
+      stock.balance_value = round2(stock.balance_value - fifoRes.total_cost);
+      stock.avg_rate = stock.balance_qty > 0 ? round2(stock.balance_value / stock.balance_qty) : 0;
+      this.balances.set(key, stock);
+      return {
+        cost_of_goods: fifoRes.total_cost,
+        balance_qty: stock.balance_qty,
+        balance_value: stock.balance_value,
+        effective_rate: fifoRes.effective_rate
+      };
+    } else {
+      const movement = { in_qty: 0, out_qty: qty };
+      const result = computeMovingWeightedAverage(stock, movement);
+      stock.balance_qty = result.balance_qty;
+      stock.balance_value = result.balance_value;
+      this.balances.set(key, stock);
+      return {
+        cost_of_goods: result.movement_value,
+        balance_qty: stock.balance_qty,
+        balance_value: stock.balance_value,
+        valuation_rate: result.avg_rate
+      };
+    }
+  }
+
+  getStock(itemId, godownId = 0, batchId = 0) {
+    const key = `${itemId}_${godownId}_${batchId}`;
+    return this.balances.get(key) || { balance_qty: 0, balance_value: 0, avg_rate: 0 };
+  }
+}
+
 module.exports = {
   ValuationMethod,
   computeMovingWeightedAverage,
   computeFifoIssue,
+  StockValuationEngine,
 };

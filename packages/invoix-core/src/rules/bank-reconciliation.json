@@ -1,0 +1,17 @@
+{
+  "$schema": "https://invoix.app/schemas/bank-reconciliation.json",
+  "version": "1.0.0",
+  "scoring": {
+    "exact_amount_weight": 50,
+    "date_match_weight": 25,
+    "reference_match_weight": 15,
+    "party_match_weight": 10,
+    "matched_threshold": 75,
+    "suggested_threshold": 50,
+    "ambiguity_diff_threshold": 5
+  },
+  "tolerances": {
+    "date_window_days": 7,
+    "amount_tolerance": 0.05
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://invoix.app/schemas/tax-tds.json",
+  "version": "1.0.0",
+  "sections": [
+    {
+      "section": "194C",
+      "nature": "Payment to Contractors and Sub-contractors",
+      "rate_individual_huf": 1.0,
+      "rate_others": 2.0,
+      "rate_no_pan": 20.0,
+      "single_threshold": 30000,
+      "aggregate_threshold": 100000,
+      "effective_from": "2010-06-01"
+    },
+    {
+      "section": "194J",
+      "nature": "Fees for Professional or Technical Services",
+      "rate_professional": 10.0,
+      "rate_technical": 2.0,
+      "rate_no_pan": 20.0,
+      "single_threshold": 30000,
+      "aggregate_threshold": 30000,
+      "effective_from": "2020-04-01"
+    },
+    {
+      "section": "194H",
+      "nature": "Commission or Brokerage",
+      "rate": 5.0,
+      "rate_no_pan": 20.0,
+      "single_threshold": 15000,
+      "aggregate_threshold": 15000,
+      "effective_from": "2016-06-01"
+    },
+    {
+      "section": "194I_PLANT",
+      "nature": "Rent for Plant and Machinery",
+      "rate": 2.0,
+      "rate_no_pan": 20.0,
+      "single_threshold": 240000,
+      "aggregate_threshold": 240000,
+      "effective_from": "2019-04-01"
+    },
+    {
+      "section": "194I_LAND",
+      "nature": "Rent for Land, Building or Furniture",
+      "rate": 10.0,
+      "rate_no_pan": 20.0,
+      "single_threshold": 240000,
+      "aggregate_threshold": 240000,
+      "effective_from": "2019-04-01"
+    },
+    {
+      "section": "194Q",
+      "nature": "TDS on Purchase of Goods",
+      "rate": 0.1,
+      "rate_no_pan": 5.0,
+      "single_threshold": 5000000,
+      "aggregate_threshold": 5000000,
+      "effective_from": "2021-07-01"
+    },
+    {
+      "section": "194A",
+      "nature": "Interest other than Interest on Securities",
+      "rate": 10.0,
+      "rate_no_pan": 20.0,
+      "single_threshold": 5000,
+      "aggregate_threshold": 40000,
+      "effective_from": "2019-04-01"
+    }
+  ]
+}

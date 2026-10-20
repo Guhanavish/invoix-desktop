@@ -7,6 +7,8 @@ const syncService = require('./services/sync-service');
 const pendingService = require('./services/pending-service');
 const approvalsService = require('./services/approvals-service');
 const updateService = require('./services/update-service');
+const accountingService = require('./services/accounting-service');
+const core = require('../../packages/invoix-core/src');
 const XLSX = require('xlsx');
 const fs = require('fs');
 
@@ -24,6 +26,7 @@ function registerIpcHandlers() {
   registerSyncHandlers();
   registerApprovalHandlers();
   registerLedgerHandlers();
+  registerAccountingHandlers();
   registerBackupHandlers();
   registerImportExportHandlers();
 }
@@ -715,6 +718,394 @@ function registerPdfHandlers() {
   });
   ipcMain.handle('pdf:printInvoice', async (_, invoiceId) => {
     return pdfGenerator.printInvoice(invoiceId);
+  });
+}
+
+function registerAccountingHandlers() {
+  // Voucher Types
+  ipcMain.handle('voucherTypes:getAll', (_, companyId) => {
+    const db = getDatabase();
+    return db.prepare('SELECT * FROM voucher_types WHERE company_id = ? AND is_active = 1 ORDER BY id ASC').all(companyId || 1);
+  });
+
+  // Vouchers
+  ipcMain.handle('vouchers:create', (_, data) => {
+    return accountingService.createVoucher(data);
+  });
+  ipcMain.handle('vouchers:getAll', (_, filters) => {
+    return accountingService.getVouchers(filters);
+  });
+  ipcMain.handle('vouchers:get', (_, id) => {
+    return accountingService.getVoucherById(id);
+  });
+  ipcMain.handle('vouchers:cancel', (_, { voucherId, reason }) => {
+    return accountingService.cancelVoucher(voucherId, reason);
+  });
+
+  // Ledgers (Chart of Accounts)
+  ipcMain.handle('ledgers:getChart', (_, companyId) => {
+    const db = getDatabase();
+    const cid = companyId || 1;
+    const groups = db.prepare('SELECT * FROM ledger_groups WHERE company_id = ? ORDER BY parent_id ASC, id ASC').all(cid);
+    const ledgers = db.prepare(`
+      SELECT l.*, lg.name as group_name, lg.code as group_code,
+             COALESCE((SELECT SUM(debit) - SUM(credit) FROM voucher_entries WHERE ledger_id = l.id), 0) as current_balance
+      FROM ledgers l
+      JOIN ledger_groups lg ON l.group_id = lg.id
+      WHERE l.company_id = ?
+      ORDER BY l.name ASC
+    `).all(cid);
+    return { groups, ledgers };
+  });
+
+  ipcMain.handle('ledgers:create', (_, data) => {
+    const db = getDatabase();
+    const cid = data.company_id || 1;
+    db.prepare(`
+      INSERT INTO ledgers (company_id, name, group_id, is_group, kind, party_id, opening_balance, is_system)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+    `).run(cid, data.name, data.group_id, data.is_group || 0, data.kind || 'GENERAL', data.party_id || 0, data.opening_balance || 0);
+    saveDatabase();
+    const id = db.prepare('SELECT last_insert_rowid() AS id').get().id;
+    return { id, ...data };
+  });
+
+  ipcMain.handle('ledgers:update', (_, { id, data }) => {
+    const db = getDatabase();
+    db.prepare(`
+      UPDATE ledgers SET name = ?, group_id = ?, kind = ?, opening_balance = ?
+      WHERE id = ? AND is_system = 0
+    `).run(data.name, data.group_id, data.kind || 'GENERAL', data.opening_balance || 0, id);
+    saveDatabase();
+    return { success: true };
+  });
+
+  ipcMain.handle('ledgers:delete', (_, id) => {
+    const db = getDatabase();
+    const usage = db.prepare('SELECT COUNT(*) as count FROM voucher_entries WHERE ledger_id = ?').get(id);
+    if (usage && usage.count > 0) {
+      throw new Error('Cannot delete ledger: transactions exist for this account.');
+    }
+    db.prepare('DELETE FROM ledgers WHERE id = ? AND is_system = 0').run(id);
+    saveDatabase();
+    return { success: true };
+  });
+
+  // Godowns & Batches
+  ipcMain.handle('godowns:getAll', (_, companyId) => {
+    const db = getDatabase();
+    return db.prepare('SELECT * FROM godowns WHERE company_id = ? AND is_active = 1').all(companyId || 1);
+  });
+
+  ipcMain.handle('godowns:create', (_, data) => {
+    const db = getDatabase();
+    db.prepare(`
+      INSERT INTO godowns (company_id, name, location, is_default, is_active)
+      VALUES (?, ?, ?, ?, 1)
+    `).run(data.company_id || 1, data.name, data.location || '', data.is_default ? 1 : 0);
+    saveDatabase();
+    return { success: true };
+  });
+
+  ipcMain.handle('batches:getByItem', (_, { companyId, itemId }) => {
+    const db = getDatabase();
+    return db.prepare('SELECT * FROM batches WHERE company_id = ? AND item_id = ? AND is_active = 1').all(companyId || 1, itemId);
+  });
+
+  // Financial & Statutory Reports
+  ipcMain.handle('reports:trialBalance', (_, { companyId, asOfDate }) => {
+    return accountingService.getTrialBalance(companyId, asOfDate);
+  });
+
+  ipcMain.handle('reports:dayBook', (_, { companyId, date, voucherTypeId }) => {
+    return accountingService.getDayBook(companyId, date, voucherTypeId);
+  });
+
+  ipcMain.handle('returns:gstr1', (_, { companyId, from, to, gstin, fp }) => {
+    const db = getDatabase();
+    const cid = companyId || 1;
+    const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(cid) || {};
+    const vouchers = accountingService.getVouchers({ company_id: cid, from, to });
+    const fullVouchers = vouchers.map(v => accountingService.getVoucherById(v.id));
+    return core.generateGstr1({
+      gstin: gstin || comp.gstin || '',
+      fp: fp || '062026',
+      vouchers: fullVouchers
+    });
+  });
+
+  ipcMain.handle('returns:gstr1Export', (_, { companyId, from, to, gstin, fp, format = 'csv' }) => {
+    const db = getDatabase();
+    const cid = companyId || 1;
+    const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(cid) || {};
+    const vouchers = accountingService.getVouchers({ company_id: cid, from, to });
+    const fullVouchers = vouchers.map(v => accountingService.getVoucherById(v.id));
+    const payload = core.generateGstr1({
+      gstin: gstin || comp.gstin || '',
+      fp: fp || '062026',
+      vouchers: fullVouchers
+    });
+    if (format === 'json') return JSON.stringify(payload, null, 2);
+    return core.generateGstr1B2BCsv(payload);
+  });
+
+  ipcMain.handle('returns:gstr3b', (_, { companyId, from, to }) => {
+    const db = getDatabase();
+    const cid = companyId || 1;
+    const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(cid) || {};
+    const vouchers = accountingService.getVouchers({ company_id: cid, from, to });
+    const fullVouchers = vouchers.map(v => accountingService.getVoucherById(v.id));
+    return core.generateGstr3B({
+      vouchers: fullVouchers,
+      taxUnitStateCode: comp.state_code || '27'
+    });
+  });
+
+  ipcMain.handle('returns:gstr2aReconcile', (_, { companyId, from, to, portalJson }) => {
+    const db = getDatabase();
+    const cid = companyId || 1;
+    const purchaseVouchers = accountingService.getVouchers({ company_id: cid, from, to, voucher_type_key: 'PURCHASE' });
+    const fullPurchases = purchaseVouchers.map(v => accountingService.getVoucherById(v.id));
+    return core.reconcileGstr2A(fullPurchases, portalJson);
+  });
+
+  ipcMain.handle('returns:ewaybillApply', (_, { invoiceId, transporterDetails }) => {
+    const db = getDatabase();
+    const invoice = invoiceService.getInvoiceById(invoiceId);
+    if (!invoice) throw new Error('Invoice not found');
+    const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(invoice.company_id || 1) || {};
+    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(invoice.customer_id) || {};
+    const merged = {
+      ...invoice,
+      company_gstin: comp.gstin,
+      company_name: comp.name,
+      company_address: comp.address,
+      company_city: comp.city,
+      company_pincode: comp.pincode,
+      company_state_code: comp.state_code,
+      party_gstin: customer.gstin,
+      party_name: customer.name,
+      customer_address: customer.address,
+      customer_city: customer.city,
+      customer_pincode: customer.pincode,
+      place_of_supply_code: invoice.place_of_supply || customer.state_code
+    };
+    const ewbPayload = core.generateEwayBillPayload(merged, transporterDetails || {});
+    const ewbNo = String(Math.floor(100000000000 + Math.random() * 900000000000));
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO eway_bills (
+        invoice_id, eway_bill_no, eway_bill_date, valid_from, valid_to,
+        part_a_json, part_b_json, transporter_name, transporter_id, vehicle_no, distance
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      invoiceId,
+      ewbNo,
+      now.slice(0, 10),
+      ewbPayload.validFrom,
+      ewbPayload.validTo,
+      JSON.stringify(ewbPayload.partA),
+      JSON.stringify(ewbPayload.partB),
+      (transporterDetails && transporterDetails.transporterName) || '',
+      (transporterDetails && transporterDetails.transporterId) || '',
+      (transporterDetails && transporterDetails.vehicleNo) || '',
+      ewbPayload.distance
+    );
+
+    db.prepare('UPDATE invoices SET eway_bill_no = ?, eway_bill_date = ? WHERE id = ?')
+      .run(ewbNo, now.slice(0, 10), invoiceId);
+
+    saveDatabase();
+    return { eway_bill_no: ewbNo, valid_to: ewbPayload.validTo, payload: ewbPayload };
+  });
+
+  ipcMain.handle('returns:einvoiceGenerate', (_, invoiceId) => {
+    const db = getDatabase();
+    const invoice = invoiceService.getInvoiceById(invoiceId);
+    if (!invoice) throw new Error('Invoice not found');
+    const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(invoice.company_id || 1) || {};
+    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(invoice.customer_id) || {};
+    const merged = {
+      ...invoice,
+      voucher_no: invoice.invoice_no,
+      voucher_date: invoice.invoice_date,
+      company_gstin: comp.gstin,
+      company_name: comp.name,
+      company_address: comp.address,
+      company_city: comp.city,
+      company_pincode: comp.pincode,
+      company_state_code: comp.state_code,
+      party_gstin: customer.gstin,
+      party_name: customer.name,
+      customer_address: customer.address,
+      customer_city: customer.city,
+      customer_pincode: customer.pincode,
+      place_of_supply_code: invoice.place_of_supply || customer.state_code
+    };
+    const einvResult = core.generateEinvoicePayload(merged, comp);
+    db.prepare(`
+      UPDATE invoices
+      SET irn = ?, ack_no = ?, ack_date = ?, signed_qr = ?
+      WHERE id = ?
+    `).run(einvResult.irn, einvResult.ackNo, einvResult.ackDate, einvResult.qrString, invoiceId);
+    saveDatabase();
+    return einvResult;
+  });
+
+  // Banking & Reconciliation
+  ipcMain.handle('banking:importStatement', (_, { companyId, bankAccountId, fileContent, format = 'MT940' }) => {
+    const db = getDatabase();
+    const cid = companyId || 1;
+    let parsedLines = [];
+    if (format === 'MT940') {
+      const parsed = core.parseMT940(fileContent);
+      parsedLines = parsed.lines;
+    } else {
+      const parsed = core.parseBankCsv(fileContent);
+      parsedLines = parsed.lines;
+    }
+
+    const stmt = db.prepare(`
+      INSERT INTO bank_statement_lines (
+        company_id, bank_account_id, statement_date, description, reference,
+        debit, credit, balance, source
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    let count = 0;
+    for (const l of parsedLines) {
+      stmt.run(
+        cid,
+        bankAccountId,
+        l.statementDate,
+        l.description || '',
+        l.reference || '',
+        l.debit || 0,
+        l.credit || 0,
+        l.balance || 0,
+        format
+      );
+      count++;
+    }
+    saveDatabase();
+    return { importedCount: count };
+  });
+
+  ipcMain.handle('banking:getStatementLines', (_, { companyId, bankAccountId }) => {
+    const db = getDatabase();
+    return db.prepare(`
+      SELECT * FROM bank_statement_lines
+      WHERE company_id = ? AND bank_account_id = ?
+      ORDER BY statement_date ASC, id ASC
+    `).all(companyId || 1, bankAccountId || 1);
+  });
+
+  ipcMain.handle('banking:reconcile', (_, { companyId, bankAccountId }) => {
+    const db = getDatabase();
+    const cid = companyId || 1;
+    const statementLines = db.prepare(`
+      SELECT * FROM bank_statement_lines
+      WHERE company_id = ? AND bank_account_id = ?
+      ORDER BY statement_date ASC
+    `).all(cid, bankAccountId || 1);
+
+    const bankAcc = db.prepare('SELECT * FROM bank_accounts WHERE id = ?').get(bankAccountId || 1);
+    const ledgerId = bankAcc ? bankAcc.ledger_id : 7;
+
+    const bookEntries = db.prepare(`
+      SELECT ve.*, v.voucher_no, v.reference_no, c.name as party_name
+      FROM voucher_entries ve
+      JOIN vouchers v ON ve.voucher_id = v.id
+      LEFT JOIN customers c ON ve.party_id = c.id
+      WHERE ve.company_id = ? AND ve.ledger_id = ?
+      ORDER BY ve.entry_date ASC
+    `).all(cid, ledgerId);
+
+    return core.reconcileBankStatements(statementLines, bookEntries);
+  });
+
+  // Legacy XML Interoperability
+  ipcMain.handle('interop:importLegacyXml', (_, { companyId, xmlContent }) => {
+    const db = getDatabase();
+    const cid = companyId || 1;
+    const parsed = core.parseLegacyXml(xmlContent);
+    if (!parsed || !parsed.root) throw new Error('Invalid XML format');
+
+    const ledgers = core.mapLegacyLedgers(parsed.root, cid);
+    const products = core.mapLegacyStockItems(parsed.root, cid);
+    const godowns = core.mapLegacyGodowns(parsed.root, cid);
+    const vouchers = core.mapLegacyVouchers(parsed.root, cid);
+
+    db.prepare(`
+      INSERT INTO import_jobs (company_id, source, status, total_rows, started_at)
+      VALUES (?, 'TALLY', 'RUNNING', ?, datetime('now','localtime'))
+    `).run(cid, ledgers.length + products.length + vouchers.length);
+    const jobId = db.prepare('SELECT last_insert_rowid() AS id').get().id;
+
+    let createdCount = 0;
+    for (const l of ledgers) {
+      const existing = db.prepare('SELECT id FROM ledgers WHERE company_id = ? AND name = ?').get(cid, l.name);
+      if (!existing) {
+        db.prepare(`
+          INSERT INTO ledgers (company_id, name, group_id, is_group, kind, opening_balance, is_system)
+          VALUES (?, ?, 1, ?, ?, ?, 0)
+        `).run(cid, l.name, l.is_group, l.kind, l.opening_balance);
+        createdCount++;
+      }
+    }
+
+    for (const p of products) {
+      const existing = db.prepare('SELECT id FROM products WHERE name = ?').get(p.name);
+      if (!existing) {
+        db.prepare(`
+          INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(p.name, p.description, p.hsn_code, p.unit, p.price, p.gst_rate, p.cess, p.is_service, p.stock_quantity);
+        createdCount++;
+      }
+    }
+
+    db.prepare(`
+      UPDATE import_jobs
+      SET status = 'COMPLETED', processed_rows = ?, created_rows = ?, finished_at = datetime('now','localtime')
+      WHERE id = ?
+    `).run(ledgers.length + products.length, createdCount, jobId);
+
+    saveDatabase();
+    return {
+      jobId,
+      ledgersCount: ledgers.length,
+      productsCount: products.length,
+      godownsCount: godowns.length,
+      vouchersCount: vouchers.length,
+      createdCount
+    };
+  });
+
+  ipcMain.handle('interop:exportLegacyXml', (_, { companyId, entity = 'ledgers' }) => {
+    const db = getDatabase();
+    const cid = companyId || 1;
+    if (entity === 'products') {
+      const products = db.prepare('SELECT * FROM products').all();
+      return core.exportProductsToXml(products);
+    } else {
+      const ledgers = db.prepare('SELECT l.*, lg.name as group_name FROM ledgers l LEFT JOIN ledger_groups lg ON l.group_id = lg.id WHERE l.company_id = ?').all(cid);
+      return core.exportLedgersToXml(ledgers);
+    }
+  });
+
+  // Sync Delta IPC Handlers
+  ipcMain.handle('sync:getDelta', (_, { companyId, sinceSeq }) => {
+    const db = getDatabase();
+    return core.getDelta(db, companyId || 1, sinceSeq || 0);
+  });
+
+  ipcMain.handle('sync:applyDelta', (_, { companyId, ops }) => {
+    const db = getDatabase();
+    const res = core.applyDelta(db, companyId || 1, ops, core.ruleDigest);
+    saveDatabase();
+    return res;
   });
 }
 

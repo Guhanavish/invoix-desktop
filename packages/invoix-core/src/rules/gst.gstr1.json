@@ -1,0 +1,49 @@
+{
+  "$schema": "https://invoix.app/schemas/gst-gstr1.json",
+  "version": "GST3.0.4",
+  "tables": {
+    "b2b": {
+      "name": "4A, 4B, 4C, 6B, 6C - B2B Invoices",
+      "requires_recipient_gstin": true,
+      "voucher_types": ["SALES", "POS"],
+      "customer_type": "REGISTERED"
+    },
+    "b2cl": {
+      "name": "5A, 5B - B2C Large Invoices",
+      "requires_recipient_gstin": false,
+      "voucher_types": ["SALES", "POS"],
+      "customer_type": "UNREGISTERED",
+      "interstate_only": true,
+      "threshold_amount": 250000
+    },
+    "b2cs": {
+      "name": "7 - B2C Small Invoices",
+      "requires_recipient_gstin": false,
+      "voucher_types": ["SALES", "POS"],
+      "customer_type": "UNREGISTERED",
+      "aggregate_by": ["pos", "rate"]
+    },
+    "cdnr": {
+      "name": "9B - Credit / Debit Notes (Registered)",
+      "requires_recipient_gstin": true,
+      "voucher_types": ["CREDIT_NOTE", "DEBIT_NOTE"],
+      "customer_type": "REGISTERED"
+    },
+    "cdnur": {
+      "name": "9B - Credit / Debit Notes (Unregistered)",
+      "requires_recipient_gstin": false,
+      "voucher_types": ["CREDIT_NOTE", "DEBIT_NOTE"],
+      "customer_type": "UNREGISTERED"
+    },
+    "exp": {
+      "name": "6A - Exports",
+      "supply_types": ["EXPORT_WP", "EXPORT_WOP"]
+    },
+    "hsn": {
+      "name": "12 - HSN-wise Summary of Outward Supplies"
+    },
+    "doc_issue": {
+      "name": "13 - Documents Issued during the tax period"
+    }
+  }
+}

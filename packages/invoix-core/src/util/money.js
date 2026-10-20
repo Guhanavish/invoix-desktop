@@ -74,6 +74,16 @@ class UnbalancedVoucherError extends Error {
   }
 }
 
+function isBalanced(entries) {
+  let sumDebitPaise = 0;
+  let sumCreditPaise = 0;
+  for (const entry of entries) {
+    sumDebitPaise += toPaise(entry.debit || 0);
+    sumCreditPaise += toPaise(entry.credit || 0);
+  }
+  return sumDebitPaise === sumCreditPaise;
+}
+
 function assertBalanced(entries, voucherContext = {}) {
   let sumDebitPaise = 0;
   let sumCreditPaise = 0;
@@ -104,5 +114,6 @@ module.exports = {
   formatPaise,
   formatRupees,
   UnbalancedVoucherError,
+  isBalanced,
   assertBalanced,
 };

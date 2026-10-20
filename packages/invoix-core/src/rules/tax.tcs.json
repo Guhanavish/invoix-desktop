@@ -1,0 +1,38 @@
+{
+  "$schema": "https://invoix.app/schemas/tax-tcs.json",
+  "version": "1.0.0",
+  "sections": [
+    {
+      "section": "206C(1H)",
+      "nature": "TCS on Sale of Goods above 50 Lakhs",
+      "rate": 0.1,
+      "rate_no_pan": 1.0,
+      "threshold": 5000000,
+      "effective_from": "2020-10-01"
+    },
+    {
+      "section": "206C(1F)",
+      "nature": "Sale of Motor Vehicle exceeding 10 Lakhs",
+      "rate": 1.0,
+      "rate_no_pan": 5.0,
+      "threshold": 1000000,
+      "effective_from": "2016-06-01"
+    },
+    {
+      "section": "206C(1)",
+      "nature": "Scrap Sale",
+      "rate": 1.0,
+      "rate_no_pan": 5.0,
+      "threshold": 0,
+      "effective_from": "2012-07-01"
+    },
+    {
+      "section": "206C(1G)",
+      "nature": "Remittance under LRS / Overseas Tour Package",
+      "rate": 5.0,
+      "rate_no_pan": 20.0,
+      "threshold": 700000,
+      "effective_from": "2020-10-01"
+    }
+  ]
+}

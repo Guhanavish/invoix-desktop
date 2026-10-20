@@ -1,0 +1,10 @@
+{
+  "$schema": "https://invoix.app/schemas/tax-excise.json",
+  "version": "1.0.0",
+  "duties": [
+    { "code": "BED", "name": "Basic Excise Duty", "rate": 12.5, "valuation_method": "BASED_ON_PURCHASE" },
+    { "code": "NCCD", "name": "National Calamity Contingent Duty", "rate": 1.0, "valuation_method": "BASED_ON_PURCHASE" },
+    { "code": "SAED", "name": "Special Additional Excise Duty", "rate": 0, "valuation_method": "TRANSACTION_VALUE" }
+  ],
+  "effective_from": "2017-07-01"
+}

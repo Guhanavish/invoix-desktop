@@ -20,6 +20,10 @@ class RuleRegistry {
     this.rules.set(key, ruleDef);
   }
 
+  listRules() {
+    return Array.from(this.rules.keys()).sort();
+  }
+
   get(key) {
     return this.rules.get(key) || null;
   }

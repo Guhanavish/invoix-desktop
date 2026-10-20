@@ -1,0 +1,65 @@
+{
+  "$schema": "https://invoix.app/schemas/gst-gstr3b.json",
+  "version": "1.0.0",
+  "tables": {
+    "3.1_a": {
+      "desc": "Outward taxable supplies (other than zero rated, nil rated and exempted)",
+      "voucher_types": ["SALES", "POS", "DEBIT_NOTE", "CREDIT_NOTE"],
+      "filter": "supply_type = 'TAXABLE' AND is_reverse_charge = 0"
+    },
+    "3.1_b": {
+      "desc": "Outward taxable supplies (zero rated)",
+      "voucher_types": ["SALES", "DEBIT_NOTE", "CREDIT_NOTE"],
+      "filter": "supply_type IN ('EXPORT_WP', 'EXPORT_WOP', 'SEZWP', 'SEWOP')"
+    },
+    "3.1_c": {
+      "desc": "Other outward supplies (nil rated, exempted)",
+      "voucher_types": ["SALES", "DEBIT_NOTE", "CREDIT_NOTE"],
+      "filter": "supply_type IN ('NIL_RATED', 'EXEMPTED')"
+    },
+    "3.1_d": {
+      "desc": "Inward supplies liable to reverse charge",
+      "voucher_types": ["PURCHASE", "DEBIT_NOTE", "CREDIT_NOTE"],
+      "filter": "is_reverse_charge = 1"
+    },
+    "3.1_e": {
+      "desc": "Non-GST outward supplies",
+      "voucher_types": ["SALES"],
+      "filter": "supply_type = 'NON_GST'"
+    },
+    "4_A_1": {
+      "desc": "ITC Available - Import of goods",
+      "filter": "supply_type = 'IMPORT_GOODS'"
+    },
+    "4_A_2": {
+      "desc": "ITC Available - Import of services",
+      "filter": "supply_type = 'IMPORT_SERVICES'"
+    },
+    "4_A_3": {
+      "desc": "ITC Available - Inward supplies liable to reverse charge",
+      "filter": "is_reverse_charge = 1"
+    },
+    "4_A_4": {
+      "desc": "ITC Available - Inward supplies from ISD",
+      "filter": "supply_type = 'ISD'"
+    },
+    "4_A_5": {
+      "desc": "ITC Available - All other ITC",
+      "voucher_types": ["PURCHASE"],
+      "filter": "is_reverse_charge = 0 AND supply_type NOT IN ('IMPORT_GOODS', 'IMPORT_SERVICES', 'ISD')"
+    },
+    "4_B_1": {
+      "desc": "ITC Reversed - As per rules 38, 42 & 43 of CGST Rules and section 17(5)",
+      "filter": "itc_reversal = 1"
+    },
+    "4_B_2": {
+      "desc": "ITC Reversed - Others",
+      "filter": "itc_reversal_other = 1"
+    },
+    "5": {
+      "desc": "Values of exempt, nil-rated and non-GST inward supplies",
+      "voucher_types": ["PURCHASE"],
+      "filter": "supply_type IN ('NIL_RATED', 'EXEMPTED', 'NON_GST')"
+    }
+  }
+}

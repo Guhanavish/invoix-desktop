@@ -1,0 +1,16 @@
+{
+  "$schema": "https://invoix.app/schemas/tax-rcm.json",
+  "version": "1.0.0",
+  "categories": [
+    { "code": "GTA", "name": "Goods Transport Agency Services", "rate": 5, "notification": "13/2017-CT(R)" },
+    { "code": "LEGAL", "name": "Legal Services by Advocate / Arbitral Tribunal", "rate": 18, "notification": "13/2017-CT(R)" },
+    { "code": "SPONSORSHIP", "name": "Sponsorship Services to Body Corporate", "rate": 18, "notification": "13/2017-CT(R)" },
+    { "code": "DIRECTOR_FEE", "name": "Services by Company Director", "rate": 18, "notification": "13/2017-CT(R)" },
+    { "code": "INSURANCE_AGENT", "name": "Services by Insurance Agent", "rate": 18, "notification": "13/2017-CT(R)" },
+    { "code": "RECOVERY_AGENT", "name": "Services by Recovery Agent", "rate": 18, "notification": "13/2017-CT(R)" },
+    { "code": "SECURITY", "name": "Security Personnel Services", "rate": 18, "notification": "29/2018-CT(R)" },
+    { "code": "MOTOR_VEHICLE_RENT", "name": "Renting of Motor Vehicle with Operator", "rate": 5, "notification": "22/2019-CT(R)" },
+    { "code": "UNREGISTERED_9_4", "name": "Inward Supplies from Unregistered Supplier under Sec 9(4)", "rate": 18, "notification": "07/2019-CT(R)" }
+  ],
+  "effective_from": "2017-07-01"
+}

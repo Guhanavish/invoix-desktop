@@ -1,0 +1,20 @@
+{
+  "$schema": "https://invoix.app/schemas/numbering.json",
+  "version": "1.0.0",
+  "defaults": {
+    "style": "AUTO",
+    "padding": 4,
+    "restart_frequency": "ANNUAL"
+  },
+  "voucher_rules": {
+    "SALES": { "prefix": "INV-", "suffix": "", "padding": 4 },
+    "PURCHASE": { "prefix": "PUR-", "suffix": "", "padding": 4 },
+    "RECEIPT": { "prefix": "REC-", "suffix": "", "padding": 4 },
+    "PAYMENT": { "prefix": "PAY-", "suffix": "", "padding": 4 },
+    "CONTRA": { "prefix": "CON-", "suffix": "", "padding": 4 },
+    "JOURNAL": { "prefix": "JRN-", "suffix": "", "padding": 4 },
+    "DEBIT_NOTE": { "prefix": "DN-", "suffix": "", "padding": 4 },
+    "CREDIT_NOTE": { "prefix": "CN-", "suffix": "", "padding": 4 },
+    "POS": { "prefix": "POS-", "suffix": "", "padding": 5 }
+  }
+}

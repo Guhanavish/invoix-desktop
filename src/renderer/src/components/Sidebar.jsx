@@ -1,11 +1,12 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Users, Package, FileText, FilePlus, BookOpen, BarChart3, Settings, Repeat, ShieldCheck } from 'lucide-react';
+import { LayoutDashboard, Users, Package, FileText, FilePlus, BookOpen, BarChart3, Settings, Repeat, ShieldCheck, Scale } from 'lucide-react';
 
 const topMenu = [
   { text: 'Dashboard', icon: LayoutDashboard, path: '/' },
   { text: 'Invoices', icon: FileText, path: '/invoices' },
   { text: 'New Invoice', icon: FilePlus, path: '/invoices/new' },
+  { text: 'Accounting', icon: Scale, path: '/accounting' },
   { text: 'Ledger', icon: BookOpen, path: '/ledger' },
   { text: 'GST Reports', icon: BarChart3, path: '/gst-reports' },
   { text: 'Customers', icon: Users, path: '/customers' },

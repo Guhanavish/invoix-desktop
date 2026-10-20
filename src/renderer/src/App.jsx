@@ -9,6 +9,7 @@ import Invoices from './pages/Invoices';
 import NewInvoice from './pages/NewInvoice';
 import InvoiceView from './pages/InvoiceView';
 import Ledger from './pages/Ledger';
+import Accounting from './pages/Accounting';
 import GstReports from './pages/GstReports';
 import Approvals from './pages/Approvals';
 import Settings from './pages/Settings';
@@ -46,6 +47,7 @@ export default function App() {
           <Route path="invoices/new" element={<NewInvoice />} />
           <Route path="invoices/:id" element={<InvoiceView />} />
           <Route path="ledger" element={<Ledger />} />
+          <Route path="accounting" element={<Accounting />} />
           <Route path="gst-reports" element={<GstReports />} />
           <Route path="approvals" element={<Approvals />} />
           <Route path="settings" element={<Settings />} />

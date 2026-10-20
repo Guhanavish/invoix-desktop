@@ -1,0 +1,18 @@
+{
+  "$schema": "https://invoix.app/schemas/gst-gstr2a-reconciliation.json",
+  "version": "1.0.0",
+  "matching_criteria": {
+    "keys": ["supplier_gstin", "invoice_no"],
+    "date_tolerance_days": 3,
+    "taxable_value_tolerance": 1.0,
+    "tax_amount_tolerance": 1.0
+  },
+  "statuses": [
+    { "code": "MATCHED", "description": "Exact or within tolerance match between 2A/2B and Invoix books" },
+    { "code": "VALUE_DIFFERS", "description": "Supplier GSTIN and invoice number match, but taxable value or tax amounts differ" },
+    { "code": "DATE_DIFFERS", "description": "Supplier and invoice number match, but date is beyond tolerance window" },
+    { "code": "MISSING_IN_2A", "description": "Present in Invoix purchase vouchers, but supplier has not filed in GSTR-1 (missing in 2A/2B)" },
+    { "code": "MISSING_IN_INVOIX", "description": "Appears in GSTR-2A/2B portal return, but not recorded in Invoix books" },
+    { "code": "DUPLICATE", "description": "Multiple matches found for the same invoice" }
+  ]
+}

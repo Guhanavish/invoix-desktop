@@ -599,7 +599,25 @@ function postVoucher(voucher, items = [], context = {}) {
   };
 }
 
+function postSalesVoucher(voucher, items, options = {}) {
+  const result = postVoucher({ ...voucher, type: VoucherTypeKey.SALES }, items, options);
+  return result.entries;
+}
+
+function postReceiptVoucher(voucher, amount, options = {}) {
+  const result = postVoucher({ ...voucher, type: VoucherTypeKey.RECEIPT, grand_total: amount }, [], options);
+  return result.entries;
+}
+
+function postPaymentVoucher(voucher, amount, options = {}) {
+  const result = postVoucher({ ...voucher, type: VoucherTypeKey.PAYMENT, grand_total: amount }, [], options);
+  return result.entries;
+}
+
 module.exports = {
   VoucherTypeKey,
   postVoucher,
+  postSalesVoucher,
+  postReceiptVoucher,
+  postPaymentVoucher,
 };
