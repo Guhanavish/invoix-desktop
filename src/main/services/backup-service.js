@@ -45,7 +45,9 @@ function exportCompany(companyId, filePath) {
   return { success: true, filePath: zipPath, companyName: company.name };
 }
 
-function importCompany(filePath) {
+function importCompany(filePath, options = {}) {
+  const { overwriteConflicts = false } = options;
+  const conflicts = [];
   let backup;
 
   if (filePath.toLowerCase().endsWith('.zip')) {
@@ -102,12 +104,32 @@ function importCompany(filePath) {
     ).get(c.name, c.gstin || '', c.gstin || '');
     if (existing) {
       customerIdMap[c.id] = existing.id;
-      // Update if any field differs
       const fields = ['name', 'gstin', 'address', 'city', 'state', 'state_code', 'pincode', 'phone', 'email'];
-      const updates = fields.filter(f => String(existing[f] ?? '') !== String(c[f] ?? ''));
+      const updates = [];
+      for (const f of fields) {
+        const existVal = String(existing[f] ?? '').trim();
+        const incomingVal = String(c[f] ?? '').trim();
+        if (incomingVal && incomingVal !== existVal) {
+          if (!existVal) {
+            updates.push({ field: f, value: c[f] ?? '' });
+          } else {
+            conflicts.push({
+              entity: 'customer',
+              id: existing.id,
+              name: existing.name,
+              field: f,
+              existingValue: existing[f],
+              incomingValue: c[f],
+            });
+            if (overwriteConflicts) {
+              updates.push({ field: f, value: c[f] ?? '' });
+            }
+          }
+        }
+      }
       if (updates.length > 0) {
-        const setClause = updates.map(f => `${f} = ?`).join(', ');
-        const vals = updates.map(f => c[f] ?? '');
+        const setClause = updates.map(u => `${u.field} = ?`).join(', ');
+        const vals = updates.map(u => u.value);
         db.prepare(`UPDATE customers SET ${setClause} WHERE id = ?`).run(...vals, existing.id);
       }
     } else {
@@ -129,11 +151,32 @@ function importCompany(filePath) {
     ).get(p.name);
     if (existing) {
       productIdMap[p.id] = existing.id;
-      const fields = ['name', 'description', 'hsn_code', 'unit', 'price', 'gst_rate', 'cess', 'is_service'];
-      const updates = fields.filter(f => String(existing[f] ?? '') !== String(p[f] ?? ''));
+      const fields = ['description', 'hsn_code', 'unit', 'price', 'gst_rate', 'cess', 'is_service'];
+      const updates = [];
+      for (const f of fields) {
+        const existVal = String(existing[f] ?? '').trim();
+        const incomingVal = String(p[f] ?? '').trim();
+        if (incomingVal && incomingVal !== existVal) {
+          if (!existVal || existVal === '0') {
+            updates.push({ field: f, value: p[f] ?? '' });
+          } else {
+            conflicts.push({
+              entity: 'product',
+              id: existing.id,
+              name: existing.name,
+              field: f,
+              existingValue: existing[f],
+              incomingValue: p[f],
+            });
+            if (overwriteConflicts) {
+              updates.push({ field: f, value: p[f] ?? '' });
+            }
+          }
+        }
+      }
       if (updates.length > 0) {
-        const setClause = updates.map(f => `${f} = ?`).join(', ');
-        const vals = updates.map(f => p[f] ?? '');
+        const setClause = updates.map(u => `${u.field} = ?`).join(', ');
+        const vals = updates.map(u => u.value);
         db.prepare(`UPDATE products SET ${setClause} WHERE id = ?`).run(...vals, existing.id);
       }
     } else {
@@ -228,6 +271,7 @@ function importCompany(filePath) {
     invoicesRestored: backup.invoices ? backup.invoices.length : 0,
     customersRestored: backup.customers ? backup.customers.length : 0,
     productsRestored: backup.products ? backup.products.length : 0,
+    conflicts,
   };
 }
 

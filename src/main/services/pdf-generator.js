@@ -1,4 +1,4 @@
-﻿const { getDatabase } = require('../database');
+const { getDatabase } = require('../database');
 const PdfPrinter = require('pdfmake');
 const path = require('path');
 const os = require('os');
@@ -13,14 +13,60 @@ function formatDate(dateStr) {
 }
 
 const winFontsDir = 'C:\\Windows\\Fonts';
-const fonts = {
-  Arial: {
-    normal: path.join(winFontsDir, 'arial.ttf'),
-    bold: path.join(winFontsDir, 'arialbd.ttf'),
-    italics: path.join(winFontsDir, 'ariali.ttf'),
-    bolditalics: path.join(winFontsDir, 'arialbi.ttf'),
-  },
-};
+let fonts = {};
+let defaultFont = 'Arial';
+
+const hasWinArial = fs.existsSync(path.join(winFontsDir, 'arial.ttf'));
+if (hasWinArial) {
+  fonts = {
+    Arial: {
+      normal: path.join(winFontsDir, 'arial.ttf'),
+      bold: path.join(winFontsDir, 'arialbd.ttf'),
+      italics: path.join(winFontsDir, 'ariali.ttf'),
+      bolditalics: path.join(winFontsDir, 'arialbi.ttf'),
+    },
+  };
+  defaultFont = 'Arial';
+} else {
+  try {
+    const vfs = require('pdfmake/build/vfs_fonts.js');
+    const getFont = (name) => {
+      const data = (vfs && vfs[name]) || (vfs && vfs.pdfMake && vfs.pdfMake.vfs && vfs.pdfMake.vfs[name]);
+      return data ? Buffer.from(data, 'base64') : null;
+    };
+    const robotoRegular = getFont('Roboto-Regular.ttf');
+    const robotoMedium = getFont('Roboto-Medium.ttf') || robotoRegular;
+    const robotoItalic = getFont('Roboto-Italic.ttf') || robotoRegular;
+    const robotoMediumItalic = getFont('Roboto-MediumItalic.ttf') || robotoItalic;
+
+    if (robotoRegular) {
+      fonts = {
+        Roboto: {
+          normal: robotoRegular,
+          bold: robotoMedium,
+          italics: robotoItalic,
+          bolditalics: robotoMediumItalic,
+        },
+      };
+      defaultFont = 'Roboto';
+    }
+  } catch (e) {
+    console.warn('[pdf-generator] Could not load vfs fallback fonts:', e.message);
+  }
+}
+
+if (!fonts[defaultFont]) {
+  fonts = {
+    Helvetica: {
+      normal: 'Helvetica',
+      bold: 'Helvetica-Bold',
+      italics: 'Helvetica-Oblique',
+      bolditalics: 'Helvetica-BoldOblique',
+    },
+  };
+  defaultFont = 'Helvetica';
+}
+
 const printer = new PdfPrinter(fonts);
 
 function getPdfDir(company) {
@@ -336,24 +382,44 @@ function generateInvoice(invoiceId) {
       { text: `Amount Chargeable (in words): ${invoice.amount_in_words || ''}`, style: 'amountWords', margin: [0, 8, 0, 6] },
   ];
 
+  const isInterState = Number(invoice.igst_total) > 0;
   const secTax = [
-      ...(invoice.cgst_total > 0 || invoice.igst_total > 0 ? [
+      ...(Number(invoice.cgst_total) > 0 || Number(invoice.igst_total) > 0 ? [
         { text: '', margin: [0, 2] },
         {
           table: {
-            widths: ['*', 50, 50, 50],
-            body: [
+            widths: isInterState ? ['*', 60, 50, 70, 70] : ['*', 55, 45, 55, 55, 60],
+            body: isInterState ? [
               [
-                { text: 'Tax Details', style: 'tableHeaderText', alignment: 'center' },
+                { text: 'Tax Details', style: 'tableHeaderText', alignment: 'left' },
+                { text: 'HSN/SAC', style: 'tableHeaderText', alignment: 'center' },
                 { text: 'Rate', style: 'tableHeaderText', alignment: 'center' },
-                { text: 'Amount', style: 'tableHeaderText', alignment: 'right' },
-                { text: 'Total', style: 'tableHeaderText', alignment: 'right' },
+                { text: 'IGST Amount', style: 'tableHeaderText', alignment: 'right' },
+                { text: 'Total Tax', style: 'tableHeaderText', alignment: 'right' },
               ],
               ...items.map((item) => [
                 { text: item.description, style: 'cellText' },
+                { text: item.hsn_code || '-', style: 'cellText', alignment: 'center' },
                 { text: `${item.gst_rate}%`, style: 'cellText', alignment: 'center' },
-                { text: item.cgst > 0 ? `CGST: ${formatNum(item.cgst)}` : (item.igst > 0 ? `IGST: ${formatNum(item.igst)}` : '-'), style: 'cellText', alignment: 'right' },
-                { text: item.cgst > 0 ? `SGST: ${formatNum(item.sgst)}` : '-', style: 'cellText', alignment: 'right' },
+                { text: formatNum(item.igst), style: 'cellText', alignment: 'right' },
+                { text: formatNum(item.igst), style: 'cellText', alignment: 'right' },
+              ]),
+            ] : [
+              [
+                { text: 'Tax Details', style: 'tableHeaderText', alignment: 'left' },
+                { text: 'HSN/SAC', style: 'tableHeaderText', alignment: 'center' },
+                { text: 'Rate', style: 'tableHeaderText', alignment: 'center' },
+                { text: 'CGST Amount', style: 'tableHeaderText', alignment: 'right' },
+                { text: 'SGST Amount', style: 'tableHeaderText', alignment: 'right' },
+                { text: 'Total Tax', style: 'tableHeaderText', alignment: 'right' },
+              ],
+              ...items.map((item) => [
+                { text: item.description, style: 'cellText' },
+                { text: item.hsn_code || '-', style: 'cellText', alignment: 'center' },
+                { text: `${item.gst_rate}%`, style: 'cellText', alignment: 'center' },
+                { text: formatNum(item.cgst), style: 'cellText', alignment: 'right' },
+                { text: formatNum(item.sgst), style: 'cellText', alignment: 'right' },
+                { text: formatNum(item.cgst + item.sgst), style: 'cellText', alignment: 'right' },
               ]),
             ],
           },
@@ -457,7 +523,7 @@ function generateInvoice(invoiceId) {
       accentPanel: { fontSize: 8, fillColor: tc.tint },
     },
     defaultStyle: {
-      font: 'Arial',
+      font: defaultFont,
     },
   };
 

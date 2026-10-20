@@ -18,6 +18,11 @@ function createInvoice(data) {
   let igstTotal = 0;
   let cessTotal = 0;
   let grandTotal = 0;
+  const isRcm = Boolean(data.is_reverse_charge);
+  let rcmCgstTotal = 0;
+  let rcmSgstTotal = 0;
+  let rcmIgstTotal = 0;
+  let rcmTaxTotal = 0;
 
   const processedItems = items.map(item => {
     const qty = parseFloat(item.quantity) || 1;
@@ -31,12 +36,27 @@ function createInvoice(data) {
 
     const isInterState = checkInterState(data.place_of_supply, company.state_code);
     let cgst = 0, sgst = 0, igst = 0;
+    let rcmCgst = 0, rcmSgst = 0, rcmIgst = 0;
 
-    if (isInterState) {
-      igst = taxableValue * (gstRate / 100);
+    if (isRcm) {
+      if (isInterState) {
+        rcmIgst = taxableValue * (gstRate / 100);
+      } else {
+        rcmCgst = taxableValue * (gstRate / 200);
+        rcmSgst = taxableValue * (gstRate / 200);
+      }
+      // Under reverse charge on sales, recipient pays tax directly to govt;
+      // supplier does not collect CGST/SGST/IGST from customer.
+      cgst = 0;
+      sgst = 0;
+      igst = 0;
     } else {
-      cgst = taxableValue * (gstRate / 200);
-      sgst = taxableValue * (gstRate / 200);
+      if (isInterState) {
+        igst = taxableValue * (gstRate / 100);
+      } else {
+        cgst = taxableValue * (gstRate / 200);
+        sgst = taxableValue * (gstRate / 200);
+      }
     }
 
     const cess = taxableValue * ((parseFloat(item.cess) || 0) / 100);
@@ -47,6 +67,10 @@ function createInvoice(data) {
     cgstTotal += cgst;
     sgstTotal += sgst;
     igstTotal += igst;
+    rcmCgstTotal += rcmCgst;
+    rcmSgstTotal += rcmSgst;
+    rcmIgstTotal += rcmIgst;
+    rcmTaxTotal += (rcmCgst + rcmSgst + rcmIgst);
     cessTotal += cess;
     grandTotal += total;
 
@@ -63,6 +87,9 @@ function createInvoice(data) {
       cgst: Math.round(cgst * 100) / 100,
       sgst: Math.round(sgst * 100) / 100,
       igst: Math.round(igst * 100) / 100,
+      rcm_cgst: Math.round(rcmCgst * 100) / 100,
+      rcm_sgst: Math.round(rcmSgst * 100) / 100,
+      rcm_igst: Math.round(rcmIgst * 100) / 100,
       cess: Math.round(cess * 100) / 100,
       total: Math.round(total * 100) / 100,
     };
@@ -73,6 +100,10 @@ function createInvoice(data) {
   cgstTotal = Math.round(cgstTotal * 100) / 100;
   sgstTotal = Math.round(sgstTotal * 100) / 100;
   igstTotal = Math.round(igstTotal * 100) / 100;
+  rcmCgstTotal = Math.round(rcmCgstTotal * 100) / 100;
+  rcmSgstTotal = Math.round(rcmSgstTotal * 100) / 100;
+  rcmIgstTotal = Math.round(rcmIgstTotal * 100) / 100;
+  rcmTaxTotal = Math.round(rcmTaxTotal * 100) / 100;
   cessTotal = Math.round(cessTotal * 100) / 100;
   grandTotal = Math.round(grandTotal * 100) / 100;
 
@@ -83,19 +114,21 @@ function createInvoice(data) {
       INSERT INTO invoices (
         invoice_no, invoice_date, customer_id, company_id, type, place_of_supply, supply_type,
         sub_total, discount_total, cgst_total, sgst_total, igst_total, cess_total, grand_total,
-        amount_in_words, is_reverse_charge, vehicle_no,
-        delivery_note_ref, buyers_order_no, dispatch_doc_no, dispatched_through,
+        amount_in_words, is_reverse_charge, rcm_cgst_total, rcm_sgst_total, rcm_igst_total, rcm_tax_total,
+        eway_bill_no, eway_bill_date,
+        vehicle_no, delivery_note_ref, buyers_order_no, dispatch_doc_no, dispatched_through,
         bill_of_lading_no, terms_of_delivery, mode_terms_of_payment,
         other_references, destination,
         due_date,
         notes, terms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `    ).run(
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
       invoiceNo, invoiceData.invoice_date, invoiceData.customer_id,
       companyId, invoiceData.type || 'Sales', invoiceData.place_of_supply || '', invoiceData.supply_type || 'B2B',
       subTotal, discountTotal, cgstTotal, sgstTotal, igstTotal, cessTotal, grandTotal,
       invoiceData.amount_in_words || numberToWords(grandTotal),
-      invoiceData.is_reverse_charge ? 1 : 0,
+      isRcm ? 1 : 0, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal,
+      invoiceData.eway_bill_no || '', invoiceData.eway_bill_date || '',
       invoiceData.vehicle_no || '',
       invoiceData.delivery_note_ref || '', invoiceData.buyers_order_no || '',
       invoiceData.dispatch_doc_no || '', invoiceData.dispatched_through || '',
@@ -112,13 +145,36 @@ function createInvoice(data) {
       db.prepare(`
         INSERT INTO invoice_items (
           invoice_id, product_id, description, hsn_code, quantity, unit, rate,
-          discount_percent, taxable_value, gst_rate, cgst, sgst, igst, cess, total
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          discount_percent, taxable_value, gst_rate, cgst, sgst, igst,
+          rcm_cgst, rcm_sgst, rcm_igst, cess, total
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         invoiceId, item.product_id, item.description, item.hsn_code,
         item.quantity, item.unit, item.rate, item.discount_percent,
         item.taxable_value, item.gst_rate, item.cgst, item.sgst,
-        item.igst, item.cess, item.total
+        item.igst, item.rcm_cgst, item.rcm_sgst, item.rcm_igst,
+        item.cess, item.total
+      );
+    }
+
+    if (invoiceData.eway_bill_no) {
+      db.prepare(`
+        INSERT INTO eway_bills (
+          invoice_id, eway_bill_no, eway_bill_date, valid_from, valid_to,
+          part_a_json, part_b_json, transporter_name, transporter_id, vehicle_no, distance
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        invoiceId,
+        invoiceData.eway_bill_no,
+        invoiceData.eway_bill_date || invoiceData.invoice_date || '',
+        invoiceData.valid_from || '',
+        invoiceData.valid_to || '',
+        invoiceData.part_a_json || '',
+        invoiceData.part_b_json || '',
+        invoiceData.transporter_name || '',
+        invoiceData.transporter_id || '',
+        invoiceData.vehicle_no || '',
+        invoiceData.distance || 0
       );
     }
 
@@ -148,7 +204,9 @@ function createInvoice(data) {
         const product = db.prepare('SELECT stock_quantity FROM products WHERE id = ?').get(item.product_id);
         if (product) {
           const newQty = (product.stock_quantity || 0) + change;
-          if (newQty < 0) throw new Error(`Insufficient stock for product ID ${item.product_id}`);
+          if (newQty < 0) {
+            console.warn(`[stock] Negative stock recorded for product ID ${item.product_id} (${product.name || ''}): new balance ${newQty}`);
+          }
           db.prepare('UPDATE products SET stock_quantity = ? WHERE id = ?').run(newQty, item.product_id);
         }
       }

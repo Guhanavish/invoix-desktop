@@ -224,6 +224,10 @@ function migrateInvoices() {
     ['ack_date', 'TEXT DEFAULT ""'],
     ['signed_invoice', 'TEXT DEFAULT ""'],
     ['signed_qr', 'TEXT DEFAULT ""'],
+    ['rcm_cgst_total', 'REAL DEFAULT 0'],
+    ['rcm_sgst_total', 'REAL DEFAULT 0'],
+    ['rcm_igst_total', 'REAL DEFAULT 0'],
+    ['rcm_tax_total', 'REAL DEFAULT 0'],
   ];
   for (const [name, def] of newCols) {
     if (!cols.includes(name)) {
@@ -234,6 +238,24 @@ function migrateInvoices() {
       }
     }
   }
+
+  // Migrate invoice_items for RCM tax columns
+  try {
+    const itemCols = db.prepare("PRAGMA table_info(invoice_items)").all().map(c => c.name);
+    const newItemCols = [
+      ['rcm_cgst', 'REAL DEFAULT 0'],
+      ['rcm_sgst', 'REAL DEFAULT 0'],
+      ['rcm_igst', 'REAL DEFAULT 0'],
+    ];
+    for (const [name, def] of newItemCols) {
+      if (!itemCols.includes(name)) {
+        db.exec(`ALTER TABLE invoice_items ADD COLUMN ${name} ${def}`);
+      }
+    }
+  } catch (e) {
+    console.error('Migration error on invoice_items:', e.message);
+  }
+
   saveDatabase();
 }
 
@@ -315,6 +337,10 @@ function createTables() {
       grand_total REAL DEFAULT 0,
       amount_in_words TEXT DEFAULT '',
       is_reverse_charge INTEGER DEFAULT 0,
+      rcm_cgst_total REAL DEFAULT 0,
+      rcm_sgst_total REAL DEFAULT 0,
+      rcm_igst_total REAL DEFAULT 0,
+      rcm_tax_total REAL DEFAULT 0,
       eway_bill_no TEXT DEFAULT '',
       eway_bill_date TEXT DEFAULT '',
       irn TEXT DEFAULT '',
@@ -357,6 +383,9 @@ function createTables() {
       cgst REAL DEFAULT 0,
       sgst REAL DEFAULT 0,
       igst REAL DEFAULT 0,
+      rcm_cgst REAL DEFAULT 0,
+      rcm_sgst REAL DEFAULT 0,
+      rcm_igst REAL DEFAULT 0,
       cess REAL DEFAULT 0,
       total REAL DEFAULT 0,
       FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE

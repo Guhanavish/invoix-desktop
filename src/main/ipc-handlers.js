@@ -1,4 +1,4 @@
-﻿const { ipcMain, dialog } = require('electron');
+const { ipcMain, dialog } = require('electron');
 const { getDatabase, saveDatabase } = require('./database');
 const invoiceService = require('./services/invoice-service');
 const pdfGenerator = require('./services/pdf-generator');
@@ -65,9 +65,19 @@ function registerLedgerHandlers() {
     const prevBalance = last ? Number(last.balance) || 0 : 0;
     const balance = prevBalance + (Number(data.debit) || 0) - (Number(data.credit) || 0);
     const result = db.prepare(`
-      INSERT INTO ledger_entries (company_id, customer_id, entry_date, particulars, debit, credit, balance)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(data.company_id, data.customer_id, data.entry_date, data.particulars || '', data.debit || 0, data.credit || 0, balance);
+      INSERT INTO ledger_entries (company_id, customer_id, entry_date, particulars, debit, credit, balance, reference_type, reference_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      data.company_id,
+      data.customer_id,
+      data.entry_date,
+      data.particulars || '',
+      data.debit || 0,
+      data.credit || 0,
+      balance,
+      data.reference_type || '',
+      data.reference_id || 0
+    );
     saveDatabase();
     return db.prepare('SELECT * FROM ledger_entries WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -337,6 +347,7 @@ function registerCompanyHandlers() {
       data.bank_name || '', data.bank_account || '', data.bank_branch || '', data.bank_ifsc || '',
       data.invoice_prefix || 'INV-', data.invoice_last_number || 0, data.pdf_path || ''
     );
+    saveDatabase();
     return db.prepare('SELECT * FROM company WHERE id = ?').get(result.lastInsertRowid);
   });
 
@@ -347,12 +358,14 @@ function registerCompanyHandlers() {
     const setClause = fields.map(f => `${f} = ?`).join(', ');
     const values = fields.map(f => data[f]);
     db.prepare(`UPDATE company SET ${setClause} WHERE id = ?`).run(...values, id);
+    saveDatabase();
     return db.prepare('SELECT * FROM company WHERE id = ?').get(id);
   });
 
   ipcMain.handle('company:delete', (_, id) => {
     const db = getDatabase();
     db.prepare('DELETE FROM company WHERE id = ?').run(id);
+    saveDatabase();
     return { success: true };
   });
 
@@ -398,6 +411,7 @@ function registerCustomerHandlers() {
       `INSERT INTO customers (name, gstin, address, city, state, state_code, pincode, phone, email)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(data.name, data.gstin, data.address, data.city, data.state, data.state_code, data.pincode, data.phone, data.email);
+    saveDatabase();
     return db.prepare('SELECT * FROM customers WHERE id = ?').get(result.lastInsertRowid);
   });
 
@@ -406,12 +420,14 @@ function registerCustomerHandlers() {
     db.prepare(
       `UPDATE customers SET name=?, gstin=?, address=?, city=?, state=?, state_code=?, pincode=?, phone=?, email=? WHERE id=?`
     ).run(data.name, data.gstin, data.address, data.city, data.state, data.state_code, data.pincode, data.phone, data.email, id);
+    saveDatabase();
     return db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
   });
 
   ipcMain.handle('customers:delete', (_, id) => {
     const db = getDatabase();
     db.prepare('DELETE FROM customers WHERE id = ?').run(id);
+    saveDatabase();
     return { success: true };
   });
 }
@@ -438,6 +454,7 @@ function registerProductHandlers() {
       `INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(data.name, data.description, data.hsn_code, data.unit, data.price, data.gst_rate, data.cess, data.is_service ? 1 : 0, data.stock_quantity || 0);
+    saveDatabase();
     return db.prepare('SELECT * FROM products WHERE id = ?').get(result.lastInsertRowid);
   });
 
@@ -446,12 +463,14 @@ function registerProductHandlers() {
     db.prepare(
       `UPDATE products SET name=?, description=?, hsn_code=?, unit=?, price=?, gst_rate=?, cess=?, is_service=?, stock_quantity=? WHERE id=?`
     ).run(data.name, data.description, data.hsn_code, data.unit, data.price, data.gst_rate, data.cess, data.is_service ? 1 : 0, data.stock_quantity || 0, id);
+    saveDatabase();
     return db.prepare('SELECT * FROM products WHERE id = ?').get(id);
   });
 
   ipcMain.handle('products:delete', (_, id) => {
     const db = getDatabase();
     db.prepare('DELETE FROM products WHERE id = ?').run(id);
+    saveDatabase();
     return { success: true };
   });
 
@@ -460,7 +479,9 @@ function registerProductHandlers() {
     const product = db.prepare('SELECT stock_quantity FROM products WHERE id = ?').get(productId);
     if (!product) throw new Error('Product not found');
     const newQty = (product.stock_quantity || 0) + quantityChange;
-    if (newQty < 0) throw new Error('Insufficient stock');
+    if (newQty < 0) {
+      console.warn(`[stock] Negative stock recorded for product ID ${productId}: new balance ${newQty}`);
+    }
     db.prepare('UPDATE products SET stock_quantity = ? WHERE id = ?').run(newQty, productId);
     saveDatabase();
     return { success: true, stock_quantity: newQty };
@@ -526,6 +547,7 @@ function registerInvoiceHandlers() {
   ipcMain.handle('invoices:updatePayment', (_, id, paidAmount) => {
     const db = getDatabase();
     db.prepare('UPDATE invoices SET paid_amount = ? WHERE id = ?').run(paidAmount, id);
+    saveDatabase();
     return db.prepare('SELECT * FROM invoices WHERE id = ?').get(id);
   });
 
@@ -533,6 +555,7 @@ function registerInvoiceHandlers() {
     const db = getDatabase();
     db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(id);
     db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
+    saveDatabase();
     return { success: true };
   });
 

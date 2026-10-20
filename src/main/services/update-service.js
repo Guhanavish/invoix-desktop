@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { app } = require('electron');
 
@@ -233,6 +234,8 @@ async function downloadUpdate(onProgress) {
 
     const res = await fetch(zipUrl);
     if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+    const expectedSha256 = (data.files && data.files.zip && data.files.zip.sha256 ? String(data.files.zip.sha256).trim().toLowerCase() : '');
+    const hasher = crypto.createHash('sha256');
     const total = Number(res.headers.get('content-length')) || null;
     const reader = res.body.getReader();
     const out = fs.createWriteStream(tp.zip);
@@ -242,6 +245,7 @@ async function downloadUpdate(onProgress) {
       const { done, value } = await reader.read();
       if (done) break;
       received += value.length;
+      hasher.update(Buffer.from(value));
       await new Promise((resolve, reject) => out.write(Buffer.from(value), (e) => (e ? reject(e) : resolve())));
       const now = Date.now();
       if (now - lastEmit > 400) {
@@ -254,6 +258,16 @@ async function downloadUpdate(onProgress) {
     }
     await new Promise((resolve) => out.end(resolve));
     emit('update:downloading', { version, received, total: total || received, done: true });
+
+    // Verify SHA-256 integrity before extraction
+    const actualSha256 = hasher.digest('hex').toLowerCase();
+    if (expectedSha256) {
+      if (actualSha256 !== expectedSha256) {
+        try { fs.unlinkSync(tp.zip); } catch (e) {}
+        throw new Error(`SHA-256 integrity verification failed: expected ${expectedSha256}, got ${actualSha256}. Update discarded.`);
+      }
+      console.log(`[update] SHA-256 verified successfully for v${version}: ${actualSha256}`);
+    }
 
     // Extract (prefer system tar.exe — streams, low memory; fallback adm-zip)
     emit('update:extracting', { version });
