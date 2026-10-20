@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Validate rule files
+        run: npm run test:rules
+      - name: Rule digest verification
+        run: npm run check:rules-digest
+      - name: Unit tests
+        run: npm run test
+      - name: Golden report tests
+        run: npm run test:golden
+      - name: Migration test
+        run: npm run test:migrate
+      - name: Core parity (desktop <-> web)
+        run: npm run check:core-parity
+      - name: Build renderer
+        run: npm run build:renderer
+
+  build:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Full App Build
+        run: npm run build

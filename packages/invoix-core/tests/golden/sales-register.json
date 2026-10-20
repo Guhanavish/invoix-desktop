@@ -1,0 +1,134 @@
+{
+  "ok": true,
+  "data": {
+    "invoices": [
+      {
+        "id": 1,
+        "voucher_no": "INV-0001",
+        "voucher_date": "2026-09-01",
+        "party_name": "Cash Customer",
+        "party_gstin": "",
+        "taxable_value": 1000,
+        "cgst_total": 90,
+        "sgst_total": 90,
+        "igst_total": 0,
+        "cess_total": 0,
+        "grand_total": 1180,
+        "tax_total": 180,
+        "running_total": 1180
+      },
+      {
+        "id": 2,
+        "voucher_no": "INV-0002",
+        "voucher_date": "2026-09-05",
+        "party_name": "Cash Customer",
+        "party_gstin": "",
+        "taxable_value": 5000,
+        "cgst_total": 0,
+        "sgst_total": 0,
+        "igst_total": 250,
+        "cess_total": 0,
+        "grand_total": 5250,
+        "tax_total": 250,
+        "running_total": 6430
+      },
+      {
+        "id": 3,
+        "voucher_no": "INV-0003",
+        "voucher_date": "2026-09-10",
+        "party_name": "Cash Customer",
+        "party_gstin": "",
+        "taxable_value": 500,
+        "cgst_total": 70,
+        "sgst_total": 70,
+        "igst_total": 0,
+        "cess_total": 60,
+        "grand_total": 700,
+        "tax_total": 200,
+        "running_total": 7130
+      },
+      {
+        "id": 4,
+        "voucher_no": "INV-0004",
+        "voucher_date": "2026-09-15",
+        "party_name": "Cash Customer",
+        "party_gstin": "",
+        "taxable_value": 10000,
+        "cgst_total": 0,
+        "sgst_total": 0,
+        "igst_total": 1620,
+        "cess_total": 0,
+        "grand_total": 10620,
+        "tax_total": 1620,
+        "running_total": 17750
+      },
+      {
+        "id": 5,
+        "voucher_no": "INV-0005",
+        "voucher_date": "2026-09-20",
+        "party_name": "Cash Customer",
+        "party_gstin": "",
+        "taxable_value": 750,
+        "cgst_total": 45,
+        "sgst_total": 45,
+        "igst_total": 0,
+        "cess_total": 0,
+        "grand_total": 840,
+        "tax_total": 90,
+        "running_total": 18590
+      },
+      {
+        "id": 6,
+        "voucher_no": "INV-0006",
+        "voucher_date": "2026-09-25",
+        "party_name": "Cash Customer",
+        "party_gstin": "",
+        "taxable_value": 500,
+        "cgst_total": 0,
+        "sgst_total": 0,
+        "igst_total": 90,
+        "cess_total": 0,
+        "grand_total": 590,
+        "tax_total": 90,
+        "running_total": 19180
+      },
+      {
+        "id": 7,
+        "voucher_no": "INV-0007",
+        "voucher_date": "2026-09-28",
+        "party_name": "Cash Customer",
+        "party_gstin": "",
+        "taxable_value": 2500,
+        "cgst_total": 62.5,
+        "sgst_total": 62.5,
+        "igst_total": 0,
+        "cess_total": 0,
+        "grand_total": 2625,
+        "tax_total": 125,
+        "running_total": 21805
+      }
+    ],
+    "summary": {
+      "invoice_count": 7,
+      "total_taxable_value": 20250,
+      "total_tax": 2555,
+      "total_gross_value": 21805
+    }
+  },
+  "meta": {
+    "report": "sales-register",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 7,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

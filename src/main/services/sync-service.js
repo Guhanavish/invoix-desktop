@@ -1,6 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow } = require('electron');
+const core = require('../../../packages/invoix-core/src');
+const { getDatabase, saveDatabase } = require('../database');
 
 let config = null;
 let syncTimer = null;
@@ -241,31 +243,142 @@ async function performSync() {
       throw new Error('Not signed in. Sign in with Google or your user id and password.');
     }
 
-    const buffer = fs.readFileSync(getDbPath());
-    const form = new FormData();
-    form.append('db', new Blob([buffer], { type: 'application/octet-stream' }), 'einvoice.db');
+    async function doFullUpload(tok, svr) {
+      const buffer = fs.readFileSync(getDbPath());
+      const form = new FormData();
+      form.append('db', new Blob([buffer], { type: 'application/octet-stream' }), 'einvoice.db');
 
-    const uploadRes = await fetch(`${base}/api/sync/upload`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
-    const uploadData = await uploadRes.json();
-    if (!uploadRes.ok) {
-      if (uploadRes.status === 401) {
-        c.token = '';
-        saveConfig();
-        throw new Error(uploadData.error || 'Session expired. Please sign in again.');
+      const uploadRes = await fetch(`${svr}/api/sync/upload`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tok}` },
+        body: form,
+      });
+      const uploadData = await uploadRes.json();
+      if (!uploadRes.ok) {
+        if (uploadRes.status === 401) {
+          c.token = '';
+          saveConfig();
+          throw new Error(uploadData.error || 'Session expired. Please sign in again.');
+        }
+        throw new Error(uploadData.error || `Sync failed (HTTP ${uploadRes.status})`);
       }
-      throw new Error(uploadData.error || `Sync failed (HTTP ${uploadRes.status})`);
+      return uploadData;
     }
 
-    c.lastSync = uploadData.syncedAt || new Date().toISOString();
+    // Attempt incremental delta sync first (§10.1), fall back to full upload
+    let performedIncremental = false;
+    let syncResultData = null;
+
+    try {
+      const statusRes = await fetch(`${base}/api/sync/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (statusRes.ok) {
+        const statusData = await statusRes.json();
+        if (statusData.synced && statusData.rule_digest === core.ruleDigest) {
+          const db = getDatabase();
+          if (db) {
+            let syncState = null;
+            try {
+              syncState = db.prepare('SELECT last_pushed_seq, last_pulled_seq FROM sync_state WHERE company_id = 1').get();
+            } catch (e) {}
+
+            const lastPushedSeq = (syncState && syncState.last_pushed_seq) || 0;
+            const serverLastSeq = statusData.last_seq || 0;
+
+            // Only attempt incremental if local and server sequences are aligned
+            if (lastPushedSeq === serverLastSeq) {
+              const delta = core.getDelta(db, 1, lastPushedSeq);
+              let pushSuccess = true;
+              let ackSeq = lastPushedSeq;
+
+              if (delta.ops && delta.ops.length > 0) {
+                const deltaRes = await fetch(`${base}/api/sync/delta`, {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': 'application/json'
+                  },
+                  body: JSON.stringify({
+                    direction: 'push',
+                    ops: delta.ops,
+                    company_id: 1,
+                    rule_digest: core.ruleDigest
+                  })
+                });
+                if (deltaRes.ok) {
+                  const deltaData = await deltaRes.json();
+                  ackSeq = deltaData.last_applied_seq || ackSeq;
+                } else {
+                  pushSuccess = false;
+                }
+              }
+
+              if (pushSuccess) {
+                // Pull web-originated changes
+                const lastPulledSeq = (syncState && syncState.last_pulled_seq) || 0;
+                try {
+                  const pullRes = await fetch(`${base}/api/sync/delta`, {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${token}`,
+                      'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                      direction: 'pull',
+                      since_seq: lastPulledSeq,
+                      company_id: 1
+                    })
+                  });
+
+                  if (pullRes.ok) {
+                    const pullData = await pullRes.json();
+                    if (pullData.ops && pullData.ops.length > 0) {
+                      core.applyDelta(db, 1, pullData.ops, core.ruleDigest);
+                      saveDatabase();
+                    }
+                  }
+                } catch (pullErr) {
+                  console.warn('[sync] Pull delta warning:', pullErr.message);
+                }
+
+                try {
+                  db.prepare(`
+                    INSERT INTO sync_state (company_id, last_pushed_seq, last_pushed_at, rule_digest)
+                    VALUES (1, ?, datetime('now','localtime'), ?)
+                    ON CONFLICT(company_id) DO UPDATE SET
+                      last_pushed_seq = excluded.last_pushed_seq,
+                      last_pushed_at = excluded.last_pushed_at,
+                      rule_digest = excluded.rule_digest
+                  `).run(ackSeq, core.ruleDigest);
+                  saveDatabase();
+                } catch (e) {}
+
+                performedIncremental = true;
+                syncResultData = {
+                  syncedAt: new Date().toISOString(),
+                  counts: statusData.counts,
+                  mode: 'incremental'
+                };
+              }
+            }
+          }
+        }
+      }
+    } catch (incErr) {
+      console.warn('[sync] Incremental sync check warning, falling back to full upload:', incErr.message);
+    }
+
+    if (!performedIncremental) {
+      syncResultData = await doFullUpload(token, base);
+    }
+
+    c.lastSync = syncResultData.syncedAt || syncResultData.lastSync || new Date().toISOString();
     c.lastResult = 'ok';
     c.lastError = null;
-    c.lastCounts = uploadData.counts || null;
+    c.lastCounts = syncResultData.counts || null;
     saveConfig();
-    return { success: true, syncedAt: c.lastSync, counts: c.lastCounts };
+    return { success: true, syncedAt: c.lastSync, counts: c.lastCounts, mode: performedIncremental ? 'incremental' : 'full' };
   } catch (e) {
     c.lastResult = 'error';
     c.lastError = e.message || String(e);

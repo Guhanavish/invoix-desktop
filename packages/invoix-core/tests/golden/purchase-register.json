@@ -1,0 +1,74 @@
+{
+  "ok": true,
+  "data": {
+    "bills": [
+      {
+        "id": 8,
+        "voucher_no": "PUR-0001",
+        "voucher_date": "2026-09-02",
+        "supplier_name": "Supplier",
+        "supplier_gstin": "",
+        "taxable_value": 8000,
+        "cgst_total": 720,
+        "sgst_total": 720,
+        "igst_total": 0,
+        "cess_total": 0,
+        "grand_total": 9440,
+        "tax_total": 1440,
+        "running_total": 9440
+      },
+      {
+        "id": 9,
+        "voucher_no": "PUR-0002",
+        "voucher_date": "2026-09-12",
+        "supplier_name": "Supplier",
+        "supplier_gstin": "",
+        "taxable_value": 10000,
+        "cgst_total": 0,
+        "sgst_total": 0,
+        "igst_total": 500,
+        "cess_total": 0,
+        "grand_total": 10500,
+        "tax_total": 500,
+        "running_total": 19940
+      },
+      {
+        "id": 10,
+        "voucher_no": "PUR-0003",
+        "voucher_date": "2026-09-22",
+        "supplier_name": "Supplier",
+        "supplier_gstin": "",
+        "taxable_value": 2000,
+        "cgst_total": 120,
+        "sgst_total": 120,
+        "igst_total": 0,
+        "cess_total": 0,
+        "grand_total": 2240,
+        "tax_total": 240,
+        "running_total": 22180
+      }
+    ],
+    "summary": {
+      "bill_count": 3,
+      "total_taxable_value": 20000,
+      "total_tax": 2180,
+      "total_gross_value": 22180
+    }
+  },
+  "meta": {
+    "report": "purchase-register",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 3,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

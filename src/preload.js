@@ -121,6 +121,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   getTrialBalance: (data) => ipcRenderer.invoke('reports:trialBalance', data),
   getDayBook: (data) => ipcRenderer.invoke('reports:dayBook', data),
+  listReports: () => ipcRenderer.invoke('reports:list'),
+  executeReport: (data) => ipcRenderer.invoke('reports:execute', data),
+  exportReport: (data) => ipcRenderer.invoke('reports:export', data),
 
   getGstr1Report: (data) => ipcRenderer.invoke('returns:gstr1', data),
   exportGstr1: (data) => ipcRenderer.invoke('returns:gstr1Export', data),

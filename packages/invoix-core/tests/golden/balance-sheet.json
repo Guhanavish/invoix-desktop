@@ -1,0 +1,139 @@
+{
+  "ok": true,
+  "data": {
+    "as_on_date": "2026-10-20",
+    "assets": {
+      "items": [
+        {
+          "ledger_id": 2,
+          "name": "Bank Account",
+          "group": "Bank Accounts",
+          "amount": 0
+        },
+        {
+          "ledger_id": 1,
+          "name": "Cash",
+          "group": "Cash-in-Hand",
+          "amount": 0
+        },
+        {
+          "ledger_id": 13,
+          "name": "Alpha Retailers",
+          "group": "Sundry Debtors",
+          "amount": 1644
+        },
+        {
+          "ledger_id": 14,
+          "name": "Beta Global Traders",
+          "group": "Sundry Debtors",
+          "amount": 4057.5
+        },
+        {
+          "ledger_id": 16,
+          "name": "Delta Outstation",
+          "group": "Sundry Debtors",
+          "amount": 590
+        },
+        {
+          "ledger_id": 15,
+          "name": "Gamma Local Store",
+          "group": "Sundry Debtors",
+          "amount": 840
+        },
+        {
+          "ledger_id": 17,
+          "name": "Zeta Wholesalers",
+          "group": "Sundry Debtors",
+          "amount": 2625
+        }
+      ],
+      "total": 9756.5
+    },
+    "liabilities": {
+      "items": [
+        {
+          "ledger_id": 18,
+          "name": "Epsilon Supplies",
+          "group": "Sundry Creditors",
+          "amount": 11680
+        },
+        {
+          "ledger_id": 9,
+          "name": "Input CGST",
+          "group": "Duties & Taxes",
+          "amount": 840
+        },
+        {
+          "ledger_id": 12,
+          "name": "Input Cess",
+          "group": "Duties & Taxes",
+          "amount": 0
+        },
+        {
+          "ledger_id": 11,
+          "name": "Input IGST",
+          "group": "Duties & Taxes",
+          "amount": 500
+        },
+        {
+          "ledger_id": 10,
+          "name": "Input SGST",
+          "group": "Duties & Taxes",
+          "amount": 840
+        },
+        {
+          "ledger_id": 5,
+          "name": "Output CGST",
+          "group": "Duties & Taxes",
+          "amount": 249.5
+        },
+        {
+          "ledger_id": 8,
+          "name": "Output Cess",
+          "group": "Duties & Taxes",
+          "amount": 60
+        },
+        {
+          "ledger_id": 7,
+          "name": "Output IGST",
+          "group": "Duties & Taxes",
+          "amount": 1897.5
+        },
+        {
+          "ledger_id": 6,
+          "name": "Output SGST",
+          "group": "Duties & Taxes",
+          "amount": 249.5
+        }
+      ],
+      "total": 16316.5
+    },
+    "equity": {
+      "items": [],
+      "current_period_profit": -2200,
+      "total": -2200
+    },
+    "summary": {
+      "total_assets": 9756.5,
+      "total_liabilities_and_equity": 14116.5,
+      "difference": 4360,
+      "is_balanced": false
+    }
+  },
+  "meta": {
+    "report": "balance-sheet",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 16,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

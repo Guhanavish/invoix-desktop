@@ -59,7 +59,17 @@ export default function Invoices() {
       <div className="card" style={{ overflow: 'hidden' }}>
         <div className="table-wrap">
           <table className="tbl">
-            <thead><tr><th>Type</th><th>Invoice #</th><th>Date</th><th>Customer</th><th style={{ textAlign: 'right' }}>Amount</th><th style={{ textAlign: 'center' }}>Actions</th></tr></thead>
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Invoice #</th>
+                <th>Date</th>
+                <th>Customer</th>
+                <th>Statutory Status</th>
+                <th style={{ textAlign: 'right' }}>Amount</th>
+                <th style={{ textAlign: 'center' }}>Actions</th>
+              </tr>
+            </thead>
             <tbody>
               {invoices.map((inv) => (
                 <tr key={inv.id}>
@@ -67,6 +77,25 @@ export default function Invoices() {
                   <td style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: 12 }}>{inv.invoice_no}</td>
                   <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{inv.invoice_date}</td>
                   <td>{inv.customer_name}</td>
+                  <td>
+                    {inv.einvoice_status === 'REGISTERED' || (inv.irn && inv.einvoice_status !== 'FAILED') ? (
+                      <span className="badge badge-paid" title={`IRN: ${inv.einvoice_irn || inv.irn}`}>
+                        Registered (IRN)
+                      </span>
+                    ) : inv.einvoice_status === 'QUEUED' ? (
+                      <span className="badge" style={{ background: '#fef3c7', color: '#92400e' }}>
+                        Queued
+                      </span>
+                    ) : inv.einvoice_status === 'FAILED' ? (
+                      <span className="badge badge-unpaid" title={inv.einvoice_error || 'Portal error'}>
+                        Failed — retry
+                      </span>
+                    ) : (
+                      <span className="badge" style={{ background: '#f3f4f6', color: '#6b7280' }}>
+                        Not registered
+                      </span>
+                    )}
+                  </td>
                   <td style={{ textAlign: 'right', fontWeight: 600, fontFamily: 'var(--font-mono)' }}>{formatCurrency(inv.grand_total)}</td>
                   <td style={{ textAlign: 'center' }}>
                     <button className="btn btn-ghost btn-sm" style={{ padding: 6 }} onClick={() => navigate(`/invoices/${inv.id}`)}><Eye size={14} /></button>
@@ -74,7 +103,7 @@ export default function Invoices() {
                   </td>
                 </tr>
               ))}
-              {invoices.length === 0 && <tr><td colSpan={6} style={{ textAlign: 'center', padding: 32, color: 'var(--stone-light)' }}>No invoices found.</td></tr>}
+              {invoices.length === 0 && <tr><td colSpan={7} style={{ textAlign: 'center', padding: 32, color: 'var(--stone-light)' }}>No invoices found.</td></tr>}
             </tbody>
           </table>
         </div>

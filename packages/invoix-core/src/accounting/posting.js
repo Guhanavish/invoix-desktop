@@ -25,6 +25,8 @@ const VoucherTypeKey = {
   STOCK_JOURNAL: 'STOCK_JOURNAL',
   PAYROLL: 'PAYROLL',
   POS: 'POS',
+  REVERSING_JOURNAL: 'REVERSING_JOURNAL',
+  MEMORANDUM: 'MEMORANDUM',
 };
 
 /**
@@ -500,6 +502,28 @@ function postVoucher(voucher, items = [], context = {}) {
           })
         );
       }
+
+      // Credit note returns stock back into inventory (inward)
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (!item.item_id || !item.quantity) continue;
+          stockEntries.push({
+            company_id: companyId,
+            voucher_id: voucherId,
+            item_id: item.item_id,
+            godown_id: item.godown_id || voucher.godown_id || 1,
+            batch_id: item.batch_id || 0,
+            entry_date: voucherDate,
+            movement_type: 'IN',
+            quantity: item.quantity,
+            rate: item.rate,
+            in_qty: item.quantity,
+            out_qty: 0,
+            in_value: item.taxable_value,
+            out_value: 0,
+          });
+        }
+      }
       break;
     }
 
@@ -577,6 +601,182 @@ function postVoucher(voucher, items = [], context = {}) {
             credit: taxSummary.igst_total,
           })
         );
+      }
+
+      // Debit note returns stock back to vendor (outward)
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (!item.item_id || !item.quantity) continue;
+          stockEntries.push({
+            company_id: companyId,
+            voucher_id: voucherId,
+            item_id: item.item_id,
+            godown_id: item.godown_id || voucher.godown_id || 1,
+            batch_id: item.batch_id || 0,
+            entry_date: voucherDate,
+            movement_type: 'OUT',
+            quantity: item.quantity,
+            rate: item.rate,
+            in_qty: 0,
+            out_qty: item.quantity,
+            in_value: 0,
+            out_value: item.taxable_value,
+          });
+        }
+      }
+      break;
+    }
+
+    case VoucherTypeKey.PAYROLL: {
+      const amount = round2(voucher.grand_total || voucher.amount || (items.reduce((acc, it) => acc + (it.total || it.amount || 0), 0)));
+      const expenseLedger = voucher.expense_ledger_id || ledgers.salary_expense || ledgers.expense || 15;
+      const bankLedger = voucher.account_ledger_id || ledgers.bank || ledgers.cash || 1;
+
+      if (amount > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: expenseLedger,
+            entryDate: voucherDate,
+            narration: `${narration} - Salary Expense`,
+            debit: amount,
+            credit: 0,
+          }),
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: bankLedger,
+            entryDate: voucherDate,
+            narration: `${narration} - Salary Payment`,
+            debit: 0,
+            credit: amount,
+          })
+        );
+      }
+      break;
+    }
+
+    case VoucherTypeKey.DELIVERY_NOTE:
+    case VoucherTypeKey.JOB_MATERIAL_OUT: {
+      for (const item of items) {
+        if (item.product_id || item.item_id) {
+          stockEntries.push({
+            company_id: companyId,
+            voucher_id: voucherId,
+            item_id: item.product_id || item.item_id,
+            godown_id: item.godown_id || voucher.godown_id || 1,
+            batch_id: item.batch_id || 0,
+            entry_date: voucherDate,
+            in_qty: 0,
+            out_qty: item.quantity,
+            in_value: 0,
+            out_value: item.taxable_value || (item.quantity * (item.rate || 0)),
+          });
+        }
+      }
+      break;
+    }
+
+    case VoucherTypeKey.RECEIPT_NOTE:
+    case VoucherTypeKey.JOB_MATERIAL_IN: {
+      for (const item of items) {
+        if (item.product_id || item.item_id) {
+          stockEntries.push({
+            company_id: companyId,
+            voucher_id: voucherId,
+            item_id: item.product_id || item.item_id,
+            godown_id: item.godown_id || voucher.godown_id || 1,
+            batch_id: item.batch_id || 0,
+            entry_date: voucherDate,
+            in_qty: item.quantity,
+            out_qty: 0,
+            in_value: item.taxable_value || (item.quantity * (item.rate || 0)),
+            out_value: 0,
+          });
+        }
+      }
+      break;
+    }
+
+    case VoucherTypeKey.PHYSICAL_STOCK: {
+      for (const item of items) {
+        if (item.product_id || item.item_id) {
+          const qtyDiff = (item.physical_quantity || item.quantity || 0) - (item.book_quantity || 0);
+          stockEntries.push({
+            company_id: companyId,
+            voucher_id: voucherId,
+            item_id: item.product_id || item.item_id,
+            godown_id: item.godown_id || voucher.godown_id || 1,
+            batch_id: item.batch_id || 0,
+            entry_date: voucherDate,
+            in_qty: qtyDiff > 0 ? qtyDiff : 0,
+            out_qty: qtyDiff < 0 ? Math.abs(qtyDiff) : 0,
+            in_value: qtyDiff > 0 ? (qtyDiff * (item.rate || 0)) : 0,
+            out_value: qtyDiff < 0 ? (Math.abs(qtyDiff) * (item.rate || 0)) : 0,
+          });
+        }
+      }
+      break;
+    }
+
+    case VoucherTypeKey.STOCK_JOURNAL: {
+      for (const item of items) {
+        if (item.product_id || item.item_id) {
+          const isOutward = item.is_destination === 0 || item.movement === 'OUT';
+          stockEntries.push({
+            company_id: companyId,
+            voucher_id: voucherId,
+            item_id: item.product_id || item.item_id,
+            godown_id: item.godown_id || voucher.godown_id || 1,
+            batch_id: item.batch_id || 0,
+            entry_date: voucherDate,
+            in_qty: isOutward ? 0 : item.quantity,
+            out_qty: isOutward ? item.quantity : 0,
+            in_value: isOutward ? 0 : (item.taxable_value || (item.quantity * (item.rate || 0))),
+            out_value: isOutward ? (item.taxable_value || (item.quantity * (item.rate || 0))) : 0,
+          });
+        }
+      }
+      break;
+    }
+
+    case VoucherTypeKey.REVERSING_JOURNAL: {
+      for (const line of items) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: line.ledger_id,
+            costCentreId: line.cost_centre_id || 0,
+            partyId: line.party_id || voucher.party_id || 0,
+            entryDate: voucherDate,
+            narration: line.narration || narration,
+            debit: line.debit || 0,
+            credit: line.credit || 0,
+          })
+        );
+      }
+      break;
+    }
+
+    case VoucherTypeKey.MEMORANDUM: {
+      for (const line of items) {
+        if (line.ledger_id && (line.debit || line.credit)) {
+          entries.push(
+            createEntry({
+              companyId,
+              voucherId,
+              ledgerId: line.ledger_id,
+              costCentreId: line.cost_centre_id || 0,
+              partyId: line.party_id || voucher.party_id || 0,
+              entryDate: voucherDate,
+              narration: line.narration || narration,
+              debit: line.debit || 0,
+              credit: line.credit || 0,
+            })
+          );
+        }
       }
       break;
     }

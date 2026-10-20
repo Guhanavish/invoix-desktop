@@ -1,0 +1,196 @@
+{
+  "ok": true,
+  "data": {
+    "gstin": "27AABCU9603R1ZM",
+    "fp": "062026",
+    "version": "GST3.0.4",
+    "hash": "651e3fd8ba1d36ad27cf73f6be6b7cb4f85ccf1e85e60aa9fdc6f774fb12bf02",
+    "b2b": [],
+    "b2cl": [],
+    "b2cs": [
+      {
+        "sply_ty": "INTRA",
+        "pos": "27",
+        "rt": 18,
+        "txval": 1200,
+        "iamt": 0,
+        "camt": 108,
+        "samt": 108,
+        "csamt": 0,
+        "typ": "OE"
+      },
+      {
+        "sply_ty": "INTRA",
+        "pos": "29",
+        "rt": 5,
+        "txval": 6250,
+        "iamt": 312.5,
+        "camt": 0,
+        "samt": 0,
+        "csamt": 0,
+        "typ": "OE"
+      },
+      {
+        "sply_ty": "INTRA",
+        "pos": "27",
+        "rt": 28,
+        "txval": 500,
+        "iamt": 0,
+        "camt": 70,
+        "samt": 70,
+        "csamt": 60,
+        "typ": "OE"
+      },
+      {
+        "sply_ty": "INTRA",
+        "pos": "29",
+        "rt": 18,
+        "txval": 9000,
+        "iamt": 1620,
+        "camt": 0,
+        "samt": 0,
+        "csamt": 0,
+        "typ": "OE"
+      },
+      {
+        "sply_ty": "INTRA",
+        "pos": "27",
+        "rt": 12,
+        "txval": 750,
+        "iamt": 0,
+        "camt": 45,
+        "samt": 45,
+        "csamt": 0,
+        "typ": "OE"
+      },
+      {
+        "sply_ty": "INTRA",
+        "pos": "33",
+        "rt": 18,
+        "txval": 500,
+        "iamt": 90,
+        "camt": 0,
+        "samt": 0,
+        "csamt": 0,
+        "typ": "OE"
+      },
+      {
+        "sply_ty": "INTRA",
+        "pos": "27",
+        "rt": 5,
+        "txval": 2500,
+        "iamt": 0,
+        "camt": 62.5,
+        "samt": 62.5,
+        "csamt": 0,
+        "typ": "OE"
+      }
+    ],
+    "cdnr": [],
+    "cdnur": [],
+    "exp": [],
+    "hsn": {
+      "data": [
+        {
+          "num": 1,
+          "hsn_sc": "7318",
+          "desc": "Steel Fasteners",
+          "uqc": "KGS",
+          "qty": 17,
+          "val": 2006,
+          "txval": 1700,
+          "iamt": 90,
+          "camt": 108,
+          "samt": 108,
+          "csamt": 0
+        },
+        {
+          "num": 2,
+          "hsn_sc": "0902",
+          "desc": "Organic Tea Pack",
+          "uqc": "NOS",
+          "qty": 35,
+          "val": 9187.5,
+          "txval": 8750,
+          "iamt": 312.5,
+          "camt": 62.5,
+          "samt": 62.5,
+          "csamt": 0
+        },
+        {
+          "num": 3,
+          "hsn_sc": "2202",
+          "desc": "Aerated Soft Drink",
+          "uqc": "BTL",
+          "qty": 10,
+          "val": 700,
+          "txval": 500,
+          "iamt": 0,
+          "camt": 70,
+          "samt": 70,
+          "csamt": 60
+        },
+        {
+          "num": 4,
+          "hsn_sc": "9983",
+          "desc": "IT Consulting Services",
+          "uqc": "HRS",
+          "qty": 2,
+          "val": 10620,
+          "txval": 9000,
+          "iamt": 1620,
+          "camt": 0,
+          "samt": 0,
+          "csamt": 0
+        },
+        {
+          "num": 5,
+          "hsn_sc": "4911",
+          "desc": "Printed Brochures",
+          "uqc": "NOS",
+          "qty": 50,
+          "val": 840,
+          "txval": 750,
+          "iamt": 0,
+          "camt": 45,
+          "samt": 45,
+          "csamt": 0
+        }
+      ]
+    },
+    "doc_issue": {
+      "doc_det": [
+        {
+          "doc_num": 1,
+          "doc_typ": "Invoices for outward supply",
+          "docs": [
+            {
+              "num": 1,
+              "from": "CN-0001",
+              "to": "INV-0007",
+              "totcnt": 9,
+              "canc": 0,
+              "net_issue": 9
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "meta": {
+    "report": "gstr1",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 9,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

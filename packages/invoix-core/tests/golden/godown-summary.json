@@ -1,0 +1,36 @@
+{
+  "ok": true,
+  "data": {
+    "godowns": [
+      {
+        "godown_id": 1,
+        "name": "Main Location",
+        "location": "Primary Godown",
+        "items_count": 5,
+        "total_quantity": 2250,
+        "total_value": 132200
+      }
+    ],
+    "summary": {
+      "total_godowns": 1,
+      "total_quantity": 2250,
+      "total_value": 132200
+    }
+  },
+  "meta": {
+    "report": "godown-summary",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 1,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

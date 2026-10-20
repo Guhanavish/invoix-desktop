@@ -99,7 +99,7 @@ function reconcileGstr2A(purchaseVouchers = [], portalData = {}, options = {}) {
     const val = round2(v.grand_total || (txval + totalTax));
 
     return {
-      voucher_id: v.id,
+      voucher_id: v.id || v.voucher_id || 0,
       supplier_gstin: gstin,
       invoice_no: inum,
       norm_invoice_no: normalizeDocNumber(inum),

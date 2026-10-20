@@ -1,10 +1,13 @@
 {
   "name": "@invoix/core",
-  "version": "1.2.0",
+  "version": "1.1.1",
   "description": "Shared accounting engine, GST tax rules, and statutory compliance for Invoix",
   "main": "src/index.js",
   "module": "src/index.js",
   "private": true,
+  "scripts": {
+    "test": "node --test tests/core.test.js"
+  },
   "exports": {
     ".": "./src/index.js",
     "./util/money": "./src/util/money.js",

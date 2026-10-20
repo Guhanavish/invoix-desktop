@@ -1,0 +1,17 @@
+[
+  "bank-reconciliation.json",
+  "gst.gstr1.json",
+  "gst.gstr2a-reconciliation.json",
+  "gst.gstr3b.json",
+  "gst.hsn-summary.json",
+  "ledger-groups.json",
+  "numbering.json",
+  "reports.json",
+  "tax.excise.json",
+  "tax.gst.json",
+  "tax.rcm.json",
+  "tax.tcs.json",
+  "tax.tds.json",
+  "tax.vat-gcc.json",
+  "voucher-types.json"
+]

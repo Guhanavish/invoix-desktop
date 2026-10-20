@@ -1,0 +1,94 @@
+{
+  "ok": true,
+  "data": {
+    "parties": [
+      {
+        "party_id": 1,
+        "party_name": "Alpha Retailers",
+        "gstin": "27AABCA1111A1Z1",
+        "phone": "",
+        "ledger_id": 13,
+        "kind": "RECEIVABLE",
+        "outstanding_amount": 1644,
+        "days_overdue": 0,
+        "bucket": "0-30",
+        "oldest_unpaid_date": "2026-10-20"
+      },
+      {
+        "party_id": 2,
+        "party_name": "Beta Global Traders",
+        "gstin": "29AABCB2222B1Z2",
+        "phone": "",
+        "ledger_id": 14,
+        "kind": "RECEIVABLE",
+        "outstanding_amount": 4057.5,
+        "days_overdue": 0,
+        "bucket": "0-30",
+        "oldest_unpaid_date": "2026-10-20"
+      },
+      {
+        "party_id": 3,
+        "party_name": "Gamma Local Store",
+        "gstin": "",
+        "phone": "",
+        "ledger_id": 15,
+        "kind": "RECEIVABLE",
+        "outstanding_amount": 840,
+        "days_overdue": 0,
+        "bucket": "0-30",
+        "oldest_unpaid_date": "2026-10-20"
+      },
+      {
+        "party_id": 4,
+        "party_name": "Delta Outstation",
+        "gstin": "",
+        "phone": "",
+        "ledger_id": 16,
+        "kind": "RECEIVABLE",
+        "outstanding_amount": 590,
+        "days_overdue": 0,
+        "bucket": "0-30",
+        "oldest_unpaid_date": "2026-10-20"
+      },
+      {
+        "party_id": 6,
+        "party_name": "Zeta Wholesalers",
+        "gstin": "27AABCZ6666Z1Z6",
+        "phone": "",
+        "ledger_id": 17,
+        "kind": "RECEIVABLE",
+        "outstanding_amount": 2625,
+        "days_overdue": 0,
+        "bucket": "0-30",
+        "oldest_unpaid_date": "2026-10-20"
+      }
+    ],
+    "summary": {
+      "total_outstanding": 9756.5,
+      "buckets": {
+        "0-30": 9756.5,
+        "31-60": 0,
+        "61-90": 0,
+        "90+": 0
+      }
+    }
+  },
+  "meta": {
+    "report": "outstanding",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 5,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": [
+        "Ageing computed from oldest invoice dates where explicit settlements table was not fully reconciled"
+      ]
+    }
+  }
+}

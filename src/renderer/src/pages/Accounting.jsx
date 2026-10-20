@@ -43,6 +43,14 @@ export default function Accounting() {
   const [legacyXml, setLegacyXml] = useState('');
   const [importResult, setImportResult] = useState(null);
 
+  // Reports catalogue state (§6.5)
+  const [reportsList, setReportsList] = useState([]);
+  const [selectedReportId, setSelectedReportId] = useState('trial-balance');
+  const [reportResult, setReportResult] = useState(null);
+  const [reportFromDate, setReportFromDate] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10));
+  const [reportToDate, setReportToDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportLedgerId, setReportLedgerId] = useState('');
+
   // Load masters on mount
   useEffect(() => {
     loadMasters();
@@ -227,6 +235,73 @@ export default function Accounting() {
     }
   }
 
+  // Reports catalogue handlers (§6.5)
+  async function loadReportsCatalogue() {
+    try {
+      const list = await window.electronAPI?.listReports?.();
+      setReportsList(list || []);
+    } catch (e) {
+      console.error('Failed to list reports:', e);
+    }
+  }
+
+  async function handleRunCatalogueReport(repId = selectedReportId) {
+    setLoading(true);
+    try {
+      const res = await window.electronAPI?.executeReport?.({
+        reportId: repId,
+        options: {
+          companyId: Number(companyId),
+          asOfDate,
+          fromDate: reportFromDate,
+          toDate: reportToDate,
+          ledgerId: reportLedgerId ? Number(reportLedgerId) : undefined,
+        }
+      });
+      setReportResult(res);
+    } catch (e) {
+      setMessage({ type: 'error', text: 'Error running report: ' + e.message });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleExportCatalogueReport(format = 'csv') {
+    try {
+      const exported = await window.electronAPI?.exportReport?.({
+        reportId: selectedReportId,
+        options: {
+          companyId: Number(companyId),
+          asOfDate,
+          fromDate: reportFromDate,
+          toDate: reportToDate,
+          ledgerId: reportLedgerId ? Number(reportLedgerId) : undefined,
+        },
+        format
+      });
+
+      if (!exported) return;
+      let blob;
+      if (format === 'csv') {
+        blob = new Blob([exported.data], { type: 'text/csv;charset=utf-8;' });
+      } else if (format === 'json') {
+        blob = new Blob([exported.data], { type: 'application/json' });
+      } else if (format === 'xlsx') {
+        blob = new Blob([exported.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      } else {
+        blob = new Blob([JSON.stringify(exported.docDefinition, null, 2)], { type: 'application/json' });
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${selectedReportId}.${format === 'pdf' ? 'docDef.json' : format}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setMessage({ type: 'error', text: 'Export error: ' + e.message });
+    }
+  }
+
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
@@ -234,7 +309,7 @@ export default function Accounting() {
           <BookOpen size={24} color="var(--accent)" />
           <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 700 }}>Accounting & Double-Entry Suite</h1>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className={`btn ${tab === 'vouchers' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('vouchers')}>
             Voucher Entry
           </button>
@@ -246,6 +321,9 @@ export default function Accounting() {
           </button>
           <button className={`btn ${tab === 'day_book' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('day_book')}>
             Day Book
+          </button>
+          <button className={`btn ${tab === 'reports' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => { setTab('reports'); loadReportsCatalogue(); }}>
+            All Reports (25)
           </button>
           <button className={`btn ${tab === 'bank_recon' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('bank_recon')}>
             Bank Recon
@@ -807,6 +885,105 @@ export default function Accounting() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* --- TAB 7: ALL 25 CATALOGUE REPORTS (§6.3, §6.5) --- */}
+      {tab === 'reports' && (
+        <div>
+          <div className="card card-pad" style={{ marginBottom: 16 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, alignItems: 'flex-end' }}>
+              <div>
+                <label className="label">Select Report (25 Available)</label>
+                <select
+                  className="select"
+                  value={selectedReportId}
+                  onChange={e => {
+                    setSelectedReportId(e.target.value);
+                    handleRunCatalogueReport(e.target.value);
+                  }}
+                >
+                  {reportsList.map(r => (
+                    <option key={r.id} value={r.id}>{r.name} ({r.id})</option>
+                  ))}
+                  {reportsList.length === 0 && <option value="trial-balance">Trial Balance</option>}
+                </select>
+              </div>
+              <div>
+                <label className="label">From Date</label>
+                <input className="input" type="date" value={reportFromDate} onChange={e => setReportFromDate(e.target.value)} />
+              </div>
+              <div>
+                <label className="label">To / As-Of Date</label>
+                <input className="input" type="date" value={reportToDate} onChange={e => setReportToDate(e.target.value)} />
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className="btn btn-primary" onClick={() => handleRunCatalogueReport()} disabled={loading} style={{ flex: 1 }}>
+                  {loading ? 'Running...' : 'Run Report'}
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--line)', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ fontSize: 12, color: 'var(--stone)' }}>
+                {reportResult?.meta && (
+                  <span>
+                    Report: <strong>{reportResult.meta.report}</strong> | Rows: <strong>{reportResult.meta.row_count}</strong> | Coverage: <strong>{reportResult.meta.coverage?.status}</strong> | Rule Digest: <span style={{ fontFamily: 'var(--font-mono)' }}>{reportResult.meta.rule_digest?.slice(0, 10)}...</span>
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn btn-ghost btn-sm" onClick={() => handleExportCatalogueReport('csv')}>
+                  <Download size={14} /> Export CSV
+                </button>
+                <button className="btn btn-ghost btn-sm" onClick={() => handleExportCatalogueReport('xlsx')}>
+                  <FileSpreadsheet size={14} /> Export XLSX
+                </button>
+                <button className="btn btn-ghost btn-sm" onClick={() => handleExportCatalogueReport('json')}>
+                  Export JSON
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Report Data Display */}
+          {reportResult && (
+            <div className="card card-pad" style={{ overflowX: 'auto' }}>
+              <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 12 }}>
+                {selectedReportId.toUpperCase().replace(/-/g, ' ')}
+              </div>
+
+              {/* Rows Table */}
+              {Array.isArray(reportResult.data?.rows || reportResult.data?.accounts || reportResult.data?.items || reportResult.data?.bills || reportResult.data?.vouchers || reportResult.data?.parties || reportResult.data?.godowns || reportResult.data?.entries) ? (
+                <div className="table-wrap">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        {Object.keys((reportResult.data.rows || reportResult.data.accounts || reportResult.data.items || reportResult.data.bills || reportResult.data.vouchers || reportResult.data.parties || reportResult.data.godowns || reportResult.data.entries)[0] || {}).slice(0, 8).map(k => (
+                          <th key={k}>{k.toUpperCase().replace(/_/g, ' ')}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(reportResult.data.rows || reportResult.data.accounts || reportResult.data.items || reportResult.data.bills || reportResult.data.vouchers || reportResult.data.parties || reportResult.data.godowns || reportResult.data.entries).slice(0, 200).map((row, idx) => (
+                        <tr key={idx}>
+                          {Object.keys(row).slice(0, 8).map(k => (
+                            <td key={k} style={{ fontFamily: typeof row[k] === 'number' ? 'var(--font-mono)' : 'inherit' }}>
+                              {typeof row[k] === 'number' ? formatCurrency(row[k]) : String(row[k] !== undefined && row[k] !== null ? (typeof row[k] === 'object' ? JSON.stringify(row[k]) : row[k]) : '-')}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <pre style={{ fontSize: 11, fontFamily: 'var(--font-mono)', background: 'var(--bg-muted)', padding: 12, borderRadius: 6, maxHeight: 400, overflowY: 'auto' }}>
+                  {JSON.stringify(reportResult.data, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

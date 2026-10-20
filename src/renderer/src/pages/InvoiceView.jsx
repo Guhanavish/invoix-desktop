@@ -102,6 +102,64 @@ export default function InvoiceView() {
         </div>
       </div>
 
+      {/* Statutory Status Block (§5.5) */}
+      <div className="card card-pad" style={{ marginBottom: 16, background: invoice.einvoice_status === 'REGISTERED' ? 'var(--bg-muted)' : 'transparent' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: 15 }}>Statutory E-Invoice & E-Way Bill</span>
+            {invoice.einvoice_status === 'REGISTERED' || (invoice.irn && invoice.einvoice_status !== 'FAILED') ? (
+              <span className="badge badge-paid">Registered</span>
+            ) : invoice.einvoice_status === 'QUEUED' ? (
+              <span className="badge" style={{ background: '#fef3c7', color: '#92400e' }}>Queued</span>
+            ) : invoice.einvoice_status === 'FAILED' ? (
+              <span className="badge badge-unpaid">Failed — retry</span>
+            ) : (
+              <span className="badge" style={{ background: '#f3f4f6', color: '#6b7280' }}>Not registered</span>
+            )}
+          </div>
+          {(!invoice.einvoice_status || invoice.einvoice_status === 'NOT_APPLICABLE' || invoice.einvoice_status === 'FAILED') && (
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={async () => {
+                try {
+                  const res = await window.electronAPI?.generateEinvoice?.(Number(id));
+                  if (res?.status === 'REGISTERED') setToast({ message: 'E-Invoice registered successfully!', severity: 'success' });
+                  else setToast({ message: 'E-Invoice queued for background registration.', severity: 'success' });
+                  window.electronAPI?.getInvoice(Number(id)).then(setInvoice);
+                } catch (e) {
+                  setToast({ message: e.message || 'Registration failed', severity: 'error' });
+                }
+              }}
+            >
+              Register now
+            </button>
+          )}
+        </div>
+
+        {invoice.einvoice_status === 'REGISTERED' && invoice.signed_qr ? (
+          <div style={{ display: 'flex', gap: 16, alignItems: 'center', marginTop: 12 }}>
+            <img
+              src={`data:image/png;base64,${invoice.signed_qr}`}
+              alt="Official Portal QR"
+              style={{ width: 96, height: 96, border: '1px solid var(--line)', borderRadius: 4 }}
+            />
+            <div style={{ fontSize: 12 }}>
+              <div><strong style={{ color: 'var(--stone)' }}>IRN:</strong> <span style={{ fontFamily: 'var(--font-mono)' }}>{invoice.einvoice_irn || invoice.irn}</span></div>
+              {invoice.ack_no && <div><strong style={{ color: 'var(--stone)' }}>Ack No:</strong> {invoice.ack_no}</div>}
+              {invoice.ack_date && <div><strong style={{ color: 'var(--stone)' }}>Ack Date:</strong> {invoice.ack_date}</div>}
+            </div>
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: 'var(--stone-light)', fontStyle: 'italic', marginTop: 4 }}>
+            {invoice.einvoice_status === 'QUEUED'
+              ? 'Job is queued in background worker. Official portal IRN and QR will be populated upon issuance.'
+              : invoice.einvoice_status === 'FAILED'
+              ? `Portal rejected: ${invoice.einvoice_error || 'Network/auth error'}. Click "Register now" to retry.`
+              : 'Invoice is valid locally for accounting and billing. No official IRN or QR has been issued yet.'}
+          </div>
+        )}
+      </div>
+
       {invoice.delivery_note_ref || invoice.buyers_order_no || invoice.dispatch_doc_no || invoice.dispatched_through || invoice.bill_of_lading_no || invoice.terms_of_delivery ? (
         <div className="card card-pad" style={{ marginBottom: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>

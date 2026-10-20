@@ -17,6 +17,7 @@ const posting = require('./accounting/posting');
 const valuation = require('./accounting/valuation');
 const numbering = require('./accounting/numbering');
 const { ReportEngine, defaultReportEngine } = require('./reports/engine');
+const exportUtil = require('./reports/export');
 
 // Returns & Statutory
 const gstr1 = require('./returns/gstr1');
@@ -24,6 +25,7 @@ const gstr3b = require('./returns/gstr3b');
 const gstr2a = require('./returns/gstr2a');
 const ewaybill = require('./returns/ewaybill');
 const einvoice = require('./returns/einvoice');
+const portalClient = require('./returns/portal-client');
 
 // Banking
 const mt940 = require('./banking/mt940');
@@ -95,6 +97,7 @@ module.exports = {
   // Reports
   ReportEngine,
   reportEngine: defaultReportEngine,
+  ...exportUtil,
 
   // Returns & Compliance
   ...gstr1,
@@ -102,6 +105,7 @@ module.exports = {
   ...gstr2a,
   ...ewaybill,
   ...einvoice,
+  ...portalClient,
 
   // Banking
   ...mt940,

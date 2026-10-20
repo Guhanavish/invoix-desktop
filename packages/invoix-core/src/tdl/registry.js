@@ -16,7 +16,12 @@ class RuleRegistry {
     this.astCache = new Map(); // expression -> AST
   }
 
-  register(key, ruleDef) {
+  register(key, ruleDef, { validate = false } = {}) {
+    if (validate) {
+      const { validateRuleDef } = require('../rules/validate');
+      validateRuleDef(key, ruleDef);
+    }
+    this._cachedDigest = null;
     this.rules.set(key, ruleDef);
   }
 
@@ -44,18 +49,29 @@ class RuleRegistry {
   }
 
   /**
-   * Deterministic SHA-256 digest of all registered rules.
-   * Sorted keys guarantee that the same rules produce byte-identical digests
-   * across both desktop and web platforms.
+   * Deterministic SHA-256 digest of all registered rules using canonical digest algorithm.
+   * Format: "<fileSha256>  <posixRelativePath>\n" sorted, UTF-8 joined, SHA-256 hashed.
    */
   getDigest() {
-    const keys = Array.from(this.rules.keys()).sort();
-    const sortedData = {};
-    for (const k of keys) {
-      sortedData[k] = this.rules.get(k);
+    if (this._cachedDigest) return this._cachedDigest;
+    try {
+      const path = require('path');
+      const { computeCanonicalRulesDigest } = require('../util/digest');
+      const rulesDir = path.resolve(__dirname, '../rules');
+      const { digest } = computeCanonicalRulesDigest(rulesDir);
+      this._cachedDigest = digest;
+      return digest;
+    } catch {
+      const { computeCanonicalDigest } = require('../util/digest');
+      const keys = Array.from(this.rules.keys()).sort();
+      const entries = keys.map(k => {
+        const str = JSON.stringify(this.rules.get(k));
+        const sha = crypto.createHash('sha256').update(str).digest('hex');
+        return { posixRel: `${k}.json`, sha };
+      });
+      const { digest } = computeCanonicalDigest(entries);
+      return digest;
     }
-    const jsonStr = JSON.stringify(sortedData);
-    return crypto.createHash('sha256').update(jsonStr).digest('hex');
   }
 }
 

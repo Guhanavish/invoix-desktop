@@ -1,0 +1,101 @@
+{
+  "ok": true,
+  "data": {
+    "summary": {
+      "total_books_invoices": 3,
+      "total_portal_invoices": 0,
+      "matched_count": 0,
+      "value_differs_count": 0,
+      "date_differs_count": 0,
+      "missing_in_2a_count": 3,
+      "missing_in_invoix_count": 0,
+      "itc_in_books": 2180,
+      "itc_in_portal": 0,
+      "itc_matched": 0,
+      "itc_at_risk_unfiled": 2180,
+      "itc_unclaimed_in_books": 0,
+      "net_itc_delta": 2180
+    },
+    "rows": [
+      {
+        "status": "MISSING_IN_2A",
+        "books": {
+          "voucher_id": 8,
+          "supplier_gstin": "27AABCE5555E1Z5",
+          "invoice_no": "PUR-0001",
+          "norm_invoice_no": "PUR0001",
+          "invoice_date": "2026-09-02",
+          "date_days": 20698,
+          "val": 9440,
+          "taxable_value": 8000,
+          "total_tax": 1440,
+          "cgst": 720,
+          "sgst": 720,
+          "igst": 0,
+          "cess": 0,
+          "matched": false
+        },
+        "portal": null,
+        "tax_delta": 1440
+      },
+      {
+        "status": "MISSING_IN_2A",
+        "books": {
+          "voucher_id": 9,
+          "supplier_gstin": "29AABCB2222B1Z2",
+          "invoice_no": "PUR-0002",
+          "norm_invoice_no": "PUR0002",
+          "invoice_date": "2026-09-12",
+          "date_days": 20708,
+          "val": 10500,
+          "taxable_value": 10000,
+          "total_tax": 500,
+          "cgst": 0,
+          "sgst": 0,
+          "igst": 500,
+          "cess": 0,
+          "matched": false
+        },
+        "portal": null,
+        "tax_delta": 500
+      },
+      {
+        "status": "MISSING_IN_2A",
+        "books": {
+          "voucher_id": 10,
+          "supplier_gstin": "27AABCE5555E1Z5",
+          "invoice_no": "PUR-0003",
+          "norm_invoice_no": "PUR0003",
+          "invoice_date": "2026-09-22",
+          "date_days": 20718,
+          "val": 2240,
+          "taxable_value": 2000,
+          "total_tax": 240,
+          "cgst": 120,
+          "sgst": 120,
+          "igst": 0,
+          "cess": 0,
+          "matched": false
+        },
+        "portal": null,
+        "tax_delta": 240
+      }
+    ]
+  },
+  "meta": {
+    "report": "gstr2a-reconciliation",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 3,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

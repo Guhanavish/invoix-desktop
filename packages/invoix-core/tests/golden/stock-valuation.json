@@ -1,0 +1,74 @@
+{
+  "ok": true,
+  "data": {
+    "method": "MWA",
+    "items": [
+      {
+        "product_id": 3,
+        "product_name": "Aerated Soft Drink",
+        "godown_name": "Main Location",
+        "batch_no": "",
+        "quantity": 290,
+        "unit": "Btl",
+        "valuation_rate": 50,
+        "valuation_value": 14500,
+        "ledger_value": 14500
+      },
+      {
+        "product_id": 2,
+        "product_name": "Organic Tea Pack",
+        "godown_name": "Main Location",
+        "batch_no": "",
+        "quantity": 225,
+        "unit": "Nos",
+        "valuation_rate": 238.89,
+        "valuation_value": 53750.25,
+        "ledger_value": 53750
+      },
+      {
+        "product_id": 5,
+        "product_name": "Printed Brochures",
+        "godown_name": "Main Location",
+        "batch_no": "",
+        "quantity": 1150,
+        "unit": "Nos",
+        "valuation_rate": 14.13,
+        "valuation_value": 16249.5,
+        "ledger_value": 16250
+      },
+      {
+        "product_id": 1,
+        "product_name": "Steel Fasteners",
+        "godown_name": "Main Location",
+        "batch_no": "",
+        "quantity": 587,
+        "unit": "Kgs",
+        "valuation_rate": 96.59,
+        "valuation_value": 56698.33,
+        "ledger_value": 56700
+      }
+    ],
+    "summary": {
+      "total_stock_value": 141198.08,
+      "stock_ledger_total_value": 132200,
+      "variance": 8998.08,
+      "agrees": false
+    }
+  },
+  "meta": {
+    "report": "stock-valuation",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 4,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

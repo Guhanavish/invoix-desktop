@@ -1,0 +1,80 @@
+{
+  "ok": true,
+  "data": {
+    "items": [
+      {
+        "product_id": 3,
+        "product_name": "Aerated Soft Drink",
+        "hsn_code": "2202",
+        "unit": "Btl",
+        "godown_id": 1,
+        "godown_name": "Main Location",
+        "batch_id": 0,
+        "batch_no": "",
+        "balance_qty": 290,
+        "avg_rate": 50,
+        "balance_value": 14500
+      },
+      {
+        "product_id": 2,
+        "product_name": "Organic Tea Pack",
+        "hsn_code": "0902",
+        "unit": "Nos",
+        "godown_id": 1,
+        "godown_name": "Main Location",
+        "batch_id": 0,
+        "batch_no": "",
+        "balance_qty": 225,
+        "avg_rate": 238.89,
+        "balance_value": 53750
+      },
+      {
+        "product_id": 5,
+        "product_name": "Printed Brochures",
+        "hsn_code": "4911",
+        "unit": "Nos",
+        "godown_id": 1,
+        "godown_name": "Main Location",
+        "batch_id": 0,
+        "batch_no": "",
+        "balance_qty": 1150,
+        "avg_rate": 14.13,
+        "balance_value": 16250
+      },
+      {
+        "product_id": 1,
+        "product_name": "Steel Fasteners",
+        "hsn_code": "7318",
+        "unit": "Kgs",
+        "godown_id": 1,
+        "godown_name": "Main Location",
+        "batch_id": 0,
+        "batch_no": "",
+        "balance_qty": 587,
+        "avg_rate": 96.59,
+        "balance_value": 56700
+      }
+    ],
+    "summary": {
+      "total_items_count": 4,
+      "total_quantity": 2252,
+      "total_valuation": 141200
+    }
+  },
+  "meta": {
+    "report": "stock-summary",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 4,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

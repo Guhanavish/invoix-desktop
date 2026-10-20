@@ -96,12 +96,19 @@ async function initDatabase() {
   db = new Database(sqlDb);
   sqlDb.run('PRAGMA foreign_keys = ON');
 
+  const { runMigrations, checkSchemaVersion, CURRENT_SCHEMA_VERSION } = require('../../packages/invoix-core/src/accounting/migration');
+
   if (!dbExists) {
     createTables();
     seedDefaultCompany();
+    runMigrations(db);
     saveDatabase();
   } else {
+    // Guard against opening a database created by a newer version (D12)
+    checkSchemaVersion(db);
     ensureTables();
+    runMigrations(db);
+    saveDatabase();
   }
 
   return db;
@@ -1021,6 +1028,32 @@ function seedAccountingMasters() {
         comp.pan || '',
         comp.state_code || 0
       );
+    }
+
+    // 4b. Seed Default Print Templates (§5.5)
+    const ptCount = db.prepare('SELECT COUNT(*) as cnt FROM print_templates WHERE company_id = ?').get(companyId);
+    if (!ptCount || ptCount.cnt === 0) {
+      const vts = db.prepare('SELECT id, internal_key, name FROM voucher_types WHERE company_id = ?').all(companyId);
+      const defaultTheme = {
+        version: 1,
+        accent: '#c85a17',
+        headerStyle: 'standard',
+        paper: 'A4',
+        show_qr_code: 1,
+        show_signatory: 1,
+        copies: [
+          { name: 'Original for Recipient', sections: ['header', 'details', 'items', 'tax', 'totals', 'signatory'] },
+          { name: 'Duplicate for Transporter', sections: ['header', 'details', 'items', 'totals'] }
+        ],
+        sections: ['header', 'details', 'items', 'tax', 'totals', 'notes', 'signatory']
+      };
+      const themeJson = JSON.stringify(defaultTheme);
+      for (const vt of vts) {
+        db.prepare(`
+          INSERT INTO print_templates (company_id, voucher_type_id, name, is_default, theme_json)
+          VALUES (?, ?, ?, 1, ?)
+        `).run(companyId, vt.id, `${vt.name} Default Template`, themeJson);
+      }
     }
   }
 

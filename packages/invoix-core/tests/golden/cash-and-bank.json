@@ -1,0 +1,48 @@
+{
+  "ok": true,
+  "data": {
+    "accounts": [
+      {
+        "ledger_id": 2,
+        "name": "Bank Account",
+        "kind": "BANK",
+        "opening_balance": 0,
+        "inflow": 0,
+        "outflow": 0,
+        "closing_balance": 0
+      },
+      {
+        "ledger_id": 1,
+        "name": "Cash",
+        "kind": "CASH",
+        "opening_balance": 0,
+        "inflow": 0,
+        "outflow": 0,
+        "closing_balance": 0
+      }
+    ],
+    "day_wise_movements": [],
+    "summary": {
+      "total_opening": 0,
+      "total_inflow": 0,
+      "total_outflow": 0,
+      "total_closing": 0
+    }
+  },
+  "meta": {
+    "report": "cash-and-bank",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 2,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

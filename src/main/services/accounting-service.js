@@ -574,6 +574,34 @@ function getDayBook(companyId, date, voucherTypeId) {
   return core.reportEngine.generateDayBook(db, companyId || 1, targetDate, voucherTypeId);
 }
 
+/**
+ * Returns all 25 catalogue reports metadata.
+ */
+function listReports() {
+  return core.reportEngine.listReports();
+}
+
+/**
+ * Executes any report from the catalogue.
+ */
+function executeReport(reportId, options = {}) {
+  const db = getDatabase();
+  return core.reportEngine.executeReport(db, reportId, options);
+}
+
+/**
+ * Exports report in requested format (csv, json, xlsx, pdf).
+ */
+function exportReport(reportId, options = {}, format = 'csv') {
+  const db = getDatabase();
+  const res = core.reportEngine.executeReport(db, reportId, options);
+  const company = db.prepare('SELECT * FROM company WHERE id = ?').get(options.companyId || 1) || {};
+  return core.exportReport(reportId, res, format, {
+    title: reportId.toUpperCase().replace(/-/g, ' '),
+    companyName: company.name || 'Invoix'
+  });
+}
+
 module.exports = {
   createVoucher,
   cancelVoucher,
@@ -581,6 +609,9 @@ module.exports = {
   getVoucherById,
   getTrialBalance,
   getDayBook,
+  listReports,
+  executeReport,
+  exportReport,
   getSystemLedgers,
   ensurePartyLedger
 };

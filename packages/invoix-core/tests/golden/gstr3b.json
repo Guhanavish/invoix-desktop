@@ -1,0 +1,136 @@
+{
+  "ok": true,
+  "data": {
+    "table_3_1": {
+      "a": {
+        "txval": 20250,
+        "iamt": 1960,
+        "camt": 267.5,
+        "samt": 267.5,
+        "csamt": 60
+      },
+      "b": {
+        "txval": 0,
+        "iamt": 0,
+        "csamt": 0
+      },
+      "c": {
+        "txval": 0
+      },
+      "d": {
+        "txval": 0,
+        "iamt": 0,
+        "camt": 0,
+        "samt": 0,
+        "csamt": 0
+      },
+      "e": {
+        "txval": 0
+      }
+    },
+    "table_4": {
+      "a": {
+        "import_goods": {
+          "iamt": 0,
+          "csamt": 0
+        },
+        "import_services": {
+          "iamt": 0,
+          "csamt": 0
+        },
+        "rcm_inward": {
+          "iamt": 0,
+          "camt": 0,
+          "samt": 0,
+          "csamt": 0
+        },
+        "isd": {
+          "iamt": 0,
+          "camt": 0,
+          "samt": 0,
+          "csamt": 0
+        },
+        "all_other": {
+          "iamt": 500,
+          "camt": 840,
+          "samt": 840,
+          "csamt": 0
+        }
+      },
+      "b": {
+        "rule_reversal": {
+          "iamt": 0,
+          "camt": 0,
+          "samt": 0,
+          "csamt": 0
+        },
+        "other_reversal": {
+          "iamt": 0,
+          "camt": 0,
+          "samt": 0,
+          "csamt": 0
+        }
+      },
+      "c": {
+        "iamt": 500,
+        "camt": 840,
+        "samt": 840,
+        "csamt": 0
+      },
+      "d": {
+        "ineligible_17_5": {
+          "iamt": 0,
+          "camt": 0,
+          "samt": 0,
+          "csamt": 0
+        },
+        "other": {
+          "iamt": 0,
+          "camt": 0,
+          "samt": 0,
+          "csamt": 0
+        }
+      }
+    },
+    "table_5": {
+      "composition_exempt_nil": {
+        "inter": 0,
+        "intra": 0
+      },
+      "non_gst": {
+        "inter": 0,
+        "intra": 0
+      }
+    },
+    "table_6_1": {
+      "tax_payable": {
+        "iamt": 1960,
+        "camt": 267.5,
+        "samt": 267.5,
+        "csamt": 60
+      },
+      "net_itc_claimed": {
+        "iamt": 500,
+        "camt": 840,
+        "samt": 840,
+        "csamt": 0
+      }
+    }
+  },
+  "meta": {
+    "report": "gstr3b",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 12,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

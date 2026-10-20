@@ -1,0 +1,68 @@
+{
+  "ok": true,
+  "data": {
+    "items": [
+      {
+        "product_id": 1,
+        "product_name": "Steel Fasteners",
+        "unit": "Kgs",
+        "balance_qty": 587,
+        "days_in_stock": 21,
+        "bucket": "0-30",
+        "last_inward_date": "2026-09-29"
+      },
+      {
+        "product_id": 2,
+        "product_name": "Organic Tea Pack",
+        "unit": "Nos",
+        "balance_qty": 225,
+        "days_in_stock": 20,
+        "bucket": "0-30",
+        "last_inward_date": "2026-09-30"
+      },
+      {
+        "product_id": 3,
+        "product_name": "Aerated Soft Drink",
+        "unit": "Btl",
+        "balance_qty": 290,
+        "days_in_stock": 202,
+        "bucket": "90+",
+        "last_inward_date": "2026-04-01"
+      },
+      {
+        "product_id": 5,
+        "product_name": "Printed Brochures",
+        "unit": "Nos",
+        "balance_qty": 1150,
+        "days_in_stock": 28,
+        "bucket": "0-30",
+        "last_inward_date": "2026-09-22"
+      }
+    ],
+    "summary": {
+      "total_items": 4,
+      "buckets": {
+        "0-30": 1962,
+        "31-60": 0,
+        "61-90": 0,
+        "90+": 290
+      }
+    }
+  },
+  "meta": {
+    "report": "stock-ageing",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 4,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

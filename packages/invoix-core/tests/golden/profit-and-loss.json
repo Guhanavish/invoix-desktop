@@ -1,0 +1,59 @@
+{
+  "ok": true,
+  "data": {
+    "period": {
+      "from": "",
+      "to": ""
+    },
+    "revenue": {
+      "items": [
+        {
+          "ledger_id": 3,
+          "name": "Sales Account",
+          "group": "Sales Accounts",
+          "amount": 17800
+        }
+      ],
+      "total": 17800
+    },
+    "direct_expenses": {
+      "items": [
+        {
+          "ledger_id": 4,
+          "name": "Purchase Account",
+          "group": "Purchase Accounts",
+          "amount": 20000
+        }
+      ],
+      "total": 20000
+    },
+    "gross_profit": -2200,
+    "indirect_expenses": {
+      "items": [],
+      "total": 0
+    },
+    "net_profit": -2200,
+    "summary": {
+      "total_revenue": 17800,
+      "total_expenses": 20000,
+      "net_profit": -2200,
+      "is_profitable": false
+    }
+  },
+  "meta": {
+    "report": "profit-and-loss",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 2,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

@@ -4,6 +4,13 @@
   "description": "Professional GST billing desktop app: tax invoices, PDFs, ledger, and seamless web sync",
   "main": "src/main/main.js",
   "scripts": {
+    "test": "npm run test:core && npm run test:rules && npm run test:golden && npm run test:migrate && npm run check:core-parity",
+    "test:core": "node --test packages/invoix-core/tests/core.test.js",
+    "test:rules": "node scripts/validate-rules.js",
+    "test:golden": "node --test packages/invoix-core/tests/golden.test.js",
+    "test:migrate": "node --test packages/invoix-core/tests/migration.test.js",
+    "check:core-parity": "node scripts/check-core-parity.js",
+    "check:rules-digest": "node scripts/rules-digest.js --print",
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "build:renderer": "vite build",
     "fix-html": "node fix-html.js",

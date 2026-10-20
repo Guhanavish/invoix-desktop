@@ -17,15 +17,22 @@ function validateVehicleNumber(vehicleNo) {
 }
 
 /**
- * Computes E-way bill validity duration in days and hours according to official rules.
- * Rules:
- * Up to 200 km: 1 day for each 200 km or part thereof (with minimum 1 day / 24 hrs for <= 50 km).
- * Specifically:
- * <= 50 km: 24 hours (1 day)
- * 50 - 100 km: 48 hours (2 days)
- * 100 - 150 km: 72 hours (3 days)
- * 150 - 200 km: 96 hours (4 days)
- * > 200 km: 4 days + 1 day per additional 200 km or part thereof.
+ * Computes estimated E-way bill validity duration for display before issuance.
+ * NOTE: The validity window is computed locally for display before issuance.
+ * Once submitted and issued by the portal, the portal's returned validFrom and validTo
+ * timestamps are authoritative.
+ *
+ * Official reference:
+ * Rule 138(10) of CGST Rules, 2017:
+ * - Up to 200 km: 1 day (24 hours) for each 200 km or part thereof (min 1 day / 24 hrs for <= 50 km).
+ * - <= 50 km: 24 hours (1 day)
+ * - 50 - 100 km: 48 hours (2 days)
+ * - 100 - 150 km: 72 hours (3 days)
+ * - 150 - 200 km: 96 hours (4 days)
+ * - > 200 km: 4 days + 1 day per additional 200 km or part thereof.
+ *
+ * @param {number} distanceKm
+ * @returns {{ days: number, hours: number }}
  */
 function calculateValidityDuration(distanceKm) {
   const km = Math.max(1, Number(distanceKm) || 1);
@@ -41,14 +48,19 @@ function calculateValidityDuration(distanceKm) {
 }
 
 /**
- * Generates official E-way bill EWB-01 JSON payload from invoice/voucher data.
+ * Generates official E-way bill EWB-01 JSON request payload from invoice/voucher data.
+ * Does NOT populate ewbNo (which is strictly portal-issued upon registration).
+ *
+ * Official reference:
+ * NIC E-Way Bill System API Specifications v1.0, "genewaybill" request schema
+ *
+ * @param {object} invoice
+ * @param {object} transporterDetails
+ * @returns {{ partA: object, partB: object, distance: number, estimatedValidity: object }}
  */
 function generateEwayBillPayload(invoice, transporterDetails = {}) {
   const distance = Number(transporterDetails.distance || invoice.distance || 50);
-  const validity = calculateValidityDuration(distance);
-
-  const validFrom = new Date();
-  const validTo = new Date(validFrom.getTime() + validity.hours * 60 * 60 * 1000);
+  const estimatedValidity = calculateValidityDuration(distance);
 
   const items = (invoice.items || []).map((itm, idx) => ({
     itemNo: idx + 1,
@@ -110,14 +122,12 @@ function generateEwayBillPayload(invoice, transporterDetails = {}) {
     partA,
     partB,
     distance,
-    validity,
-    validFrom: validFrom.toISOString(),
-    validTo: validTo.toISOString()
+    estimatedValidity,
   };
 }
 
 module.exports = {
   validateVehicleNumber,
   calculateValidityDuration,
-  generateEwayBillPayload
+  generateEwayBillPayload,
 };

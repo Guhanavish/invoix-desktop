@@ -1,0 +1,36 @@
+{
+  "ok": true,
+  "data": {
+    "direct_method": {
+      "cash_receipts_from_customers": 0,
+      "pos_cash_sales": 0,
+      "cash_paid_to_suppliers_expenses": 0,
+      "net_operating_cash_flow": 0
+    },
+    "indirect_method": {
+      "net_profit_before_tax": -2200,
+      "non_cash_adjustments": 0,
+      "working_capital_changes": 0,
+      "net_cash_from_operations": -2200
+    },
+    "summary": {
+      "net_cash_movement": 0
+    }
+  },
+  "meta": {
+    "report": "cash-flow",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 2,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

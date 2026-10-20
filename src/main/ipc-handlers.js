@@ -813,6 +813,18 @@ function registerAccountingHandlers() {
   });
 
   // Financial & Statutory Reports
+  ipcMain.handle('reports:list', () => {
+    return accountingService.listReports();
+  });
+
+  ipcMain.handle('reports:execute', (_, { reportId, options }) => {
+    return accountingService.executeReport(reportId, options);
+  });
+
+  ipcMain.handle('reports:export', (_, { reportId, options, format }) => {
+    return accountingService.exportReport(reportId, options, format);
+  });
+
   ipcMain.handle('reports:trialBalance', (_, { companyId, asOfDate }) => {
     return accountingService.getTrialBalance(companyId, asOfDate);
   });
@@ -869,7 +881,7 @@ function registerAccountingHandlers() {
     return core.reconcileGstr2A(fullPurchases, portalJson);
   });
 
-  ipcMain.handle('returns:ewaybillApply', (_, { invoiceId, transporterDetails }) => {
+  ipcMain.handle('returns:ewaybillApply', async (_, { invoiceId, transporterDetails }) => {
     const db = getDatabase();
     const invoice = invoiceService.getInvoiceById(invoiceId);
     if (!invoice) throw new Error('Invoice not found');
@@ -891,7 +903,24 @@ function registerAccountingHandlers() {
       place_of_supply_code: invoice.place_of_supply || customer.state_code
     };
     const ewbPayload = core.generateEwayBillPayload(merged, transporterDetails || {});
-    const ewbNo = String(Math.floor(100000000000 + Math.random() * 900000000000));
+    // Statutory honesty: EWB numbers are strictly issued by the NIC portal / GSP.
+    // Zero local fabrication. If offline or portal not reached, status is QUEUED.
+    let ewbNo = '';
+    let status = 'QUEUED';
+    const portalConfigured = Boolean(process.env.INVOIX_PORTAL_USER && process.env.INVOIX_PORTAL_PASS);
+    if (portalConfigured && core.StatutoryPortalClient) {
+      try {
+        const portal = new core.StatutoryPortalClient();
+        const portalRes = await portal.generateEwaybill(ewbPayload);
+        if (portalRes && portalRes.ewbNo) {
+          ewbNo = portalRes.ewbNo;
+          status = 'REGISTERED';
+        }
+      } catch (portalErr) {
+        console.warn('[returns:ewaybillApply] Portal call failed, queueing offline:', portalErr.message);
+      }
+    }
+
     const now = new Date().toISOString();
 
     db.prepare(`
@@ -902,7 +931,7 @@ function registerAccountingHandlers() {
     `).run(
       invoiceId,
       ewbNo,
-      now.slice(0, 10),
+      ewbNo ? now.slice(0, 10) : '',
       ewbPayload.validFrom,
       ewbPayload.validTo,
       JSON.stringify(ewbPayload.partA),
@@ -913,14 +942,26 @@ function registerAccountingHandlers() {
       ewbPayload.distance
     );
 
-    db.prepare('UPDATE invoices SET eway_bill_no = ?, eway_bill_date = ? WHERE id = ?')
-      .run(ewbNo, now.slice(0, 10), invoiceId);
+    if (ewbNo) {
+      db.prepare('UPDATE invoices SET eway_bill_no = ?, eway_bill_date = ? WHERE id = ?')
+        .run(ewbNo, now.slice(0, 10), invoiceId);
+    }
+
+    // Queue in statutory_jobs if offline
+    if (!ewbNo) {
+      try {
+        db.prepare(`
+          INSERT INTO statutory_jobs (company_id, job_type, entity_id, payload_json, status)
+          VALUES (?, 'EWAY_BILL', ?, ?, 'QUEUED')
+        `).run(invoice.company_id || 1, invoiceId, JSON.stringify(ewbPayload));
+      } catch (e) {}
+    }
 
     saveDatabase();
-    return { eway_bill_no: ewbNo, valid_to: ewbPayload.validTo, payload: ewbPayload };
+    return { eway_bill_no: ewbNo, status, valid_to: ewbPayload.validTo, payload: ewbPayload };
   });
 
-  ipcMain.handle('returns:einvoiceGenerate', (_, invoiceId) => {
+  ipcMain.handle('returns:einvoiceGenerate', async (_, invoiceId) => {
     const db = getDatabase();
     const invoice = invoiceService.getInvoiceById(invoiceId);
     if (!invoice) throw new Error('Invoice not found');
@@ -944,13 +985,54 @@ function registerAccountingHandlers() {
       place_of_supply_code: invoice.place_of_supply || customer.state_code
     };
     const einvResult = core.generateEinvoicePayload(merged, comp);
+    let finalIrn = einvResult.irn || '';
+    let finalAckNo = einvResult.ackNo || '';
+    let finalAckDate = einvResult.ackDate || '';
+    let finalQr = einvResult.qrString || '';
+    let status = 'QUEUED';
+
+    const portalConfigured = Boolean(process.env.INVOIX_PORTAL_USER && process.env.INVOIX_PORTAL_PASS);
+    if (portalConfigured && core.StatutoryPortalClient) {
+      try {
+        const portal = new core.StatutoryPortalClient();
+        const portalRes = await portal.registerEinvoice(einvResult.payload);
+        if (portalRes && portalRes.irn) {
+          finalIrn = portalRes.irn;
+          finalAckNo = portalRes.ackNo;
+          finalAckDate = portalRes.ackDate;
+          finalQr = portalRes.signedQr;
+          status = 'REGISTERED';
+        }
+      } catch (err) {
+        console.warn('[returns:einvoiceGenerate] Portal call failed, queueing offline:', err.message);
+      }
+    }
+
     db.prepare(`
       UPDATE invoices
       SET irn = ?, ack_no = ?, ack_date = ?, signed_qr = ?
       WHERE id = ?
-    `).run(einvResult.irn, einvResult.ackNo, einvResult.ackDate, einvResult.qrString, invoiceId);
+    `).run(finalIrn, finalAckNo, finalAckDate, finalQr, invoiceId);
+
+    // Queue job if offline / not registered
+    if (!finalIrn) {
+      try {
+        db.prepare(`
+          INSERT INTO statutory_jobs (company_id, job_type, entity_id, payload_json, status)
+          VALUES (?, 'EINVOICE_REGISTRATION', ?, ?, 'QUEUED')
+        `).run(invoice.company_id || 1, invoiceId, JSON.stringify(einvResult.payload));
+      } catch (e) {}
+    }
+
     saveDatabase();
-    return einvResult;
+    return {
+      ...einvResult,
+      irn: finalIrn,
+      ackNo: finalAckNo,
+      ackDate: finalAckDate,
+      qrString: finalQr,
+      status
+    };
   });
 
   // Banking & Reconciliation

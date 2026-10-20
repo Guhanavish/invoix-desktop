@@ -1,0 +1,27 @@
+{
+  "ok": true,
+  "data": {
+    "status": "NO_RECONCILIATION_FOUND",
+    "summary": {
+      "book_balance": 0,
+      "statement_balance": 0,
+      "difference": 0
+    }
+  },
+  "meta": {
+    "report": "bank-reconciliation",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 0,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

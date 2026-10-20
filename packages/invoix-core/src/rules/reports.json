@@ -6,7 +6,7 @@
       "id": "trial-balance",
       "name": "Trial Balance",
       "category": "ACCOUNTING",
-      "description": "Double-entry summary of debit and credit balances for all active ledgers",
+      "description": "Double-entry summary of opening, debit, credit and closing balances across all ledgers",
       "supported_formats": ["json", "csv", "xlsx", "pdf"]
     },
     {
@@ -20,14 +20,28 @@
       "id": "profit-and-loss",
       "name": "Profit & Loss",
       "category": "FINANCIAL",
-      "description": "Statement of operations: Revenue, Cost of Goods Sold, and Expenses",
+      "description": "Statement of financial performance: Revenue, Direct/Indirect Expenses, and Net Profit",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "cash-and-bank",
+      "name": "Cash & Bank Summary",
+      "category": "FINANCIAL",
+      "description": "Balances and movements across all cash and bank accounts",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "cash-flow",
+      "name": "Cash Flow Statement",
+      "category": "FINANCIAL",
+      "description": "Direct and indirect cash flow from operating, investing, and financing activities",
       "supported_formats": ["json", "csv", "xlsx", "pdf"]
     },
     {
       "id": "day-book",
       "name": "Day Book",
       "category": "TRANSACTION",
-      "description": "Chronological list of all vouchers posted across dates",
+      "description": "Chronological transaction journal with running cash and bank balances",
       "supported_formats": ["json", "csv", "xlsx", "pdf"]
     },
     {
@@ -41,29 +55,127 @@
       "id": "purchase-register",
       "name": "Purchase Register",
       "category": "TRANSACTION",
-      "description": "Party-wise register of all purchase bills and ITC eligibility",
+      "description": "Party-wise register of all purchase bills and input tax credits",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "outstanding",
+      "name": "Outstanding & Ageing",
+      "category": "RECEIVABLES_PAYABLES",
+      "description": "Party-wise receivable and payable balances bucketed by aging intervals (0-30, 31-60, 61-90, 90+ days)",
       "supported_formats": ["json", "csv", "xlsx", "pdf"]
     },
     {
       "id": "stock-summary",
       "name": "Stock Summary",
       "category": "INVENTORY",
-      "description": "Item, godown, and batch level stock quantities and valuation",
+      "description": "Inventory balances aggregated by item, godown, and batch with unit valuation",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "stock-ageing",
+      "name": "Stock Ageing Analysis",
+      "category": "INVENTORY",
+      "description": "Inventory holding periods and quantities bucketed by age since receipt",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "stock-valuation",
+      "name": "Stock Valuation Report",
+      "category": "INVENTORY",
+      "description": "Moving Weighted Average and FIFO stock valuation reconciliation with stock ledger balance",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "reorder",
+      "name": "Reorder Level Status",
+      "category": "INVENTORY",
+      "description": "Stock items at or below reorder threshold with suggested replenishment quantities",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "batch-expiry",
+      "name": "Batch Expiry Monitor",
+      "category": "INVENTORY",
+      "description": "Expiring inventory batches within planning horizon and risk valuation",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "bank-reconciliation",
+      "name": "Bank Reconciliation Statement",
+      "category": "BANKING",
+      "description": "Comparison of book balances against bank statements with unmatched transaction audit",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "pdc",
+      "name": "Post-Dated Cheques (PDC) Register",
+      "category": "BANKING",
+      "description": "Issued and received post-dated cheques grouped by bank and clearance status",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "tds-summary",
+      "name": "TDS Summary",
+      "category": "STATUTORY",
+      "description": "Section-wise Tax Deducted at Source summaries with quarterly deposit reconciliation",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "tcs-summary",
+      "name": "TCS Summary",
+      "category": "STATUTORY",
+      "description": "Section-wise Tax Collected at Source summaries with compliance reporting",
       "supported_formats": ["json", "csv", "xlsx", "pdf"]
     },
     {
       "id": "gstr1",
       "name": "GSTR-1 Portal Return",
       "category": "STATUTORY",
-      "description": "GST outward supplies matching portal schema (B2B, B2CL, B2CS, HSN)",
+      "description": "GST outward supplies matching portal schema (B2B, B2CL, B2CS, CDNR, HSN)",
       "supported_formats": ["json", "csv"]
     },
     {
       "id": "gstr3b",
       "name": "GSTR-3B Summary",
       "category": "STATUTORY",
-      "description": "Monthly summary return tables 3.1(a)-13",
+      "description": "Monthly GST summary return tables 3.1, 4 (ITC), and net liability computation",
       "supported_formats": ["json", "csv"]
+    },
+    {
+      "id": "gstr2a-reconciliation",
+      "name": "GSTR-2A/2B Auto-Reconciliation",
+      "category": "STATUTORY",
+      "description": "Comparison of purchase ledger entries with supplier GST portal filings",
+      "supported_formats": ["json", "csv", "xlsx"]
+    },
+    {
+      "id": "excise-register",
+      "name": "Excise Duty Register",
+      "category": "STATUTORY",
+      "description": "Excise tariff heads and duty assessment for applicable manufactured items",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "payroll-register",
+      "name": "Payroll Register",
+      "category": "PAYROLL",
+      "description": "Monthly salary breakdown by employee covering earnings, deductions, and net pay",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "godown-summary",
+      "name": "Godown / Warehouse Summary",
+      "category": "INVENTORY",
+      "description": "Location-wise physical stock distribution, quantity and inventory value",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
+    },
+    {
+      "id": "ledger-statement",
+      "name": "Ledger Account Statement",
+      "category": "ACCOUNTING",
+      "description": "Detailed transactional movements, opposing accounts, running balance and vouchers for a ledger",
+      "supported_formats": ["json", "csv", "xlsx", "pdf"]
     }
   ]
 }

@@ -1,0 +1,140 @@
+{
+  "ok": true,
+  "data": {
+    "ledger": {
+      "id": 3,
+      "name": "Sales Account",
+      "kind": "GENERAL",
+      "group_name": "Sales Accounts"
+    },
+    "period": {
+      "from": "",
+      "to": ""
+    },
+    "opening_balance": 0,
+    "entries": [
+      {
+        "id": 2,
+        "entry_date": "2026-09-01",
+        "voucher_no": "INV-0001",
+        "voucher_type": "Sales",
+        "party_name": "",
+        "narration": "Taxable sales",
+        "debit": 0,
+        "credit": 1000,
+        "running_balance": -1000
+      },
+      {
+        "id": 6,
+        "entry_date": "2026-09-05",
+        "voucher_no": "INV-0002",
+        "voucher_type": "Sales",
+        "party_name": "",
+        "narration": "Taxable sales",
+        "debit": 0,
+        "credit": 5000,
+        "running_balance": -6000
+      },
+      {
+        "id": 9,
+        "entry_date": "2026-09-10",
+        "voucher_no": "INV-0003",
+        "voucher_type": "Sales",
+        "party_name": "",
+        "narration": "Taxable sales",
+        "debit": 0,
+        "credit": 500,
+        "running_balance": -6500
+      },
+      {
+        "id": 14,
+        "entry_date": "2026-09-15",
+        "voucher_no": "INV-0004",
+        "voucher_type": "Sales",
+        "party_name": "",
+        "narration": "Taxable sales",
+        "debit": 0,
+        "credit": 9000,
+        "running_balance": -15500
+      },
+      {
+        "id": 17,
+        "entry_date": "2026-09-20",
+        "voucher_no": "INV-0005",
+        "voucher_type": "Sales",
+        "party_name": "",
+        "narration": "Taxable sales",
+        "debit": 0,
+        "credit": 750,
+        "running_balance": -16250
+      },
+      {
+        "id": 21,
+        "entry_date": "2026-09-25",
+        "voucher_no": "INV-0006",
+        "voucher_type": "Sales",
+        "party_name": "",
+        "narration": "Taxable sales",
+        "debit": 0,
+        "credit": 500,
+        "running_balance": -16750
+      },
+      {
+        "id": 24,
+        "entry_date": "2026-09-28",
+        "voucher_no": "INV-0007",
+        "voucher_type": "Sales",
+        "party_name": "",
+        "narration": "Taxable sales",
+        "debit": 0,
+        "credit": 2500,
+        "running_balance": -19250
+      },
+      {
+        "id": 38,
+        "entry_date": "2026-09-29",
+        "voucher_no": "CN-0001",
+        "voucher_type": "Credit Note",
+        "party_name": "",
+        "narration": "",
+        "debit": 200,
+        "credit": 0,
+        "running_balance": -19050
+      },
+      {
+        "id": 42,
+        "entry_date": "2026-09-30",
+        "voucher_no": "CN-0002",
+        "voucher_type": "Credit Note",
+        "party_name": "",
+        "narration": "",
+        "debit": 1250,
+        "credit": 0,
+        "running_balance": -17800
+      }
+    ],
+    "closing_balance": -17800,
+    "summary": {
+      "total_debit": 1450,
+      "total_credit": 19250,
+      "net_movement": -17800,
+      "closing_balance": -17800
+    }
+  },
+  "meta": {
+    "report": "ledger-statement",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 9,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

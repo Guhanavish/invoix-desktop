@@ -1,0 +1,165 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": 1,
+      "voucher_no": "INV-0001",
+      "voucher_date": "2026-09-01",
+      "voucher_type": "Sales",
+      "internal_key": "SALES",
+      "party_name": "",
+      "narration": "Migrated Sales INV-0001",
+      "grand_total": 1180,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 8,
+      "voucher_no": "PUR-0001",
+      "voucher_date": "2026-09-02",
+      "voucher_type": "Purchase",
+      "internal_key": "PURCHASE",
+      "party_name": "",
+      "narration": "Migrated Purchase PUR-0001",
+      "grand_total": 9440,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 2,
+      "voucher_no": "INV-0002",
+      "voucher_date": "2026-09-05",
+      "voucher_type": "Sales",
+      "internal_key": "SALES",
+      "party_name": "",
+      "narration": "Migrated Sales INV-0002",
+      "grand_total": 5250,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 3,
+      "voucher_no": "INV-0003",
+      "voucher_date": "2026-09-10",
+      "voucher_type": "Sales",
+      "internal_key": "SALES",
+      "party_name": "",
+      "narration": "Migrated Sales INV-0003",
+      "grand_total": 700,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 9,
+      "voucher_no": "PUR-0002",
+      "voucher_date": "2026-09-12",
+      "voucher_type": "Purchase",
+      "internal_key": "PURCHASE",
+      "party_name": "",
+      "narration": "Migrated Purchase PUR-0002",
+      "grand_total": 10500,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 4,
+      "voucher_no": "INV-0004",
+      "voucher_date": "2026-09-15",
+      "voucher_type": "Sales",
+      "internal_key": "SALES",
+      "party_name": "",
+      "narration": "Migrated Sales INV-0004",
+      "grand_total": 10620,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 5,
+      "voucher_no": "INV-0005",
+      "voucher_date": "2026-09-20",
+      "voucher_type": "Sales",
+      "internal_key": "SALES",
+      "party_name": "",
+      "narration": "Migrated Sales INV-0005",
+      "grand_total": 840,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 10,
+      "voucher_no": "PUR-0003",
+      "voucher_date": "2026-09-22",
+      "voucher_type": "Purchase",
+      "internal_key": "PURCHASE",
+      "party_name": "",
+      "narration": "Migrated Purchase PUR-0003",
+      "grand_total": 2240,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 6,
+      "voucher_no": "INV-0006",
+      "voucher_date": "2026-09-25",
+      "voucher_type": "Sales",
+      "internal_key": "SALES",
+      "party_name": "",
+      "narration": "Migrated Sales INV-0006",
+      "grand_total": 590,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 7,
+      "voucher_no": "INV-0007",
+      "voucher_date": "2026-09-28",
+      "voucher_type": "Sales",
+      "internal_key": "SALES",
+      "party_name": "",
+      "narration": "Migrated Sales INV-0007",
+      "grand_total": 2625,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 11,
+      "voucher_no": "CN-0001",
+      "voucher_date": "2026-09-29",
+      "voucher_type": "Credit Note",
+      "internal_key": "CREDIT_NOTE",
+      "party_name": "",
+      "narration": "Migrated Credit Note CN-0001",
+      "grand_total": 236,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    },
+    {
+      "id": 12,
+      "voucher_no": "CN-0002",
+      "voucher_date": "2026-09-30",
+      "voucher_type": "Credit Note",
+      "internal_key": "CREDIT_NOTE",
+      "party_name": "",
+      "narration": "Migrated Credit Note CN-0002",
+      "grand_total": 1312.5,
+      "is_cancelled": 0,
+      "running_cash_bank_total": 0
+    }
+  ],
+  "meta": {
+    "report": "day-book",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 12,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

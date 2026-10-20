@@ -1,0 +1,28 @@
+{
+  "ok": true,
+  "data": {
+    "sections": [],
+    "summary": {
+      "total_taxable": 0,
+      "total_collected": 0,
+      "total_deposited": 0,
+      "balance_payable": 0
+    }
+  },
+  "meta": {
+    "report": "tcs-summary",
+    "rule_digest": "497e47ecbd56698bf54b1c7be4e06ee5a4a28e839e9f0ce5d9ce29afb920087a",
+    "row_count": 0,
+    "truncated": false,
+    "coverage": {
+      "scope": "Company 1",
+      "status": "complete",
+      "facet_availability": {
+        "period": "complete",
+        "entity": "complete"
+      },
+      "omitted_count": 0,
+      "notes": []
+    }
+  }
+}

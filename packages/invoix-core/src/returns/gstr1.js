@@ -372,8 +372,13 @@ function generateGstr1HsnCsv(gstr1Payload) {
   return rows.join('\r\n');
 }
 
+function exportGstr1Csv(gstr1Payload) {
+  return '\uFEFF' + generateGstr1B2BCsv(gstr1Payload);
+}
+
 module.exports = {
   generateGstr1,
   generateGstr1B2BCsv,
-  generateGstr1HsnCsv
+  generateGstr1HsnCsv,
+  exportGstr1Csv,
 };

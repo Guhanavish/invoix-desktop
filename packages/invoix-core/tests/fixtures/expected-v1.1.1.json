@@ -1,0 +1,221 @@
+{
+  "version": "1.1.1",
+  "company_id": 1,
+  "invoice_count": 12,
+  "sales_total": 21805,
+  "purchase_total": 22180,
+  "invoices": [
+    {
+      "id": 1,
+      "invoice_no": "INV-0001",
+      "type": "Sales",
+      "customer_id": 1,
+      "sub_total": 1000,
+      "discount_total": 0,
+      "cgst_total": 90,
+      "sgst_total": 90,
+      "igst_total": 0,
+      "cess_total": 0,
+      "grand_total": 1180,
+      "paid_amount": 0,
+      "outstanding": 1180
+    },
+    {
+      "id": 2,
+      "invoice_no": "INV-0002",
+      "type": "Sales",
+      "customer_id": 2,
+      "sub_total": 5000,
+      "discount_total": 0,
+      "cgst_total": 0,
+      "sgst_total": 0,
+      "igst_total": 250,
+      "cess_total": 0,
+      "grand_total": 5250,
+      "paid_amount": 0,
+      "outstanding": 5250
+    },
+    {
+      "id": 3,
+      "invoice_no": "INV-0003",
+      "type": "Sales",
+      "customer_id": 1,
+      "sub_total": 500,
+      "discount_total": 0,
+      "cgst_total": 70,
+      "sgst_total": 70,
+      "igst_total": 0,
+      "cess_total": 60,
+      "grand_total": 700,
+      "paid_amount": 0,
+      "outstanding": 700
+    },
+    {
+      "id": 4,
+      "invoice_no": "INV-0004",
+      "type": "Sales",
+      "customer_id": 2,
+      "sub_total": 10000,
+      "discount_total": 1000,
+      "cgst_total": 0,
+      "sgst_total": 0,
+      "igst_total": 1620,
+      "cess_total": 0,
+      "grand_total": 10620,
+      "paid_amount": 0,
+      "outstanding": 10620
+    },
+    {
+      "id": 5,
+      "invoice_no": "INV-0005",
+      "type": "Sales",
+      "customer_id": 3,
+      "sub_total": 750,
+      "discount_total": 0,
+      "cgst_total": 45,
+      "sgst_total": 45,
+      "igst_total": 0,
+      "cess_total": 0,
+      "grand_total": 840,
+      "paid_amount": 500,
+      "outstanding": 340
+    },
+    {
+      "id": 6,
+      "invoice_no": "INV-0006",
+      "type": "Sales",
+      "customer_id": 4,
+      "sub_total": 500,
+      "discount_total": 0,
+      "cgst_total": 0,
+      "sgst_total": 0,
+      "igst_total": 90,
+      "cess_total": 0,
+      "grand_total": 590,
+      "paid_amount": 0,
+      "outstanding": 590
+    },
+    {
+      "id": 7,
+      "invoice_no": "INV-0007",
+      "type": "Sales",
+      "customer_id": 6,
+      "sub_total": 2500,
+      "discount_total": 0,
+      "cgst_total": 62.5,
+      "sgst_total": 62.5,
+      "igst_total": 0,
+      "cess_total": 0,
+      "grand_total": 2625,
+      "paid_amount": 0,
+      "outstanding": 2625
+    },
+    {
+      "id": 8,
+      "invoice_no": "PUR-0001",
+      "type": "Purchase",
+      "customer_id": 5,
+      "sub_total": 8000,
+      "discount_total": 0,
+      "cgst_total": 720,
+      "sgst_total": 720,
+      "igst_total": 0,
+      "cess_total": 0,
+      "grand_total": 9440,
+      "paid_amount": 0,
+      "outstanding": 9440
+    },
+    {
+      "id": 9,
+      "invoice_no": "PUR-0002",
+      "type": "Purchase",
+      "customer_id": 2,
+      "sub_total": 10000,
+      "discount_total": 0,
+      "cgst_total": 0,
+      "sgst_total": 0,
+      "igst_total": 500,
+      "cess_total": 0,
+      "grand_total": 10500,
+      "paid_amount": 0,
+      "outstanding": 10500
+    },
+    {
+      "id": 10,
+      "invoice_no": "PUR-0003",
+      "type": "Purchase",
+      "customer_id": 5,
+      "sub_total": 2000,
+      "discount_total": 0,
+      "cgst_total": 120,
+      "sgst_total": 120,
+      "igst_total": 0,
+      "cess_total": 0,
+      "grand_total": 2240,
+      "paid_amount": 0,
+      "outstanding": 2240
+    },
+    {
+      "id": 11,
+      "invoice_no": "CN-0001",
+      "type": "Credit Note",
+      "customer_id": 1,
+      "sub_total": 200,
+      "discount_total": 0,
+      "cgst_total": 18,
+      "sgst_total": 18,
+      "igst_total": 0,
+      "cess_total": 0,
+      "grand_total": 236,
+      "paid_amount": 0,
+      "outstanding": 236
+    },
+    {
+      "id": 12,
+      "invoice_no": "CN-0002",
+      "type": "Credit Note",
+      "customer_id": 2,
+      "sub_total": 1250,
+      "discount_total": 0,
+      "cgst_total": 0,
+      "sgst_total": 0,
+      "igst_total": 62.5,
+      "cess_total": 0,
+      "grand_total": 1312.5,
+      "paid_amount": 0,
+      "outstanding": 1312.5
+    }
+  ],
+  "customer_balances": {
+    "1": {
+      "customer_id": 1,
+      "name": "Alpha Retailers",
+      "balance": 1644
+    },
+    "2": {
+      "customer_id": 2,
+      "name": "Beta Global Traders",
+      "balance": 4057.5
+    },
+    "3": {
+      "customer_id": 3,
+      "name": "Gamma Local Store",
+      "balance": 840
+    },
+    "4": {
+      "customer_id": 4,
+      "name": "Delta Outstation",
+      "balance": 590
+    },
+    "5": {
+      "customer_id": 5,
+      "name": "Epsilon Supplies",
+      "balance": -11680
+    },
+    "6": {
+      "customer_id": 6,
+      "name": "Zeta Wholesalers",
+      "balance": 2625
+    }
+  }
+}

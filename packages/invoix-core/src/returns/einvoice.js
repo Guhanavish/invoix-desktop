@@ -5,16 +5,45 @@ const { round2 } = require('../util/money');
 const { getFinancialYear } = require('../util/period');
 
 /**
- * Computes deterministic IRN (Invoice Reference Number) per official GST algorithm.
- * SHA-256 hash of: SupplierGSTIN + FinYear + DocType + DocNo
+ * Local, deterministic reference hash for an invoice.
+ * THIS IS NOT AN IRN. A real IRN is issued by the NIC e-invoice portal (or a
+ * GSP) over the signed invoice payload and can only be obtained from the
+ * portal. This value exists solely to correlate a queued request with its
+ * response and to detect duplicate submissions.
+ *
+ * @param {string} supplierGstin
+ * @param {string} finYear - e.g. '2026-27'
+ * @param {string} docType - 'INV' | 'CRN' | 'DBN'
+ * @param {string} docNo
+ * @returns {string} SHA-256 local reference hash
  */
-function computeIRN(supplierGstin, finYear, docType, docNo) {
-  const raw = `${supplierGstin}${finYear}${docType}${docNo}`.toUpperCase();
+function computeLocalReferenceHash(supplierGstin, finYear, docType, docNo) {
+  const raw = `${supplierGstin || ''}${finYear || ''}${docType || ''}${docNo || ''}`.toUpperCase();
   return crypto.createHash('sha256').update(raw).digest('hex');
 }
 
 /**
- * Generates official E-Invoice JSON payload according to NIC Schema v1.1.
+ * Generates clearly-labelled, non-official placeholder QR reference.
+ * The UI must NEVER present this as an official QR code that a customer can scan.
+ *
+ * @param {object} payload
+ * @param {string} localRef
+ * @returns {string}
+ */
+function generateLocalQrReference(payload, localRef = '') {
+  return `NOT_OFFICIAL_QR|LOCAL_REF:${localRef}|DOC:${payload?.DocDtls?.No || ''}|DATE:${payload?.DocDtls?.Dt || ''}`;
+}
+
+/**
+ * Generates official E-Invoice JSON request payload according to NIC Schema v1.1.
+ * Returns the request payload only. Does NOT populate an Irn, AckNo, or AckDate field.
+ *
+ * Official reference:
+ * NIC E-Invoice System API Specifications v1.03, Section 3 "Generate IRN Payload"
+ *
+ * @param {object} invoice
+ * @param {object} taxUnit
+ * @returns {{ payload: object, localRef: string, localQrReference: string }}
  */
 function generateEinvoicePayload(invoice, taxUnit = {}) {
   const supplierGstin = (taxUnit.gstin || invoice.company_gstin || '').trim().toUpperCase();
@@ -23,7 +52,7 @@ function generateEinvoicePayload(invoice, taxUnit = {}) {
   const fy = getFinancialYear(new Date(docDate));
   const docType = invoice.type === 'CREDIT_NOTE' ? 'CRN' : (invoice.type === 'DEBIT_NOTE' ? 'DBN' : 'INV');
 
-  const irn = computeIRN(supplierGstin, fy, docType, docNo);
+  const localRef = computeLocalReferenceHash(supplierGstin, fy, docType, docNo);
 
   const items = (invoice.items || []).map((itm, idx) => ({
     SlNo: String(idx + 1),
@@ -90,30 +119,17 @@ function generateEinvoicePayload(invoice, taxUnit = {}) {
     }
   };
 
-  // Generate offline QR code string (NIC format)
-  const firstHsn = items.length > 0 ? items[0].HsnCd : '9999';
-  const qrString = [
-    `SellerGSTIN:${supplierGstin}`,
-    `BuyerGSTIN:${payload.BuyerDtls.Gstin}`,
-    `DocNo:${docNo}`,
-    `DocTyp:${docType}`,
-    `DocDt:${payload.DocDtls.Dt}`,
-    `TotInvVal:${payload.ValDtls.TotInvVal}`,
-    `ItemCnt:${items.length}`,
-    `MainHsn:${firstHsn}`,
-    `IRN:${irn}`
-  ].join('|');
+  const localQrReference = generateLocalQrReference(payload, localRef);
 
   return {
-    irn,
     payload,
-    qrString,
-    ackNo: String(Math.floor(100000000000000 + Math.random() * 900000000000000)),
-    ackDate: new Date().toISOString()
+    localRef,
+    localQrReference,
   };
 }
 
 module.exports = {
-  computeIRN,
-  generateEinvoicePayload
+  computeLocalReferenceHash,
+  generateLocalQrReference,
+  generateEinvoicePayload,
 };
