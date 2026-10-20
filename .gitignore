@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-installer/
+src/renderer/dist/
+.DS_Store
+*.log
+

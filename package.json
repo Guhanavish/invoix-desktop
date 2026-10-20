@@ -1,0 +1,72 @@
+{
+  "name": "invoix-app",
+  "version": "1.1.1",
+  "description": "Professional GST billing desktop app: tax invoices, PDFs, ledger, and seamless web sync",
+  "main": "src/main/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "build:renderer": "vite build",
+    "fix-html": "node fix-html.js",
+    "build": "vite build && electron-packager . \"Invoix\" --platform=win32 --arch=x64 --out=dist --overwrite --executable-name=Invoix --icon=build/icon.ico --ignore=\"dist-installer|^/dist$\"",
+    "dist": "npm run build && npm run dist:zip",
+    "dist:zip": "node scripts/make-zip.js",
+    "release": "node scripts/build-release.js",
+    "start": "electron .",
+    "pack": "vite build && electron-packager . \"Invoix\" --platform=win32 --arch=x64 --out=dist --overwrite --executable-name=Invoix --icon=build/icon.ico --ignore=\"dist-installer|^/dist$\"",
+    "check:theme": "node scripts/check-bill-theme-parity.cjs"
+  },
+  "dependencies": {
+    "adm-zip": "^0.6.0",
+    "call-bind-apply-helpers": "^1.0.2",
+    "dunder-proto": "^1.0.1",
+    "get-proto": "^1.0.1",
+    "lucide-react": "^1.35.0",
+    "number-to-words": "^1.2.4",
+    "pdfmake": "^0.2.17",
+    "sql.js": "^1.11.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react-swc": "^3.7.0",
+    "concurrently": "^9.1.0",
+    "electron": "^33.3.0",
+    "electron-builder": "^26.15.3",
+    "electron-packager": "^17.1.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-router-dom": "^7.1.0",
+    "recharts": "^2.15.0",
+    "vite": "^6.0.0",
+    "wait-on": "^8.0.0"
+  },
+  "build": {
+    "appId": "com.invoix.app",
+    "productName": "Invoix",
+    "directories": {
+      "output": "dist-installer"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "node_modules/call-bind-apply-helpers/**",
+      "!node_modules/call-bind/node_modules/**",
+      "!node_modules/dunder-proto/node_modules/**",
+      "!node_modules/get-proto/node_modules/**"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Invoix"
+    }
+  },
+  "author": "",
+  "license": "MIT"
+}

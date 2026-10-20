@@ -1,0 +1,37 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="64" y1="48" x2="448" y2="464" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4F46E5"/>
+      <stop offset="0.55" stop-color="#7C3AED"/>
+      <stop offset="1" stop-color="#A855F7"/>
+    </linearGradient>
+    <linearGradient id="doc" x1="176" y1="136" x2="336" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E9E4FF"/>
+    </linearGradient>
+    <linearGradient id="check" x1="240" y1="330" x2="400" y2="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#34D399"/>
+      <stop offset="1" stop-color="#059669"/>
+    </linearGradient>
+    <filter id="shadow" x="96" y="96" width="320" height="320" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#1E1B4B" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect x="32" y="32" width="448" height="448" rx="104" fill="url(#bg)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="140" y="112" width="232" height="288" rx="24" fill="url(#doc)"/>
+    <path d="M244 112 L372 112 C388 112 400 124 400 140 L400 196 L244 196 Z" fill="#C7BFFF"/>
+    <path d="M372 112 C380 112 388 120 388 128 L388 140 C388 148 380 156 372 156 L336 156 C328 156 324 152 324 144 L324 112 Z" fill="#A78BFA"/>
+    <rect x="168" y="216" width="176" height="22" rx="11" fill="#C4B5FD"/>
+    <rect x="168" y="258" width="120" height="14" rx="7" fill="#DDD6FE"/>
+    <rect x="168" y="292" width="176" height="14" rx="7" fill="#DDD6FE"/>
+    <rect x="168" y="326" width="132" height="14" rx="7" fill="#DDD6FE"/>
+    <rect x="168" y="360" width="176" height="10" rx="5" fill="#EDE9FE"/>
+    <rect x="168" y="380" width="150" height="10" rx="5" fill="#EDE9FE"/>
+  </g>
+
+  <circle cx="348" cy="356" r="58" fill="url(#check)" stroke="#FFFFFF" stroke-width="10"/>
+  <path d="M316 356 L340 380 L382 332" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>
