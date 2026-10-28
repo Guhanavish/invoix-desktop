@@ -23,6 +23,50 @@ const SupplyType = {
 };
 
 /**
+ * Standard GST State Codes (Schedule to GST Act)
+ */
+const INDIAN_STATES = [
+  { code: '01', name: 'Jammu and Kashmir' },
+  { code: '02', name: 'Himachal Pradesh' },
+  { code: '03', name: 'Punjab' },
+  { code: '04', name: 'Chandigarh' },
+  { code: '05', name: 'Uttarakhand' },
+  { code: '06', name: 'Haryana' },
+  { code: '07', name: 'Delhi' },
+  { code: '08', name: 'Rajasthan' },
+  { code: '09', name: 'Uttar Pradesh' },
+  { code: '10', name: 'Bihar' },
+  { code: '11', name: 'Sikkim' },
+  { code: '12', name: 'Arunachal Pradesh' },
+  { code: '13', name: 'Nagaland' },
+  { code: '14', name: 'Manipur' },
+  { code: '15', name: 'Mizoram' },
+  { code: '16', name: 'Tripura' },
+  { code: '17', name: 'Meghalaya' },
+  { code: '18', name: 'Assam' },
+  { code: '19', name: 'West Bengal' },
+  { code: '20', name: 'Jharkhand' },
+  { code: '21', name: 'Odisha' },
+  { code: '22', name: 'Chhattisgarh' },
+  { code: '23', name: 'Madhya Pradesh' },
+  { code: '24', name: 'Gujarat' },
+  { code: '26', name: 'Dadra and Nagar Haveli and Daman and Diu' },
+  { code: '27', name: 'Maharashtra' },
+  { code: '28', name: 'Andhra Pradesh' },
+  { code: '29', name: 'Karnataka' },
+  { code: '30', name: 'Goa' },
+  { code: '31', name: 'Lakshadweep' },
+  { code: '32', name: 'Kerala' },
+  { code: '33', name: 'Tamil Nadu' },
+  { code: '34', name: 'Puducherry' },
+  { code: '35', name: 'Andaman and Nicobar Islands' },
+  { code: '36', name: 'Telangana' },
+  { code: '37', name: 'Andhra Pradesh (New)' },
+  { code: '38', name: 'Ladakh' },
+  { code: '97', name: 'Other Territory' }
+];
+
+/**
  * Checks whether supply is interstate based on Place of Supply state code
  * and Tax Unit (Supplier) state code.
  */
@@ -97,8 +141,8 @@ function computeLineTax(item, context = {}) {
     taxable_value: taxableValue,
     gst_rate: gstRate,
     cess_rate: cessRate,
-    is_inter_state: isInterState,
-    is_reverse_charge: isRcm,
+    is_interstate: isInterState,
+    is_rcm: isRcm,
     cgst,
     sgst,
     igst,
@@ -158,15 +202,130 @@ function computeDocumentTax(items, context = {}) {
     rcm_sgst_total: rcmSgstTotal,
     rcm_igst_total: rcmIgstTotal,
     rcm_tax_total: rcmTaxTotal,
+    rcm_cgst: rcmCgstTotal,
+    rcm_sgst: rcmSgstTotal,
+    rcm_igst: rcmIgstTotal,
     grand_total: grandTotal,
     items: processedItems,
   };
 }
 
+/**
+ * Lists all tax units for a company.
+ */
+function listTaxUnits(db, companyId = 1) {
+  try {
+    return db.prepare(`
+      SELECT * FROM tax_units
+      WHERE company_id = ?
+      ORDER BY is_default DESC, name ASC
+    `).all(companyId);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Retrieves a single tax unit by ID.
+ */
+function getTaxUnit(db, taxUnitId) {
+  try {
+    return db.prepare('SELECT * FROM tax_units WHERE id = ?').get(taxUnitId) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Creates a new tax unit.
+ */
+function createTaxUnit(db, {
+  companyId = 1,
+  name,
+  gstin = '',
+  pan = '',
+  stateCode = 0,
+  address = '',
+  isDefault = 0,
+  portalBaseUrl = '',
+  portalAuthMode = '',
+  portalAppKey = '',
+  portalSandbox = 1
+} = {}) {
+  if (!name) throw new Error('Tax unit name is required');
+  if (isDefault) {
+    db.prepare('UPDATE tax_units SET is_default = 0 WHERE company_id = ?').run(companyId);
+  }
+  const stmt = db.prepare(`
+    INSERT INTO tax_units (
+      company_id, name, gstin, pan, state_code, address, is_default, is_active,
+      portal_base_url, portal_auth_mode, portal_app_key, portal_sandbox
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+  `);
+  stmt.run(
+    companyId,
+    name,
+    gstin,
+    pan,
+    Number(stateCode || 0),
+    address,
+    isDefault ? 1 : 0,
+    portalBaseUrl,
+    portalAuthMode,
+    portalAppKey,
+    portalSandbox ? 1 : 0
+  );
+  const id = db.prepare('SELECT last_insert_rowid() AS id').get()?.id || 0;
+  return { id, ok: true };
+}
+
+/**
+ * Updates an existing tax unit.
+ */
+function updateTaxUnit(db, taxUnitId, updates = {}) {
+  const existing = getTaxUnit(db, taxUnitId);
+  if (!existing) throw new Error(`Tax unit with ID ${taxUnitId} not found`);
+
+  if (updates.isDefault) {
+    db.prepare('UPDATE tax_units SET is_default = 0 WHERE company_id = ?').run(existing.company_id);
+  }
+
+  const name = updates.name !== undefined ? updates.name : existing.name;
+  const gstin = updates.gstin !== undefined ? updates.gstin : existing.gstin;
+  const pan = updates.pan !== undefined ? updates.pan : existing.pan;
+  const stateCode = updates.stateCode !== undefined ? updates.stateCode : existing.state_code;
+  const address = updates.address !== undefined ? updates.address : existing.address;
+  const isDefault = updates.isDefault !== undefined ? (updates.isDefault ? 1 : 0) : existing.is_default;
+  const isActive = updates.isActive !== undefined ? (updates.isActive ? 1 : 0) : existing.is_active;
+
+  db.prepare(`
+    UPDATE tax_units
+    SET name = ?, gstin = ?, pan = ?, state_code = ?, address = ?, is_default = ?, is_active = ?
+    WHERE id = ?
+  `).run(name, gstin, pan, Number(stateCode || 0), address, isDefault, isActive, taxUnitId);
+
+  return { ok: true, id: taxUnitId };
+}
+
+/**
+ * Deletes a tax unit.
+ */
+function deleteTaxUnit(db, taxUnitId) {
+  db.prepare('DELETE FROM tax_units WHERE id = ?').run(taxUnitId);
+  return { ok: true };
+}
+
 module.exports = {
   GST_RATES,
   SupplyType,
+  INDIAN_STATES,
   isInterStateSupply,
   computeLineTax,
   computeDocumentTax,
+  computeDocumentGst: computeDocumentTax,
+  listTaxUnits,
+  getTaxUnit,
+  createTaxUnit,
+  updateTaxUnit,
+  deleteTaxUnit,
 };

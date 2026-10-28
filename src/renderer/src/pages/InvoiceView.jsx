@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, FileText, Printer, Truck, Loader2 } from 'lucide-react';
+import EmptyState from '../components/EmptyState';
+import PageHeader from '../components/PageHeader';
+import Toast from '../components/Toast';
 
 const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
 const formatDate = (dateStr) => { if (!dateStr) return ''; const p = dateStr.split('-'); return p.length === 3 ? `${p[2]}-${p[1]}-${p[0]}` : dateStr; };
@@ -12,10 +15,27 @@ export default function InvoiceView() {
   const [company, setCompany] = useState(null);
   const [toast, setToast] = useState(null);
   const [printing, setPrinting] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    window.electronAPI?.getInvoice(Number(id)).then(setInvoice);
-    window.electronAPI?.getCompany().then(setCompany);
+    let alive = true;
+    setLoading(true);
+    Promise.resolve(window.electronAPI?.getInvoice(Number(id)))
+      .then((result) => {
+        if (alive) setInvoice(result || null);
+      })
+      .catch(() => {
+        if (alive) setInvoice(null);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    window.electronAPI?.getCompany().then((result) => {
+      if (alive) setCompany(result);
+    });
+    return () => {
+      alive = false;
+    };
   }, [id]);
 
   const handlePdf = async () => {
@@ -41,24 +61,64 @@ export default function InvoiceView() {
     }
   };
 
-  if (!invoice) return <div style={{ padding: 32, color: 'var(--stone)' }}>Loading...</div>;
+  if (loading) {
+    return (
+      <div className="page">
+        <div className="empty-state">
+          <Loader2 size={28} className="spin" />
+          <div className="empty-title">Loading invoice…</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!invoice) {
+    return (
+      <div className="page">
+        <EmptyState
+          icon={FileText}
+          title="Invoice not found"
+          subtitle="It may have been deleted, or this link points to a missing record."
+        />
+        <div className="row" style={{ justifyContent: 'center', marginTop: 12 }}>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate('/invoices')}>
+            <ArrowLeft size={14} /> Back to invoices
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const isPurchase = invoice.type === 'Purchase';
 
   return (
-    <div>
-      <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button className="btn btn-ghost btn-sm" onClick={() => navigate('/invoices')} style={{ padding: 6 }}><ArrowLeft size={18} /></button>
-          <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 700 }}>{isPurchase ? 'Purchase Bill' : 'Invoice'} {invoice.invoice_no}</h1>
-          <span className={`badge ${isPurchase ? 'badge-unpaid' : 'badge-paid'}`}>{isPurchase ? 'Purchase' : 'Sales'}</span>
-          <span className="badge badge-neutral">{invoice.supply_type}</span>
-          {invoice.is_reverse_charge && <span className="badge badge-unpaid">Reverse Charge</span>}
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn btn-ghost btn-sm" onClick={handlePrint} disabled={printing} title="Print the generated invoice PDF"><Printer size={14} /> {printing ? 'Preparing…' : 'Print'}</button>
-          <button className="btn btn-primary btn-sm" onClick={handlePdf}><FileText size={14} /> PDF</button>
-        </div>
+    <div className="page">
+      <div className="no-print">
+        <PageHeader
+          icon={FileText}
+          title={`${isPurchase ? 'Purchase Bill' : 'Invoice'} ${invoice.invoice_no}`}
+          subtitle={`${formatDate(invoice.invoice_date)} · ${invoice.customer_name || 'Walk-in customer'}`}
+          badge={
+            <>
+              <span className={`badge ${isPurchase ? 'badge-unpaid' : 'badge-paid'}`}>{isPurchase ? 'Purchase' : 'Sales'}</span>
+              <span className="badge badge-neutral">{invoice.supply_type}</span>
+              {Boolean(invoice.is_reverse_charge) && <span className="badge badge-unpaid">Reverse Charge</span>}
+            </>
+          }
+          actions={
+            <>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => navigate('/invoices')}>
+                <ArrowLeft size={16} /> Back
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={handlePrint} disabled={printing} title="Print the generated invoice PDF">
+                <Printer size={14} /> {printing ? 'Preparing…' : 'Print'}
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handlePdf}>
+                <FileText size={14} /> PDF
+              </button>
+            </>
+          }
+        />
       </div>
 
       <div className="card card-pad" style={{ marginBottom: 16 }}>
@@ -110,11 +170,11 @@ export default function InvoiceView() {
             {invoice.einvoice_status === 'REGISTERED' || (invoice.irn && invoice.einvoice_status !== 'FAILED') ? (
               <span className="badge badge-paid">Registered</span>
             ) : invoice.einvoice_status === 'QUEUED' ? (
-              <span className="badge" style={{ background: '#fef3c7', color: '#92400e' }}>Queued</span>
+              <span className="badge" style={{ background: 'var(--accent-soft)', color: 'var(--warn-ink)' }}>Queued</span>
             ) : invoice.einvoice_status === 'FAILED' ? (
               <span className="badge badge-unpaid">Failed — retry</span>
             ) : (
-              <span className="badge" style={{ background: '#f3f4f6', color: '#6b7280' }}>Not registered</span>
+              <span className="badge" style={{ background: 'var(--paper-2)', color: 'var(--stone-light)' }}>Not registered</span>
             )}
           </div>
           {(!invoice.einvoice_status || invoice.einvoice_status === 'NOT_APPLICABLE' || invoice.einvoice_status === 'FAILED') && (
@@ -253,11 +313,7 @@ export default function InvoiceView() {
         </div>
       </div>
 
-      {toast && (
-        <div className={toast.severity === 'error' ? 'toast toast-error' : 'toast'}>
-          {toast.message}
-        </div>
-      )}
+      <Toast message={toast?.message} type={toast?.severity === 'error' ? 'error' : 'success'} />
     </div>
   );
 }

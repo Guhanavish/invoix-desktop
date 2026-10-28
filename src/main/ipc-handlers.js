@@ -4,10 +4,13 @@ const invoiceService = require('./services/invoice-service');
 const pdfGenerator = require('./services/pdf-generator');
 const backupService = require('./services/backup-service');
 const syncService = require('./services/sync-service');
+const driveService = require('./services/drive/drive-service');
 const pendingService = require('./services/pending-service');
 const approvalsService = require('./services/approvals-service');
 const updateService = require('./services/update-service');
 const accountingService = require('./services/accounting-service');
+const diagnosticsService = require('./services/diagnostics-service');
+const { listBackups, restoreBackup, restorePremigrationSnapshot } = require('./database');
 const core = require('../../packages/invoix-core/src');
 const XLSX = require('xlsx');
 const fs = require('fs');
@@ -17,6 +20,27 @@ function registerIpcHandlers() {
   ipcMain.handle('app:getVersion', () => {
     try { return String(app.getVersion() || require('../../package.json').version); } catch (e) { return '1.0.0'; }
   });
+  ipcMain.handle('app:getAppIcon', () => {
+    try {
+      const { getSavedAppIconScheme, getAvailableAppIcons } = require('./main');
+      return {
+        success: true,
+        current: getSavedAppIconScheme(),
+        available: getAvailableAppIcons(),
+      };
+    } catch (e) {
+      return { success: false, current: 'blue-gradient', available: [] };
+    }
+  });
+  ipcMain.handle('app:setAppIcon', (_, scheme) => {
+    try {
+      const { setAppIcon, getSavedAppIconScheme } = require('./main');
+      const ok = setAppIcon(scheme);
+      return { success: ok, scheme: getSavedAppIconScheme() };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
   registerCompanyHandlers();
   registerCustomerHandlers();
   registerProductHandlers();
@@ -24,11 +48,17 @@ function registerIpcHandlers() {
   registerReportHandlers();
   registerPdfHandlers();
   registerSyncHandlers();
+  registerDriveHandlers();
   registerApprovalHandlers();
   registerLedgerHandlers();
   registerAccountingHandlers();
   registerBackupHandlers();
   registerImportExportHandlers();
+  registerDiagnosticsHandlers();
+  registerStartupHandlers();
+  registerWorkQueueHandlers();
+  registerPlatformHandlers();
+  registerDifferentiationHandlers();
 }
 
 function registerLedgerHandlers() {
@@ -105,6 +135,77 @@ function registerBackupHandlers() {
     });
     if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true };
     return backupService.importCompany(result.filePaths[0]);
+  });
+
+  ipcMain.handle('backup:health', async () => {
+    return driveService.getBackupHealth();
+  });
+
+  ipcMain.handle('backup:list', async () => {
+    return listBackups();
+  });
+
+  ipcMain.handle('backup:restore', async (_, { file } = {}) => {
+    return restoreBackup(file);
+  });
+
+  ipcMain.handle('backup:now', async () => {
+    try {
+      const { saveDatabase } = require('./database');
+      saveDatabase();
+      return await driveService.backupNow({ reason: 'manual' });
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+}
+
+function registerDiagnosticsHandlers() {
+  ipcMain.handle('diagnostics:collect', async (_, { companyId = 1, redact = true } = {}) => {
+    return diagnosticsService.collectDiagnostics({ companyId, redact });
+  });
+
+  ipcMain.handle('diagnostics:export', async (_, { outPath = '', companyId = 1, redact = true } = {}) => {
+    return diagnosticsService.exportDiagnostics(outPath, { companyId, redact });
+  });
+
+  ipcMain.handle('crash:list', async () => {
+    return diagnosticsService.listCrashReports();
+  });
+
+  ipcMain.handle('crash:openLocation', async (_, { filePath } = {}) => {
+    const { shell } = require('electron');
+    if (filePath && fs.existsSync(filePath)) {
+      shell.showItemInFolder(filePath);
+      return true;
+    }
+    const pendingDir = path.join(app.getPath('userData'), 'Crashpad', 'pending');
+    if (fs.existsSync(pendingDir)) {
+      shell.openPath(pendingDir);
+      return true;
+    }
+    return false;
+  });
+}
+
+function registerStartupHandlers() {
+  ipcMain.handle('startup:getState', async () => {
+    const main = require('./main');
+    return main.getStartupState();
+  });
+
+  ipcMain.handle('startup:restorePremigration', async () => {
+    return restorePremigrationSnapshot();
+  });
+}
+
+function registerWorkQueueHandlers() {
+  ipcMain.handle('workQueue:list', async (_, { companyId = 1 } = {}) => {
+    return accountingService.getPendingWrites(companyId);
+  });
+
+  ipcMain.handle('workQueue:discard', async (_, { id } = {}) => {
+    return accountingService.discardPendingWrite(id);
   });
 }
 
@@ -219,7 +320,7 @@ function registerSyncHandlers() {
   });
 
   ipcMain.handle('sync:now', async () => {
-    return syncService.performSync();
+    return driveService.backupNow({ reason: 'manual' });
   });
 
   ipcMain.handle('sync:googleLogin', async () => {
@@ -245,7 +346,9 @@ function registerSyncHandlers() {
   });
 
   ipcMain.handle('auth:google', async (_, data) => {
-    return syncService.googleLogin(!data || data.remember !== false);
+    const result = await syncService.googleLogin(!data || data.remember !== false);
+    console.log('[auth-google] result:', JSON.stringify(result));
+    return result;
   });
 
   ipcMain.handle('auth:signup', async (_, data) => {
@@ -307,6 +410,45 @@ function registerSyncHandlers() {
   ipcMain.handle('update:dismiss', async (_, version) => {
     return updateService.dismissVersion(version);
   });
+}
+
+function registerDriveHandlers() {
+  ipcMain.handle('drive:status', () => driveService.getStatus());
+  ipcMain.handle('drive:health', () => driveService.getBackupHealth());
+  ipcMain.handle('drive:connect', async (_, data) => driveService.connect(data || {}));
+  ipcMain.handle('drive:disconnect', async (_, data) => driveService.disconnect(data || {}));
+  ipcMain.handle('drive:list', async () => {
+    try {
+      return await driveService.listSnapshots();
+    } catch (err) {
+      return { success: false, code: err.code, error: err.message };
+    }
+  });
+  ipcMain.handle('drive:backup', async () => {
+    try {
+      const { saveDatabase } = require('./database');
+      saveDatabase();
+    } catch (e) {}
+    return driveService.backupNow({ reason: 'manual' });
+  });
+  ipcMain.handle('drive:restore', async (_, data) => driveService.restore(data || {}));
+  ipcMain.handle('drive:listProposals', async () => driveService.listProposals());
+  ipcMain.handle('drive:fetchProposal', async (_, data) => driveService.fetchProposal(data || {}));
+  ipcMain.handle('drive:acceptProposal', async (_, data) => driveService.acceptProposal(data || {}));
+  ipcMain.handle('drive:rejectProposal', async (_, data) => driveService.rejectProposal(data || {}));
+  ipcMain.handle('drive:setAutoBackup', (_, enabled) => driveService.setAutoBackup(Boolean(enabled)));
+  ipcMain.handle('drive:getSyncKey', () => driveService.getSyncKey());
+  ipcMain.handle('drive:getSyncKeyInfo', () => driveService.getSyncKeyInfo());
+  ipcMain.handle('drive:setRequireSyncKeyOnLaunch', (_, enabled) =>
+    driveService.setRequireSyncKeyOnLaunch(Boolean(enabled))
+  );
+  ipcMain.handle('drive:rotateSyncKey', async (_, data) => driveService.rotateSyncKey(data || {}));
+  ipcMain.handle('drive:resolveKeyConflict', async (_, data) => driveService.resolveKeyConflict(data || {}));
+  ipcMain.handle('drive:migrateLegacyBackup', async (_, data) => driveService.migrateLegacyBackup(data || {}));
+  ipcMain.handle('drive:resolveConflict', (_, action) => driveService.resolveConflict(action));
+  ipcMain.handle('drive:setCustomClientConfig', async (_, data) => driveService.setCustomClientConfig(data || {}));
+  ipcMain.handle('drive:clearCustomClientConfig', async () => driveService.clearCustomClientConfig());
+  ipcMain.handle('drive:restart', () => driveService.restartApp());
 }
 
 function registerApprovalHandlers() {
@@ -593,10 +735,20 @@ function registerReportHandlers() {
     const recentInvoices = db.prepare(
       `SELECT i.*, c.name as customer_name FROM invoices i JOIN customers c ON i.customer_id = c.id WHERE i.company_id = ? ORDER BY i.id DESC LIMIT 5`
     ).all(cid);
-    const monthlyData = db.prepare(
+    const monthlyRows = db.prepare(
       `SELECT strftime('%Y-%m', invoice_date) as month, COALESCE(SUM(grand_total), 0) as total
-       FROM invoices WHERE company_id = ? GROUP BY month ORDER BY month DESC LIMIT 12`
-    ).all(cid).reverse();
+       FROM invoices WHERE company_id = ? AND invoice_date IS NOT NULL AND invoice_date != ''
+       GROUP BY month ORDER BY month DESC LIMIT 12`
+    ).all(cid);
+    const monthlyByMonth = new Map(monthlyRows.map((row) => [row.month, Number(row.total) || 0]));
+    const latestMonth = monthlyRows[0]?.month || currentMonth;
+    const monthlyAnchor = new Date(`${latestMonth}-01T00:00:00Z`);
+    const monthlyData = Array.from({ length: 12 }, (_, index) => {
+      const offset = 11 - index;
+      const date = new Date(Date.UTC(monthlyAnchor.getUTCFullYear(), monthlyAnchor.getUTCMonth() - offset, 1));
+      const month = date.toISOString().slice(0, 7);
+      return { month, total: monthlyByMonth.get(month) || 0 };
+    });
 
     const dueInvoices = db.prepare(
       `SELECT COUNT(*) as cnt FROM invoices WHERE company_id = ? AND type='Sales' AND due_date != '' AND due_date < date('now') AND paid_amount < grand_total`
@@ -738,7 +890,7 @@ function registerAccountingHandlers() {
   ipcMain.handle('vouchers:get', (_, id) => {
     return accountingService.getVoucherById(id);
   });
-  ipcMain.handle('vouchers:cancel', (_, { voucherId, reason }) => {
+  ipcMain.handle('vouchers:cancel', (_, { voucherId, reason } = {}) => {
     return accountingService.cancelVoucher(voucherId, reason);
   });
 
@@ -770,7 +922,7 @@ function registerAccountingHandlers() {
     return { id, ...data };
   });
 
-  ipcMain.handle('ledgers:update', (_, { id, data }) => {
+  ipcMain.handle('ledgers:update', (_, { id, data } = {}) => {
     const db = getDatabase();
     db.prepare(`
       UPDATE ledgers SET name = ?, group_id = ?, kind = ?, opening_balance = ?
@@ -807,7 +959,7 @@ function registerAccountingHandlers() {
     return { success: true };
   });
 
-  ipcMain.handle('batches:getByItem', (_, { companyId, itemId }) => {
+  ipcMain.handle('batches:getByItem', (_, { companyId, itemId } = {}) => {
     const db = getDatabase();
     return db.prepare('SELECT * FROM batches WHERE company_id = ? AND item_id = ? AND is_active = 1').all(companyId || 1, itemId);
   });
@@ -817,23 +969,23 @@ function registerAccountingHandlers() {
     return accountingService.listReports();
   });
 
-  ipcMain.handle('reports:execute', (_, { reportId, options }) => {
+  ipcMain.handle('reports:execute', (_, { reportId, options } = {}) => {
     return accountingService.executeReport(reportId, options);
   });
 
-  ipcMain.handle('reports:export', (_, { reportId, options, format }) => {
+  ipcMain.handle('reports:export', (_, { reportId, options, format } = {}) => {
     return accountingService.exportReport(reportId, options, format);
   });
 
-  ipcMain.handle('reports:trialBalance', (_, { companyId, asOfDate }) => {
+  ipcMain.handle('reports:trialBalance', (_, { companyId, asOfDate } = {}) => {
     return accountingService.getTrialBalance(companyId, asOfDate);
   });
 
-  ipcMain.handle('reports:dayBook', (_, { companyId, date, voucherTypeId }) => {
+  ipcMain.handle('reports:dayBook', (_, { companyId, date, voucherTypeId } = {}) => {
     return accountingService.getDayBook(companyId, date, voucherTypeId);
   });
 
-  ipcMain.handle('returns:gstr1', (_, { companyId, from, to, gstin, fp }) => {
+  ipcMain.handle('returns:gstr1', (_, { companyId, from, to, gstin, fp } = {}) => {
     const db = getDatabase();
     const cid = companyId || 1;
     const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(cid) || {};
@@ -846,7 +998,7 @@ function registerAccountingHandlers() {
     });
   });
 
-  ipcMain.handle('returns:gstr1Export', (_, { companyId, from, to, gstin, fp, format = 'csv' }) => {
+  ipcMain.handle('returns:gstr1Export', (_, { companyId, from, to, gstin, fp, format = 'csv' } = {}) => {
     const db = getDatabase();
     const cid = companyId || 1;
     const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(cid) || {};
@@ -861,7 +1013,7 @@ function registerAccountingHandlers() {
     return core.generateGstr1B2BCsv(payload);
   });
 
-  ipcMain.handle('returns:gstr3b', (_, { companyId, from, to }) => {
+  ipcMain.handle('returns:gstr3b', (_, { companyId, from, to } = {}) => {
     const db = getDatabase();
     const cid = companyId || 1;
     const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(cid) || {};
@@ -873,7 +1025,7 @@ function registerAccountingHandlers() {
     });
   });
 
-  ipcMain.handle('returns:gstr2aReconcile', (_, { companyId, from, to, portalJson }) => {
+  ipcMain.handle('returns:gstr2aReconcile', (_, { companyId, from, to, portalJson } = {}) => {
     const db = getDatabase();
     const cid = companyId || 1;
     const purchaseVouchers = accountingService.getVouchers({ company_id: cid, from, to, voucher_type_key: 'PURCHASE' });
@@ -1036,7 +1188,7 @@ function registerAccountingHandlers() {
   });
 
   // Banking & Reconciliation
-  ipcMain.handle('banking:importStatement', (_, { companyId, bankAccountId, fileContent, format = 'MT940' }) => {
+  ipcMain.handle('banking:importStatement', (_, { companyId, bankAccountId, fileContent, format = 'MT940' } = {}) => {
     const db = getDatabase();
     const cid = companyId || 1;
     let parsedLines = [];
@@ -1074,7 +1226,7 @@ function registerAccountingHandlers() {
     return { importedCount: count };
   });
 
-  ipcMain.handle('banking:getStatementLines', (_, { companyId, bankAccountId }) => {
+  ipcMain.handle('banking:getStatementLines', (_, { companyId, bankAccountId } = {}) => {
     const db = getDatabase();
     return db.prepare(`
       SELECT * FROM bank_statement_lines
@@ -1083,7 +1235,7 @@ function registerAccountingHandlers() {
     `).all(companyId || 1, bankAccountId || 1);
   });
 
-  ipcMain.handle('banking:reconcile', (_, { companyId, bankAccountId }) => {
+  ipcMain.handle('banking:reconcile', (_, { companyId, bankAccountId } = {}) => {
     const db = getDatabase();
     const cid = companyId || 1;
     const statementLines = db.prepare(`
@@ -1108,7 +1260,7 @@ function registerAccountingHandlers() {
   });
 
   // Legacy XML Interoperability
-  ipcMain.handle('interop:importLegacyXml', (_, { companyId, xmlContent }) => {
+  ipcMain.handle('interop:importLegacyXml', (_, { companyId, xmlContent } = {}) => {
     const db = getDatabase();
     const cid = companyId || 1;
     const parsed = core.parseLegacyXml(xmlContent);
@@ -1165,7 +1317,7 @@ function registerAccountingHandlers() {
     };
   });
 
-  ipcMain.handle('interop:exportLegacyXml', (_, { companyId, entity = 'ledgers' }) => {
+  ipcMain.handle('interop:exportLegacyXml', (_, { companyId, entity = 'ledgers' } = {}) => {
     const db = getDatabase();
     const cid = companyId || 1;
     if (entity === 'products') {
@@ -1178,17 +1330,524 @@ function registerAccountingHandlers() {
   });
 
   // Sync Delta IPC Handlers
-  ipcMain.handle('sync:getDelta', (_, { companyId, sinceSeq }) => {
+  ipcMain.handle('sync:getDelta', (_, { companyId, sinceSeq } = {}) => {
     const db = getDatabase();
     return core.getDelta(db, companyId || 1, sinceSeq || 0);
   });
 
-  ipcMain.handle('sync:applyDelta', (_, { companyId, ops }) => {
+  ipcMain.handle('sync:applyDelta', (_, { companyId, ops } = {}) => {
     const db = getDatabase();
     const res = core.applyDelta(db, companyId || 1, ops, core.ruleDigest);
+    saveDatabase();
+    return res;
+  });
+
+  // ==========================================
+  // Wave 1: Accounting Depth Handlers
+  // ==========================================
+
+  // Settlements & Invoice Allocations
+  ipcMain.handle('settlements:allocate', (_, params = {}) => {
+    return accountingService.allocatePayment(params.companyId || 1, params);
+  });
+  ipcMain.handle('settlements:unallocate', (_, { settlementId } = {}) => {
+    return accountingService.unallocate(settlementId);
+  });
+  ipcMain.handle('settlements:getOpenInvoices', (_, { companyId = 1, partyId } = {}) => {
+    return accountingService.getOpenInvoices(companyId, partyId);
+  });
+  ipcMain.handle('settlements:getPartySettlements', (_, { companyId = 1, partyId } = {}) => {
+    return accountingService.getPartySettlements(companyId, partyId);
+  });
+
+  // Bank Reconciliation Assistant
+  ipcMain.handle('bankRecon:listAccounts', (_, { companyId = 1 } = {}) => {
+    return accountingService.listBankAccounts(companyId);
+  });
+  ipcMain.handle('bankRecon:createAccount', (_, { companyId = 1, ...data } = {}) => {
+    return accountingService.createBankAccount(companyId, data);
+  });
+  ipcMain.handle('bankRecon:importStatement', (_, { companyId = 1, bankAccountId, lines = [] } = {}) => {
+    return accountingService.importBankStatement(companyId, bankAccountId, lines);
+  });
+  ipcMain.handle('bankRecon:reconcile', (_, { companyId = 1, bankAccountId, from, to } = {}) => {
+    return accountingService.reconcileBank(companyId, { bankAccountId, from, to });
+  });
+
+  // PDC Register & Cheques
+  ipcMain.handle('pdc:list', (_, { companyId = 1, status = '', from = '', to = '' } = {}) => {
+    return accountingService.listPdcCheques(companyId, { status, from, to });
+  });
+  ipcMain.handle('pdc:updateStatus', (_, { companyId = 1, settlementId, status, clearedDate = '' } = {}) => {
+    return accountingService.updateChequeStatus(companyId, settlementId, status, clearedDate);
+  });
+  ipcMain.handle('pdc:printCheque', async (_, { settlement } = {}) => {
+    return pdfGenerator.printCheque(settlement);
+  });
+  ipcMain.handle('pdc:generateCheque', async (_, { settlement } = {}) => {
+    return pdfGenerator.generateChequePdf(settlement);
+  });
+
+  // Voucher Templates & Copy/Paste
+  ipcMain.handle('voucherTemplates:list', (_, { companyId = 1 } = {}) => {
+    return accountingService.listVoucherTemplates(companyId);
+  });
+  ipcMain.handle('voucherTemplates:save', (_, { companyId = 1, ...data } = {}) => {
+    return accountingService.saveVoucherTemplate(companyId, data);
+  });
+  ipcMain.handle('voucherTemplates:get', (_, { companyId = 1, templateId } = {}) => {
+    return accountingService.getVoucherTemplate(companyId, templateId);
+  });
+  ipcMain.handle('voucherTemplates:delete', (_, { companyId = 1, templateId } = {}) => {
+    return accountingService.deleteVoucherTemplate(companyId, templateId);
+  });
+  ipcMain.handle('voucherTemplates:parseTsv', (_, { tsvText = '' } = {}) => {
+    return accountingService.parseTsvLines(tsvText);
+  });
+
+  // Universal Global Search
+  ipcMain.handle('search:global', (_, { companyId = 1, query = '' } = {}) => {
+    return accountingService.searchGlobal(companyId, query);
+  });
+
+  // Audit Trail
+  ipcMain.handle('audit:query', (_, { companyId = 1, ...params } = {}) => {
+    return accountingService.queryAuditLog(companyId, params);
+  });
+  ipcMain.handle('audit:record', (_, params = {}) => {
+    return accountingService.recordAudit(params);
+  });
+
+  // Tax Units & Multi-GSTIN
+  ipcMain.handle('taxUnits:list', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    return db.prepare('SELECT * FROM tax_units WHERE company_id = ? ORDER BY id ASC').all(companyId);
+  });
+  ipcMain.handle('taxUnits:create', (_, { companyId = 1, ...data } = {}) => {
+    const db = getDatabase();
+    db.prepare(`
+      INSERT INTO tax_units (
+        company_id, name, gstin, pan, state_code, address, is_default, is_active,
+        portal_base_url, portal_auth_mode, portal_app_key, portal_sandbox
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+    `).run(
+      companyId,
+      data.name,
+      data.gstin || '',
+      data.pan || '',
+      Number(data.state_code || 27),
+      data.address || '',
+      data.is_default ? 1 : 0,
+      data.portal_base_url || '',
+      data.portal_auth_mode || '',
+      data.portal_app_key || '',
+      data.portal_sandbox !== undefined ? (data.portal_sandbox ? 1 : 0) : 1
+    );
+    saveDatabase();
+    const id = db.prepare('SELECT last_insert_rowid() AS id').get()?.id || 0;
+    return { id, ok: true };
+  });
+  ipcMain.handle('taxUnits:update', (_, { id, ...data } = {}) => {
+    const db = getDatabase();
+    db.prepare(`
+      UPDATE tax_units
+      SET name = ?, gstin = ?, pan = ?, state_code = ?, address = ?, is_default = ?
+      WHERE id = ?
+    `).run(
+      data.name,
+      data.gstin || '',
+      data.pan || '',
+      Number(data.state_code || 27),
+      data.address || '',
+      data.is_default ? 1 : 0,
+      id
+    );
+    saveDatabase();
+    return { ok: true };
+  });
+  ipcMain.handle('taxUnits:delete', (_, { id } = {}) => {
+    const db = getDatabase();
+    db.prepare('DELETE FROM tax_units WHERE id = ?').run(id);
+    saveDatabase();
+    return { ok: true };
+  });
+  ipcMain.handle('taxUnits:getStates', () => {
+    return core.INDIAN_STATES;
+  });
+
+  // Wave 2: Statutory & Compliance IPC handlers (§25-29)
+  ipcMain.handle('statutory:getGstr1PortalPayload', (_, { companyId = 1, period = '062026', from = '', to = '' } = {}) => {
+    const db = getDatabase();
+    const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) || {};
+    const defaultTaxUnit = db.prepare('SELECT * FROM tax_units WHERE company_id = ? AND is_default = 1').get(companyId);
+    const gstin = defaultTaxUnit?.gstin || company.gstin || '';
+
+    // Generate GSTR-1 return data using ReportEngine
+    const reportRes = core.reportEngine.generateGstr1(db, { companyId, from, to });
+    const payload = core.buildPortalGstr1(reportRes.data, { gstin, fp: period });
+    const validation = core.validateGstr1PortalPayload(payload);
+
+    return {
+      payload,
+      validation,
+      gstin,
+      period,
+    };
+  });
+
+  ipcMain.handle('statutory:validateGstr1Payload', (_, { payload = {} } = {}) => {
+    return core.validateGstr1PortalPayload(payload);
+  });
+
+  ipcMain.handle('statutory:reconcileGstr2a', (_, { companyId = 1, period = '062026', portalLines = [], portalData = null } = {}) => {
+    const db = getDatabase();
+    const results = core.matchGstr2a(db, {
+      companyId,
+      period,
+      portalLines: portalLines.length > 0 ? portalLines : portalData,
+      persist: true,
+    });
+    saveDatabase();
+    return results;
+  });
+
+  ipcMain.handle('statutory:getGstr2aLines', (_, { companyId = 1, period = '' } = {}) => {
+    const db = getDatabase();
+    let query = 'SELECT * FROM gstr2a_lines WHERE company_id = ?';
+    const params = [companyId];
+    if (period) {
+      query += ' AND period = ?';
+      params.push(period);
+    }
+    query += ' ORDER BY id DESC';
+    return db.prepare(query).all(...params);
+  });
+
+  ipcMain.handle('statutory:get26qSummary', (_, { companyId = 1, period = '', quarter = 'Q1', from = '', to = '' } = {}) => {
+    const db = getDatabase();
+    return core.get26qQuarterlySummary(db, { companyId, period, quarter, from, to });
+  });
+
+  ipcMain.handle('statutory:generateEwayBill', (_, { invoice = {}, transporter = {} } = {}) => {
+    return core.generateEwayBillPayload(invoice, transporter);
+  });
+
+  ipcMain.handle('statutory:getStatutoryPortalCalls', (_, { limit = 50 } = {}) => {
+    const db = getDatabase();
+    try {
+      return db.prepare('SELECT * FROM statutory_portal_calls ORDER BY id DESC LIMIT ?').all(limit);
+    } catch {
+      return [];
+    }
+  });
+
+  // Wave 3: Inventory, Print & Workforce
+  ipcMain.handle('inventory:listBatches', (_, { companyId = 1, itemId = null } = {}) => {
+    const db = getDatabase();
+    return core.getBatches(db, { companyId, itemId });
+  });
+
+  ipcMain.handle('inventory:createBatch', (_, data = {}) => {
+    const db = getDatabase();
+    const res = core.createBatch(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('inventory:listGodowns', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    return db.prepare('SELECT * FROM godowns WHERE company_id = ? ORDER BY is_default DESC, name ASC').all(companyId);
+  });
+
+  ipcMain.handle('inventory:createGodown', (_, { companyId = 1, name = '', location = '', isDefault = 0 } = {}) => {
+    const db = getDatabase();
+    const res = db.prepare(`
+      INSERT INTO godowns (company_id, name, location, is_default, is_active)
+      VALUES (?, ?, ?, ?, 1)
+    `).run(companyId, name, location, isDefault ? 1 : 0);
+    saveDatabase();
+    return { id: res.lastInsertRowid, company_id: companyId, name, location };
+  });
+
+  ipcMain.handle('inventory:getStockLedger', (_, { companyId = 1, itemId = null, godownId = null, limit = 100 } = {}) => {
+    const db = getDatabase();
+    let query = `
+      SELECT sl.*, p.name as product_name, p.unit, g.name as godown_name, b.batch_no
+      FROM stock_ledger sl
+      JOIN products p ON sl.item_id = p.id
+      LEFT JOIN godowns g ON sl.godown_id = g.id
+      LEFT JOIN batches b ON sl.batch_id = b.id
+      WHERE sl.company_id = ?
+    `;
+    const params = [companyId];
+    if (itemId) {
+      query += ' AND sl.item_id = ?';
+      params.push(itemId);
+    }
+    if (godownId) {
+      query += ' AND sl.godown_id = ?';
+      params.push(godownId);
+    }
+    query += ' ORDER BY sl.id DESC LIMIT ?';
+    params.push(limit);
+    return db.prepare(query).all(...params);
+  });
+
+  ipcMain.handle('inventory:postStockJournal', (_, data = {}) => {
+    const db = getDatabase();
+    const res = core.postStockJournal(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('costCentres:list', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    return core.listCostCentres(db, companyId);
+  });
+
+  ipcMain.handle('costCentres:create', (_, data = {}) => {
+    const db = getDatabase();
+    const res = core.createCostCentre(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('capitalLedgers:list', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    return core.listCapitalLedgers(db, companyId);
+  });
+
+  ipcMain.handle('capitalLedgers:create', (_, data = {}) => {
+    const db = getDatabase();
+    const res = core.createCapitalLedger(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('printTemplates:getForVoucherType', (_, { companyId = 1, voucherTypeId = null } = {}) => {
+    const db = getDatabase();
+    return core.getThemeForVoucherType(db, companyId, voucherTypeId);
+  });
+
+  ipcMain.handle('printTemplates:saveForVoucherType', (_, data = {}) => {
+    const db = getDatabase();
+    const res = core.saveThemeForVoucherType(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('printTemplates:list', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    return core.listPrintTemplates(db, companyId);
+  });
+
+  ipcMain.handle('company:updateValuationPolicy', (_, { companyId = 1, valuationMethod = 'FIFO', allowNegativeStock = 0 } = {}) => {
+    const db = getDatabase();
+    db.prepare(`
+      UPDATE company
+      SET valuation_method = ?, allow_negative_stock = ?
+      WHERE id = ?
+    `).run(valuationMethod, allowNegativeStock ? 1 : 0, companyId);
+    saveDatabase();
+    return { companyId, valuationMethod, allowNegativeStock };
+  });
+}
+
+
+function registerPlatformHandlers() {
+  // Wave 4: Payment Links
+  ipcMain.handle('paymentLinks:create', (_, data = {}) => {
+    const db = getDatabase();
+    const res = core.createPaymentLink(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('paymentLinks:list', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    try {
+      return db.prepare(`
+        SELECT pl.*, i.invoice_no, i.grand_total, c.name as customer_name
+        FROM payment_links pl
+        JOIN invoices i ON i.id = pl.invoice_id
+        LEFT JOIN customers c ON c.id = i.customer_id
+        WHERE pl.company_id = ?
+        ORDER BY pl.id DESC
+      `).all(companyId);
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle('paymentLinks:get', (_, { token = '' } = {}) => {
+    const db = getDatabase();
+    return core.getPaymentLink(db, token);
+  });
+
+  // Wave 4: Roles & Permissions Matrix
+  ipcMain.handle('permissions:getMatrix', () => {
+    return {
+      roles: core.ROLES,
+      matrix: core.DEFAULT_PERMISSIONS
+    };
+  });
+
+  // Wave 4: API Keys
+  ipcMain.handle('apiKeys:list', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    return core.listApiKeys(db, companyId);
+  });
+
+  ipcMain.handle('apiKeys:generate', (_, data = {}) => {
+    const db = getDatabase();
+    const res = core.generateApiKey(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('apiKeys:revoke', (_, { keyId = 0, companyId = 1 } = {}) => {
+    const db = getDatabase();
+    const res = core.revokeApiKey(db, keyId, companyId);
+    saveDatabase();
+    return res;
+  });
+
+  // Wave 4: Webhooks
+  ipcMain.handle('webhooks:list', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    try {
+      return db.prepare('SELECT * FROM webhook_endpoints WHERE company_id = ? ORDER BY id DESC').all(companyId);
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle('webhooks:create', (_, data = {}) => {
+    const db = getDatabase();
+    const res = core.createWebhookEndpoint(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('webhooks:getDeliveries', (_, { limit = 50 } = {}) => {
+    const db = getDatabase();
+    try {
+      return db.prepare('SELECT * FROM webhook_deliveries ORDER BY id DESC LIMIT ?').all(limit);
+    } catch {
+      return [];
+    }
+  });
+
+  // Wave 4: Messaging & Audit
+  ipcMain.handle('messaging:send', (_, data = {}) => {
+    const db = getDatabase();
+    const res = core.sendMessage(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('messaging:getLogs', (_, { companyId = 1, limit = 50 } = {}) => {
+    const db = getDatabase();
+    try {
+      return db.prepare('SELECT * FROM message_log WHERE company_id = ? ORDER BY id DESC LIMIT ?').all(companyId, limit);
+    } catch {
+      return [];
+    }
+  });
+
+  // Wave 4: In-App Notifications
+  ipcMain.handle('notifications:list', (_, { companyId = 1, unreadOnly = false, limit = 50 } = {}) => {
+    const db = getDatabase();
+    return core.listNotifications(db, { companyId, unreadOnly, limit });
+  });
+
+  ipcMain.handle('notifications:markRead', (_, { id = 0 } = {}) => {
+    const db = getDatabase();
+    const res = core.markNotificationRead(db, id);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('notifications:generateAlerts', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    const res = core.generateSystemAlerts(db, companyId);
+    saveDatabase();
+    return res;
+  });
+}
+
+
+function registerDifferentiationHandlers() {
+  // Wave 5: Tally Bridge (§43, §44)
+  ipcMain.handle('tally:importLive', async (_, { companyId = 1, xmlData = '', host = '127.0.0.1', port = 9000 } = {}) => {
+    const db = getDatabase();
+    const res = await core.importTallyData(db, { companyId, xmlData, host, port });
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('tally:exportXml', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    return core.exportCompanyToTallyXml(db, companyId);
+  });
+
+  // Wave 5: Anomaly & Risk Detection (§45)
+  ipcMain.handle('anomalies:scan', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    return core.scanAnomalies(db, companyId);
+  });
+
+  // Wave 5: Natural Language Reporting (§46)
+  ipcMain.handle('nlReport:query', (_, { companyId = 1, query = '' } = {}) => {
+    const db = getDatabase();
+    const plan = core.createReportPlan(query);
+    const result = core.executeReportPlan(db, plan, companyId);
+    return { plan, result };
+  });
+
+  // Wave 5: Document Intelligence (§47)
+  ipcMain.handle('docAi:extract', (_, { companyId = 1, text = '', autoCreateDraft = true } = {}) => {
+    const db = getDatabase();
+    const extracted = core.extractDocumentData(text);
+    let draft = null;
+    if (autoCreateDraft) {
+      draft = core.createDraftVoucherFromDocument(db, extracted, companyId);
+      saveDatabase();
+    }
+    return { extracted, draft };
+  });
+
+  // Wave 5: Open Extension API (§48)
+  ipcMain.handle('extensions:list', () => {
+    return core.extensionManager.listExtensions();
+  });
+
+  ipcMain.handle('extensions:register', (_, manifest = {}) => {
+    core.extensionManager.register(manifest);
+    return { ok: true, name: manifest.name };
+  });
+
+  // Wave 5: Counter PWA (§49)
+  ipcMain.handle('counter:processBatch', (_, { companyId = 1, batch = [] } = {}) => {
+    const db = getDatabase();
+    const res = core.processCounterBatch(db, companyId, batch);
+    saveDatabase();
+    return res;
+  });
+
+  // Wave 5: Conflict Resolution for Concurrent Edits (§50)
+  ipcMain.handle('conflicts:list', (_, { companyId = 1, status = 'PENDING' } = {}) => {
+    const db = getDatabase();
+    return core.listConflicts(db, companyId, status);
+  });
+
+  ipcMain.handle('conflicts:resolve', (_, { conflictId, resolution = 'REMOTE', mergedData = null } = {}) => {
+    const db = getDatabase();
+    const res = core.resolveConflict(db, conflictId, { resolution, mergedData });
     saveDatabase();
     return res;
   });
 }
 
 module.exports = { registerIpcHandlers };
+

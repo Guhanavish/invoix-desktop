@@ -79,7 +79,131 @@ function calculateTDS(section, taxableAmount, options = {}) {
   };
 }
 
+/**
+ * Records a statutory deduction row into the statutory_entries table.
+ *
+ * @param {Object} db - Database connection
+ * @param {Object} params - Entry details
+ * @returns {number|null} Inserted rowid
+ */
+function recordStatutoryEntry(db, {
+  companyId = 1,
+  voucherId = 0,
+  kind = 'TDS',
+  section = '',
+  taxableAmount = 0,
+  taxRate = 0,
+  taxAmount = 0,
+  challanNo = '',
+  challanDate = '',
+  bsrCode = '',
+  period = '',
+} = {}) {
+  if (!db || typeof db.prepare !== 'function') return null;
+  const stmt = db.prepare(`
+    INSERT INTO statutory_entries (
+      company_id, voucher_id, kind, section, taxable_amount, tax_rate, tax_amount,
+      challan_no, challan_date, bsr_code, period
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const res = stmt.run(
+    companyId,
+    voucherId,
+    String(kind || 'TDS').toUpperCase(),
+    String(section || '').toUpperCase(),
+    round2(Number(taxableAmount) || 0),
+    Number(taxRate) || 0,
+    round2(Number(taxAmount) || 0),
+    String(challanNo || ''),
+    String(challanDate || ''),
+    String(bsrCode || ''),
+    String(period || '')
+  );
+  return res.lastInsertRowid;
+}
+
+/**
+ * Computes quarterly Form 26Q TDS summary grouped by section.
+ *
+ * @param {Object} db - Database connection
+ * @param {Object} options - { companyId, quarter, from, to, period }
+ * @returns {Object} 26Q report with sections breakdown and totals
+ */
+function get26qQuarterlySummary(db, options = {}) {
+  if (!db || typeof db.prepare !== 'function') {
+    return { company_id: 1, form: '26Q', quarter: '', sections: [], summary: {} };
+  }
+
+  const companyId = options.companyId || 1;
+  const quarter = options.quarter || 'Q1';
+  const from = options.from || '';
+  const to = options.to || '';
+
+  let where = 'WHERE se.company_id = ? AND se.kind = \'TDS\'';
+  const params = [companyId];
+
+  if (options.period) {
+    where += ' AND se.period = ?';
+    params.push(options.period);
+  } else if (from && to) {
+    where += ' AND se.period >= ? AND se.period <= ?';
+    params.push(from, to);
+  }
+
+  const rows = db.prepare(`
+    SELECT se.section,
+           COUNT(*) as entry_count,
+           COALESCE(SUM(se.taxable_amount), 0) as total_taxable,
+           COALESCE(SUM(se.tax_amount), 0) as total_tds,
+           COALESCE(SUM(CASE WHEN se.challan_no != '' THEN se.tax_amount ELSE 0 END), 0) as total_deposited,
+           COUNT(DISTINCT CASE WHEN se.challan_no != '' THEN se.challan_no ELSE NULL END) as challan_count
+    FROM statutory_entries se
+    ${where}
+    GROUP BY se.section
+    ORDER BY se.section
+  `).all(...params);
+
+  let grandTaxable = 0;
+  let grandTds = 0;
+  let grandDeposited = 0;
+  let totalEntries = 0;
+
+  const sections = rows.map(r => {
+    grandTaxable = round2(grandTaxable + r.total_taxable);
+    grandTds = round2(grandTds + r.total_tds);
+    grandDeposited = round2(grandDeposited + r.total_deposited);
+    totalEntries += r.entry_count;
+
+    return {
+      section: r.section,
+      entry_count: r.entry_count,
+      taxable_amount: round2(r.total_taxable),
+      tds_deducted: round2(r.total_tds),
+      tds_deposited: round2(r.total_deposited),
+      balance_payable: round2(r.total_tds - r.total_deposited),
+      challan_count: r.challan_count,
+    };
+  });
+
+  return {
+    company_id: companyId,
+    form: '26Q',
+    quarter,
+    sections,
+    summary: {
+      total_sections: sections.length,
+      total_entries: totalEntries,
+      total_taxable: grandTaxable,
+      total_tds_deducted: grandTds,
+      total_tds_deposited: grandDeposited,
+      balance_payable: round2(grandTds - grandDeposited),
+    }
+  };
+}
+
 module.exports = {
   calculateTDS,
+  recordStatutoryEntry,
+  get26qQuarterlySummary,
   tdsRules
 };

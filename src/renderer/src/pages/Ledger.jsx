@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Wallet, Plus, Search } from 'lucide-react';
+import PageHeader from '../components/PageHeader';
+import Modal from '../components/Modal';
+import Toast from '../components/Toast';
+import EmptyState from '../components/EmptyState';
 
-const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
+const formatCurrency = (val) =>
+  new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
 
 export default function Ledger() {
   const [entries, setEntries] = useState([]);
@@ -13,9 +18,21 @@ export default function Ledger() {
   const [toDate, setToDate] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [toast, setToast] = useState(null);
-  const [entryForm, setEntryForm] = useState({ customer_id: '', entry_date: new Date().toISOString().slice(0, 10), particulars: '', debit: '', credit: '' });
+  const [saving, setSaving] = useState(false);
+  const [entryForm, setEntryForm] = useState({
+    customer_id: '',
+    entry_date: new Date().toISOString().slice(0, 10),
+    particulars: '',
+    debit: '',
+    credit: '',
+  });
 
   const companyId = localStorage.getItem('activeCompanyId');
+
+  const showToast = (message, severity = 'success') => {
+    setToast({ message, severity });
+    setTimeout(() => setToast(null), 4000);
+  };
 
   const loadBalances = useCallback(async () => {
     const data = await window.electronAPI?.getLedgerBalances(companyId);
@@ -37,116 +54,292 @@ export default function Ledger() {
     setCustomers(data || []);
   }, []);
 
-  useEffect(() => { loadBalances(); loadCustomers(); }, [loadBalances, loadCustomers]);
-  useEffect(() => { loadEntries(); }, [loadEntries]);
+  useEffect(() => {
+    loadBalances();
+    loadCustomers();
+  }, [loadBalances, loadCustomers]);
 
-  const handleAddEntry = async () => {
-    if (!entryForm.customer_id) { setToast({ message: 'Select a customer', severity: 'error' }); setTimeout(() => setToast(null), 4000); return; }
-    if (!entryForm.debit && !entryForm.credit) { setToast({ message: 'Enter debit or credit amount', severity: 'error' }); setTimeout(() => setToast(null), 4000); return; }
-    await window.electronAPI?.addLedgerEntry({
-      company_id: parseInt(companyId), customer_id: parseInt(entryForm.customer_id),
-      entry_date: entryForm.entry_date, particulars: entryForm.particulars,
-      debit: parseFloat(entryForm.debit) || 0, credit: parseFloat(entryForm.credit) || 0,
-    });
-    setDialogOpen(false);
-    setEntryForm({ customer_id: '', entry_date: new Date().toISOString().slice(0, 10), particulars: '', debit: '', credit: '' });
-    loadEntries(); loadBalances();
-    setToast({ message: 'Entry added', severity: 'success' }); setTimeout(() => setToast(null), 4000);
+  useEffect(() => {
+    loadEntries();
+  }, [loadEntries]);
+
+  const handleAddEntry = async (event) => {
+    event?.preventDefault();
+    if (!entryForm.customer_id) {
+      showToast('Select a customer', 'error');
+      return;
+    }
+    if (!entryForm.debit && !entryForm.credit) {
+      showToast('Enter a debit or credit amount', 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      await window.electronAPI?.addLedgerEntry({
+        company_id: parseInt(companyId),
+        customer_id: parseInt(entryForm.customer_id),
+        entry_date: entryForm.entry_date,
+        particulars: entryForm.particulars,
+        debit: parseFloat(entryForm.debit) || 0,
+        credit: parseFloat(entryForm.credit) || 0,
+      });
+      setDialogOpen(false);
+      setEntryForm({
+        customer_id: '',
+        entry_date: new Date().toISOString().slice(0, 10),
+        particulars: '',
+        debit: '',
+        credit: '',
+      });
+      loadEntries();
+      loadBalances();
+      showToast('Ledger entry added.');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const runningBalances = [];
   let running = 0;
-  entries.forEach(e => { running += e.debit - e.credit; runningBalances.push(running); });
+  entries.forEach((entry) => {
+    running += entry.debit - entry.credit;
+    runningBalances.push(running);
+  });
+
+  const hasFilters = search || selectedCustomer || fromDate || toDate;
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <Wallet size={24} color="var(--accent)" />
-          <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 700 }}>Ledger</h1>
+    <div className="page">
+      <PageHeader
+        icon={Wallet}
+        title="Ledger"
+        subtitle="Party-wise balances and the complete double-entry movement history."
+        actions={
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setDialogOpen(true)}>
+            <Plus size={14} /> Add Entry
+          </button>
+        }
+      />
+
+      {balances.length === 0 ? (
+        <EmptyState
+          icon={Wallet}
+          title="No ledger balances yet"
+          subtitle="Create invoices or add a manual entry to start the ledger."
+        />
+      ) : (
+        <div className="balance-grid">
+          {balances.map((balance) => {
+            const isSelected = String(selectedCustomer) === String(balance.id);
+            return (
+              <button
+                type="button"
+                key={balance.id}
+                className="stat-card balance-card"
+                aria-pressed={isSelected}
+                onClick={() => setSelectedCustomer(isSelected ? '' : String(balance.id))}
+              >
+                <div className="strong">{balance.name}</div>
+                {balance.gstin && <div className="small text-muted mono">GSTIN: {balance.gstin}</div>}
+                <div className="balance-row">
+                  <div>
+                    <div className="stat-label">Debit</div>
+                    <div className="stat-value-sm text-danger">₹ {formatCurrency(balance.total_debit)}</div>
+                  </div>
+                  <div>
+                    <div className="stat-label">Credit</div>
+                    <div className="stat-value-sm text-success">₹ {formatCurrency(balance.total_credit)}</div>
+                  </div>
+                  <div>
+                    <div className="stat-label">Balance</div>
+                    <div className={`stat-value-sm ${balance.balance >= 0 ? 'text-success' : 'text-danger'}`}>
+                      {balance.balance >= 0 ? 'Dr' : 'Cr'} ₹ {formatCurrency(Math.abs(balance.balance))}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
         </div>
-        <button className="btn btn-primary btn-sm" onClick={() => setDialogOpen(true)}><Plus size={14} /> Add Entry</button>
-      </div>
+      )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12, marginBottom: 20 }}>
-        {balances.map((b) => (
-          <div key={b.id} className="card card-pad" style={{ cursor: 'pointer', borderLeft: `4px solid ${b.balance >= 0 ? 'var(--success)' : 'var(--danger)'}` }}
-            onClick={() => setSelectedCustomer(b.id)}>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>{b.name}</div>
-            {b.gstin && <div style={{ fontSize: 12, color: 'var(--stone-light)', marginBottom: 8 }}>GSTIN: {b.gstin}</div>}
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8 }}>
-              <div><div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', textTransform: 'uppercase', color: 'var(--stone-light)' }}>Debit</div><div style={{ fontWeight: 600, color: 'var(--danger)', fontFamily: 'var(--font-mono)', fontSize: 12 }}>₹ {formatCurrency(b.total_debit)}</div></div>
-              <div><div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', textTransform: 'uppercase', color: 'var(--stone-light)' }}>Credit</div><div style={{ fontWeight: 600, color: 'var(--success)', fontFamily: 'var(--font-mono)', fontSize: 12 }}>₹ {formatCurrency(b.total_credit)}</div></div>
-              <div><div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', textTransform: 'uppercase', color: 'var(--stone-light)' }}>Balance</div><div style={{ fontWeight: 700, color: b.balance >= 0 ? 'var(--success)' : 'var(--danger)', fontFamily: 'var(--font-mono)', fontSize: 12 }}>{b.balance >= 0 ? 'Dr' : 'Cr'} ₹ {formatCurrency(Math.abs(b.balance))}</div></div>
-            </div>
+      <div className="toolbar">
+        <div className="filter-grid">
+          <div className="search-wrap">
+            <Search size={15} />
+            <input
+              className="input"
+              placeholder="Search entries..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search ledger entries"
+            />
           </div>
-        ))}
-        {balances.length === 0 && <div className="card card-pad" style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 32, color: 'var(--stone)' }}>No ledger entries yet. Create invoices or add manual entries.</div>}
-      </div>
-
-      <div className="card" style={{ overflow: 'hidden' }}>
-        <div style={{ padding: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: 14, flex: 1 }}>Entry Details</span>
-          <div style={{ position: 'relative', width: 200 }}>
-            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--stone-light)' }} />
-            <input className="input" placeholder="Search entries..." value={search} onChange={(e) => setSearch(e.target.value)} style={{ paddingLeft: 32 }} />
-          </div>
-          <select className="select" style={{ width: 200 }} value={selectedCustomer} onChange={(e) => setSelectedCustomer(e.target.value)}>
-            <option value="">All Customers</option>{customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          <select
+            className="select"
+            value={selectedCustomer}
+            onChange={(e) => setSelectedCustomer(e.target.value)}
+            aria-label="Filter by customer"
+          >
+            <option value="">All Customers</option>
+            {customers.map((customer) => (
+              <option key={customer.id} value={customer.id}>{customer.name}</option>
+            ))}
           </select>
-          <input className="input" type="date" style={{ width: 150 }} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
-          <input className="input" type="date" style={{ width: 150 }} value={toDate} onChange={(e) => setToDate(e.target.value)} />
+          <input
+            className="input"
+            type="date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            aria-label="From date"
+          />
+          <input
+            className="input"
+            type="date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            aria-label="To date"
+          />
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => { setSearch(''); setSelectedCustomer(''); setFromDate(''); setToDate(''); }}
+            disabled={!hasFilters}
+          >
+            Clear
+          </button>
         </div>
+        <span className="toolbar-meta">{entries.length} {entries.length === 1 ? 'entry' : 'entries'}</span>
+      </div>
+
+      <div className="table-card">
         <div className="table-wrap">
           <table className="tbl">
             <thead>
-              <tr><th>Date</th><th>Customer</th><th>Particulars</th><th style={{ textAlign: 'right' }}>Debit (₹)</th><th style={{ textAlign: 'right' }}>Credit (₹)</th><th style={{ textAlign: 'right' }}>Balance (₹)</th></tr>
+              <tr>
+                <th>Date</th>
+                <th>Customer</th>
+                <th>Particulars</th>
+                <th className="num">Debit (₹)</th>
+                <th className="num">Credit (₹)</th>
+                <th className="num">Balance (₹)</th>
+              </tr>
             </thead>
             <tbody>
-              {entries.map((e, idx) => (
-                <tr key={e.id}>
-                  <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{e.entry_date}</td>
-                  <td style={{ fontWeight: 500 }}>{e.customer_name}</td>
-                  <td>{e.particulars} {e.reference_type === 'invoice' && <span className="badge badge-neutral" style={{ marginLeft: 6 }}>Invoice</span>}</td>
-                  <td style={{ textAlign: 'right', color: 'var(--danger)', fontWeight: e.debit > 0 ? 600 : 400, fontFamily: 'var(--font-mono)' }}>{e.debit > 0 ? formatCurrency(e.debit) : '-'}</td>
-                  <td style={{ textAlign: 'right', color: 'var(--success)', fontWeight: e.credit > 0 ? 600 : 400, fontFamily: 'var(--font-mono)' }}>{e.credit > 0 ? formatCurrency(e.credit) : '-'}</td>
-                  <td style={{ textAlign: 'right', fontWeight: 600, color: runningBalances[idx] >= 0 ? 'var(--success)' : 'var(--danger)', fontFamily: 'var(--font-mono)' }}>{runningBalances[idx] >= 0 ? 'Dr ' : 'Cr '}{formatCurrency(Math.abs(runningBalances[idx]))}</td>
+              {entries.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="tbl-empty">
+                    {hasFilters ? 'No matching ledger entries.' : 'No ledger entries found.'}
+                  </td>
                 </tr>
-              ))}
-              {entries.length === 0 && <tr><td colSpan={6} style={{ textAlign: 'center', padding: 32, color: 'var(--stone)' }}>{search || selectedCustomer || fromDate ? 'No matching entries' : 'No ledger entries found'}</td></tr>}
+              ) : (
+                entries.map((entry, index) => (
+                  <tr key={entry.id}>
+                    <td className="mono">{entry.entry_date}</td>
+                    <td className="strong">{entry.customer_name}</td>
+                    <td>
+                      {entry.particulars}{' '}
+                      {entry.reference_type === 'invoice' && (
+                        <span className="badge badge-neutral">Invoice</span>
+                      )}
+                    </td>
+                    <td className={`num mono ${entry.debit > 0 ? 'text-danger strong' : ''}`}>
+                      {entry.debit > 0 ? formatCurrency(entry.debit) : '—'}
+                    </td>
+                    <td className={`num mono ${entry.credit > 0 ? 'text-success strong' : ''}`}>
+                      {entry.credit > 0 ? formatCurrency(entry.credit) : '—'}
+                    </td>
+                    <td className={`num mono strong ${runningBalances[index] >= 0 ? 'text-success' : 'text-danger'}`}>
+                      {runningBalances[index] >= 0 ? 'Dr ' : 'Cr '}
+                      {formatCurrency(Math.abs(runningBalances[index]))}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {dialogOpen && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
-          onClick={() => setDialogOpen(false)}>
-          <div className="card" style={{ padding: 24, width: '100%', maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
-            <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 700, marginBottom: 16 }}>Add Manual Ledger Entry</h2>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div className="field" style={{ gridColumn: '1 / -1' }}><label>Customer *</label>
-                <select className="select" value={entryForm.customer_id} onChange={(e) => setEntryForm({ ...entryForm, customer_id: e.target.value })}>
-                  <option value="">Select Customer</option>{customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select></div>
-              <div className="field"><label>Date</label><input className="input" type="date" value={entryForm.entry_date} onChange={(e) => setEntryForm({ ...entryForm, entry_date: e.target.value })} /></div>
-              <div className="field"><label>Particulars</label><input className="input" value={entryForm.particulars} onChange={(e) => setEntryForm({ ...entryForm, particulars: e.target.value })} /></div>
-              <div className="field"><label>Debit Amount (₹)</label><input className="input" type="number" value={entryForm.debit} onChange={(e) => setEntryForm({ ...entryForm, debit: e.target.value })} /></div>
-              <div className="field"><label>Credit Amount (₹)</label><input className="input" type="number" value={entryForm.credit} onChange={(e) => setEntryForm({ ...entryForm, credit: e.target.value })} /></div>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button className="btn btn-ghost" onClick={() => setDialogOpen(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleAddEntry}>Add Entry</button>
-            </div>
+      <Modal
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        title="Add Manual Ledger Entry"
+        subtitle="Use manual entries for opening balances, adjustments, and non-invoice movements."
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setDialogOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" form="ledger-form" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Saving…' : 'Add Entry'}
+            </button>
+          </>
+        }
+      >
+        <form id="ledger-form" onSubmit={handleAddEntry} className="form-grid">
+          <div className="field span-2">
+            <label htmlFor="ledger-customer">Customer *</label>
+            <select
+              id="ledger-customer"
+              className="select"
+              value={entryForm.customer_id}
+              onChange={(e) => setEntryForm({ ...entryForm, customer_id: e.target.value })}
+              required
+            >
+              <option value="">Select Customer</option>
+              {customers.map((customer) => (
+                <option key={customer.id} value={customer.id}>{customer.name}</option>
+              ))}
+            </select>
           </div>
-        </div>
-      )}
+          <div className="field">
+            <label htmlFor="ledger-date">Date</label>
+            <input
+              id="ledger-date"
+              className="input"
+              type="date"
+              value={entryForm.entry_date}
+              onChange={(e) => setEntryForm({ ...entryForm, entry_date: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="ledger-particulars">Particulars</label>
+            <input
+              id="ledger-particulars"
+              className="input"
+              value={entryForm.particulars}
+              onChange={(e) => setEntryForm({ ...entryForm, particulars: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="ledger-debit">Debit Amount (₹)</label>
+            <input
+              id="ledger-debit"
+              className="input mono"
+              type="number"
+              step="any"
+              value={entryForm.debit}
+              onChange={(e) => setEntryForm({ ...entryForm, debit: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="ledger-credit">Credit Amount (₹)</label>
+            <input
+              id="ledger-credit"
+              className="input mono"
+              type="number"
+              step="any"
+              value={entryForm.credit}
+              onChange={(e) => setEntryForm({ ...entryForm, credit: e.target.value })}
+            />
+          </div>
+        </form>
+      </Modal>
 
-      {toast && (
-        <div className={toast.severity === 'error' ? 'toast toast-error' : 'toast'}>
-          {toast.message}
-        </div>
-      )}
+      <Toast message={toast?.message} type={toast?.severity === 'error' ? 'error' : 'success'} />
     </div>
   );
 }

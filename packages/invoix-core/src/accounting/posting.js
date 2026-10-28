@@ -1,5 +1,7 @@
 'use strict';
 
+const clock = require('../util/clock');
+
 const { round2, assertBalanced, UnbalancedVoucherError } = require('../util/money');
 const { computeDocumentTax } = require('../vat/gst');
 
@@ -68,7 +70,7 @@ function createEntry({
 function postVoucher(voucher, items = [], context = {}) {
   const companyId = voucher.company_id || 1;
   const voucherId = voucher.id || 0;
-  const voucherDate = voucher.voucher_date || new Date().toISOString().slice(0, 10);
+  const voucherDate = voucher.voucher_date || clock.today();
   const typeKey = (voucher.internal_key || voucher.type || 'SALES').toUpperCase();
   const ledgers = context.ledgers || {};
 

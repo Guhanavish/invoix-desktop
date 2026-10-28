@@ -68,7 +68,54 @@ function exportToXlsxBuffer(reportSlug, reportResult) {
 
   const wb = XLSX.utils.book_new();
   const rows = extractReportRows(reportSlug, reportResult.data);
-  const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ info: 'No data' }]);
+
+  let ws;
+  if (reportSlug === 'sales-register' && rows.length > 0) {
+    // Build specialized Sales Register sheet with live Excel formulas (§Wave 4, Item 38)
+    const headers = ['Invoice No', 'Date', 'Party Name', 'Taxable Amount', 'CGST', 'SGST', 'IGST', 'Total'];
+    const aoa = [headers];
+
+    for (let idx = 0; idx < rows.length; idx++) {
+      const r = rows[idx];
+      const invNo = r.voucher_no || r.invoice_no || `INV-${idx + 1}`;
+      const invDate = r.voucher_date || r.invoice_date || '';
+      const party = r.party_name || r.customer_name || 'Cash Customer';
+      const taxable = Number(r.taxable_value || r.taxable_amount || r.sub_total || 0);
+      aoa.push([invNo, invDate, party, taxable, 0, 0, 0, 0]);
+    }
+
+    ws = XLSX.utils.aoa_to_sheet(aoa);
+
+    // Apply live Excel formulas to each row
+    for (let idx = 0; idx < rows.length; idx++) {
+      const rowNum = idx + 2; // 1-indexed, header is row 1
+      const r = rows[idx];
+      const hasIgst = Number(r.igst_total || r.igst || 0) > 0;
+
+      if (hasIgst) {
+        ws[`E${rowNum}`] = { t: 'n', v: 0 };
+        ws[`F${rowNum}`] = { t: 'n', v: 0 };
+        ws[`G${rowNum}`] = { t: 'n', f: `ROUND(D${rowNum}*0.18,2)` };
+      } else {
+        ws[`E${rowNum}`] = { t: 'n', f: `ROUND(D${rowNum}*0.09,2)` };
+        ws[`F${rowNum}`] = { t: 'n', f: `ROUND(D${rowNum}*0.09,2)` };
+        ws[`G${rowNum}`] = { t: 'n', v: 0 };
+      }
+      ws[`H${rowNum}`] = { t: 'n', f: `SUM(D${rowNum}:G${rowNum})` };
+    }
+
+    // Add Grand Total row with SUM formulas
+    const lastRow = rows.length + 1;
+    const totalRow = rows.length + 2;
+    XLSX.utils.sheet_add_aoa(ws, [['TOTAL', '', '', null, null, null, null, null]], { origin: `A${totalRow}` });
+    ws[`D${totalRow}`] = { t: 'n', f: `SUM(D2:D${lastRow})` };
+    ws[`E${totalRow}`] = { t: 'n', f: `SUM(E2:E${lastRow})` };
+    ws[`F${totalRow}`] = { t: 'n', f: `SUM(F2:F${lastRow})` };
+    ws[`G${totalRow}`] = { t: 'n', f: `SUM(G2:G${lastRow})` };
+    ws[`H${totalRow}`] = { t: 'n', f: `SUM(H2:H${lastRow})` };
+  } else {
+    ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ info: 'No data' }]);
+  }
 
   const sheetName = reportSlug.slice(0, 31).replace(/[:\\\/\?\*\[\]]/g, '_');
   XLSX.utils.book_append_sheet(wb, ws, sheetName);

@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, Pencil, Trash2, Search, Upload, Download } from 'lucide-react';
+import { Plus, Pencil, Trash2, Search, Upload, Download, Package } from 'lucide-react';
+import PageHeader from '../components/PageHeader';
+import Modal from '../components/Modal';
+import ConfirmDialog from '../components/ConfirmDialog';
+import Toast from '../components/Toast';
 
 const gstRates = [0, 5, 12, 18, 28];
 const units = ['Nos', 'Pcs', 'Kg', 'Gram', 'Meter', 'Liter', 'Box', 'Pack', 'Pair', 'Set', 'Hour', 'Day', 'Month', 'Service'];
@@ -12,6 +16,8 @@ export default function Products() {
   const [form, setForm] = useState(emptyProduct);
   const [editId, setEditId] = useState(null);
   const [toast, setToast] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [saving, setSaving] = useState(false);
 
   const load = useCallback(() => {
     window.electronAPI?.getProducts(search || null).then(setProducts);
@@ -24,21 +30,52 @@ export default function Products() {
     setTimeout(() => setToast(null), 4000);
   };
 
-  const handleSave = async () => {
-    if (editId) { await window.electronAPI?.updateProduct(editId, form); }
-    else { await window.electronAPI?.createProduct(form); }
-    setDialogOpen(false); setForm(emptyProduct); setEditId(null); load();
+  const handleSave = async (event) => {
+    event?.preventDefault();
+    setSaving(true);
+    try {
+      if (editId) {
+        await window.electronAPI?.updateProduct(editId, form);
+        showToast('Product updated.');
+      } else {
+        await window.electronAPI?.createProduct(form);
+        showToast('Product created.');
+      }
+      setDialogOpen(false);
+      setForm(emptyProduct);
+      setEditId(null);
+      load();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleEdit = (p) => { setForm({ ...p, is_service: Boolean(p.is_service) }); setEditId(p.id); setDialogOpen(true); };
+  const handleEdit = (product) => {
+    setForm({ ...product, is_service: Boolean(product.is_service) });
+    setEditId(product.id);
+    setDialogOpen(true);
+  };
 
-  const handleDelete = async (id) => {
-    if (window.confirm('Delete this product?')) { await window.electronAPI?.deleteProduct(id); load(); }
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      await window.electronAPI?.deleteProduct(deleteTarget.id);
+      showToast(`Product “${deleteTarget.name}” deleted.`);
+      setDeleteTarget(null);
+      load();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   };
 
   const handleImport = async () => {
     const result = await window.electronAPI?.importProducts();
-    if (result?.success) { showToast(`${result.imported} products imported`); load(); }
+    if (result?.success) {
+      showToast(`${result.imported} products imported`);
+      load();
+    }
   };
 
   const handleExport = async () => {
@@ -47,92 +84,243 @@ export default function Products() {
   };
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 700 }}>Products & Services</h1>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn btn-ghost btn-sm" onClick={handleImport}><Upload size={14} /> Import</button>
-          <button className="btn btn-ghost btn-sm" onClick={handleExport}><Download size={14} /> Export</button>
-          <button className="btn btn-primary btn-sm" onClick={() => { setForm(emptyProduct); setEditId(null); setDialogOpen(true); }}>
-            <Plus size={14} /> Add Product
-          </button>
+    <div className="page">
+      <PageHeader
+        icon={Package}
+        title="Products & Services"
+        subtitle="Goods and services with HSN/SAC, GST rate, cess, unit, pricing, and stock."
+        actions={
+          <>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleImport}>
+              <Upload size={14} /> Import
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleExport}>
+              <Download size={14} /> Export
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => { setForm(emptyProduct); setEditId(null); setDialogOpen(true); }}
+            >
+              <Plus size={14} /> Add Product
+            </button>
+          </>
+        }
+      />
+
+      <div className="toolbar">
+        <div className="search-wrap">
+          <Search size={15} />
+          <input
+            className="input"
+            placeholder="Search products..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search products"
+          />
         </div>
+        <span className="toolbar-meta">{products.length} {products.length === 1 ? 'item' : 'items'}</span>
       </div>
 
-      <div className="card" style={{ padding: 12, marginBottom: 16 }}>
-        <div style={{ position: 'relative', width: 300 }}>
-          <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--stone-light)' }} />
-          <input className="input" placeholder="Search products..." value={search} onChange={(e) => setSearch(e.target.value)} style={{ paddingLeft: 32 }} />
-        </div>
-      </div>
-
-      <div className="card" style={{ overflow: 'hidden' }}>
+      <div className="table-card">
         <div className="table-wrap">
           <table className="tbl">
             <thead>
-              <tr><th>Name</th><th>HSN/SAC</th><th>Unit</th><th style={{ textAlign: 'right' }}>Price (₹)</th><th style={{ textAlign: 'right' }}>Stock</th><th style={{ textAlign: 'center' }}>GST</th><th style={{ textAlign: 'center' }}>Type</th><th style={{ textAlign: 'center' }}>Actions</th></tr>
+              <tr>
+                <th>Name</th>
+                <th>HSN/SAC</th>
+                <th>Unit</th>
+                <th className="num">Price (₹)</th>
+                <th className="num">Stock</th>
+                <th className="center">GST</th>
+                <th className="center">Type</th>
+                <th className="num">Actions</th>
+              </tr>
             </thead>
             <tbody>
-              {products.map((p) => (
-                <tr key={p.id}>
-                  <td style={{ fontWeight: 600 }}>{p.name}</td>
-                  <td><span className="badge badge-neutral">{p.hsn_code || '-'}</span></td>
-                  <td>{p.unit}</td>
-                  <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{Number(p.price).toFixed(2)}</td>
-                  <td style={{ textAlign: 'right' }}>{p.stock_quantity || 0}</td>
-                  <td style={{ textAlign: 'center' }}><span className="badge badge-neutral">{p.gst_rate}%</span></td>
-                  <td style={{ textAlign: 'center' }}>
-                    <span className={`badge ${p.is_service ? 'badge-unpaid' : 'badge-paid'}`}>{p.is_service ? 'Service' : 'Goods'}</span>
-                  </td>
-                  <td style={{ textAlign: 'center' }}>
-                    <button className="btn btn-ghost btn-sm" style={{ padding: 6 }} onClick={() => handleEdit(p)}><Pencil size={14} /></button>
-                    <button className="btn btn-ghost btn-sm" style={{ padding: 6, color: 'var(--danger)' }} onClick={() => handleDelete(p.id)}><Trash2 size={14} /></button>
-                  </td>
+              {products.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="tbl-empty">No products found. Add an item or import a catalogue to get started.</td>
                 </tr>
-              ))}
-              {products.length === 0 && <tr><td colSpan={8} style={{ textAlign: 'center', padding: 32, color: 'var(--stone)' }}>No products found.</td></tr>}
+              ) : (
+                products.map((product) => (
+                  <tr key={product.id}>
+                    <td className="strong">{product.name}</td>
+                    <td>
+                      {product.hsn_code ? <span className="badge badge-neutral mono">{product.hsn_code}</span> : '—'}
+                    </td>
+                    <td>{product.unit}</td>
+                    <td className="num mono">{Number(product.price).toFixed(2)}</td>
+                    <td className="num">{product.stock_quantity || 0}</td>
+                    <td className="center"><span className="badge badge-neutral">{product.gst_rate}%</span></td>
+                    <td className="center">
+                      <span className={`badge ${product.is_service ? 'badge-warn' : 'badge-success'}`}>
+                        {product.is_service ? 'Service' : 'Goods'}
+                      </span>
+                    </td>
+                    <td className="num">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleEdit(product)}
+                        aria-label={`Edit ${product.name}`}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm text-danger"
+                        onClick={() => setDeleteTarget(product)}
+                        aria-label={`Delete ${product.name}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {dialogOpen && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
-          onClick={() => setDialogOpen(false)}>
-          <div className="card" style={{ padding: 24, width: '100%', maxWidth: 520, maxHeight: '90vh', overflow: 'auto' }}
-            onClick={(e) => e.stopPropagation()}>
-            <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 700, marginBottom: 16 }}>{editId ? 'Edit Product' : 'Add Product'}</h2>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div className="field" style={{ gridColumn: '1 / -1' }}><label>Product/Service Name *</label><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-              <div className="field" style={{ gridColumn: '1 / -1' }}><label>Description</label><textarea className="textarea" rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
-              <div className="field"><label>HSN/SAC Code</label><input className="input" value={form.hsn_code} onChange={(e) => setForm({ ...form, hsn_code: e.target.value })} /></div>
-              <div className="field"><label>Unit</label><select className="select" value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })}>
-                {units.map((u) => <option key={u} value={u}>{u}</option>)}
-              </select></div>
-              <div className="field"><label>Price (₹)</label><input className="input" type="number" value={form.price} onChange={(e) => setForm({ ...form, price: parseFloat(e.target.value) || 0 })} /></div>
-              <div className="field"><label>Stock Quantity</label><input className="input" type="number" value={form.stock_quantity} onChange={(e) => setForm({ ...form, stock_quantity: parseFloat(e.target.value) || 0 })} /></div>
-              <div className="field"><label>GST Rate (%)</label><select className="select" value={form.gst_rate} onChange={(e) => setForm({ ...form, gst_rate: parseFloat(e.target.value) })}>
-                {gstRates.map((r) => <option key={r} value={r}>{r}%</option>)}
-              </select></div>
-              <div className="field"><label>Cess (%)</label><input className="input" type="number" value={form.cess} onChange={(e) => setForm({ ...form, cess: parseFloat(e.target.value) || 0 })} /></div>
-              <div className="field" style={{ gridColumn: '1 / -1', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <input type="checkbox" checked={form.is_service} onChange={(e) => setForm({ ...form, is_service: e.target.checked })} style={{ width: 16, height: 16 }} />
-                <label style={{ fontSize: 13 }}>This is a service (not goods)</label>
-              </div>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button className="btn btn-ghost" onClick={() => setDialogOpen(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleSave}>{editId ? 'Update' : 'Save'}</button>
-            </div>
+      <Modal
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        title={editId ? 'Edit Product' : 'Add Product'}
+        subtitle="HSN/SAC and GST rate drive the tax lines on every invoice."
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setDialogOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" form="product-form" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Saving…' : editId ? 'Update Product' : 'Save Product'}
+            </button>
+          </>
+        }
+      >
+        <form id="product-form" onSubmit={handleSave} className="form-grid">
+          <div className="field span-2">
+            <label htmlFor="product-name">Product / Service Name *</label>
+            <input
+              id="product-name"
+              className="input"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              required
+            />
           </div>
-        </div>
-      )}
+          <div className="field span-2">
+            <label htmlFor="product-description">Description</label>
+            <textarea
+              id="product-description"
+              className="textarea"
+              rows={2}
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="product-hsn">HSN/SAC Code</label>
+            <input
+              id="product-hsn"
+              className="input mono"
+              value={form.hsn_code}
+              onChange={(e) => setForm({ ...form, hsn_code: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="product-unit">Unit</label>
+            <select
+              id="product-unit"
+              className="select"
+              value={form.unit}
+              onChange={(e) => setForm({ ...form, unit: e.target.value })}
+            >
+              {units.map((unit) => (
+                <option key={unit} value={unit}>{unit}</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="product-price">Price (₹)</label>
+            <input
+              id="product-price"
+              className="input mono"
+              type="number"
+              step="any"
+              value={form.price}
+              onChange={(e) => setForm({ ...form, price: parseFloat(e.target.value) || 0 })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="product-stock">Stock Quantity</label>
+            <input
+              id="product-stock"
+              className="input"
+              type="number"
+              step="any"
+              value={form.stock_quantity}
+              onChange={(e) => setForm({ ...form, stock_quantity: parseFloat(e.target.value) || 0 })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="product-gst">GST Rate (%)</label>
+            <select
+              id="product-gst"
+              className="select"
+              value={form.gst_rate}
+              onChange={(e) => setForm({ ...form, gst_rate: parseFloat(e.target.value) })}
+            >
+              {gstRates.map((rate) => (
+                <option key={rate} value={rate}>{rate}%</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="product-cess">Cess (%)</label>
+            <input
+              id="product-cess"
+              className="input"
+              type="number"
+              step="any"
+              value={form.cess}
+              onChange={(e) => setForm({ ...form, cess: parseFloat(e.target.value) || 0 })}
+            />
+          </div>
+          <div className="field span-2">
+            <label className="check-row" htmlFor="product-service">
+              <input
+                id="product-service"
+                type="checkbox"
+                checked={form.is_service}
+                onChange={(e) => setForm({ ...form, is_service: e.target.checked })}
+              />
+              <span>This is a service (not goods)</span>
+            </label>
+          </div>
+        </form>
+      </Modal>
 
-      {toast && (
-        <div className={toast.severity === 'error' ? 'toast toast-error' : 'toast'}>
-          {toast.message}
-        </div>
-      )}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete product?"
+        message={
+          deleteTarget
+            ? `This permanently removes “${deleteTarget.name}” from the item master. Existing invoice lines keep their historical description and rate.`
+            : ''
+        }
+        confirmLabel="Delete Product"
+        danger
+        onConfirm={handleDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
+
+      <Toast
+        message={toast?.message}
+        type={toast?.severity === 'error' ? 'error' : 'success'}
+      />
     </div>
   );
 }

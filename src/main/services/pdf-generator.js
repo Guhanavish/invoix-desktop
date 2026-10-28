@@ -4,7 +4,7 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const { app } = require('electron');
-const { parseTheme, themeColors } = require('./bill-theme');
+const { parseTheme, themeColors, getThemeForVoucherType } = require('./bill-theme');
 
 function formatDate(dateStr) {
   if (!dateStr) return '';
@@ -93,7 +93,9 @@ function generateInvoice(invoiceId) {
     SELECT i.*, c.name as customer_name, c.gstin as customer_gstin,
       c.address as customer_address, c.city as customer_city,
       c.state as customer_state, c.state_code as customer_state_code,
-      c.pincode as customer_pincode, c.phone as customer_phone, c.email as customer_email
+      c.pincode as customer_pincode, c.phone as customer_phone, c.email as customer_email,
+      c.bank_name as customer_bank_name, c.bank_account as customer_bank_account,
+      c.bank_branch as customer_bank_branch, c.bank_ifsc as customer_bank_ifsc
     FROM invoices i JOIN customers c ON i.customer_id = c.id WHERE i.id = ?
   `).get(invoiceId);
 
@@ -102,16 +104,18 @@ function generateInvoice(invoiceId) {
   const company = db.prepare('SELECT * FROM company WHERE id = ?').get(invoice.company_id || 1);
   const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(invoiceId);
 
-  // Bill theme: per-company colors + section order/visibility. Missing or
-  // corrupt values fall back to today's exact look (see bill-theme.js).
-  const theme = parseTheme(company && company.bill_theme);
+  const isPurchase = invoice.type === 'Purchase';
+  const voucherTypeId = invoice.voucher_type_id || (isPurchase ? 6 : 1);
+
+  // Bill theme: per-voucher-type colors + section order/visibility, falling
+  // back to per-company default and system default (see bill-theme.js).
+  const themeObj = getThemeForVoucherType(db, company ? company.id : 1, voucherTypeId);
+  const theme = themeObj.theme;
   const tc = themeColors(theme);
   const sectionVisible = (id) => {
     const s = theme.sections.find((x) => x.id === id);
     return !s || s.visible !== false;
   };
-
-  const isPurchase = invoice.type === 'Purchase';
 
   // For Sales: supplier=company, buyer=customer
   // For Purchase: supplier=customer(vendor), buyer=company
@@ -428,25 +432,37 @@ function generateInvoice(invoiceId) {
       ] : []),
   ];
 
+  const bankInfo = isPurchase ? {
+    name: invoice.customer_bank_name || '-',
+    account: invoice.customer_bank_account || '-',
+    branch: invoice.customer_bank_branch || '-',
+    ifsc: invoice.customer_bank_ifsc || '-',
+  } : {
+    name: company.bank_name || '-',
+    account: company.bank_account || '-',
+    branch: company.bank_branch || '-',
+    ifsc: company.bank_ifsc || '-',
+  };
+
   const secBank = [
       {
         stack: [
-          { text: 'Bank Details:', style: 'sectionTitle', margin: [0, 0, 0, 2] },
+          { text: isPurchase ? 'Supplier Bank Details:' : 'Bank Details:', style: 'sectionTitle', margin: [0, 0, 0, 2] },
           {
             table: {
               widths: ['15%', '35%', '15%', '35%'],
               body: [
                 [
                   { text: 'Bank Name', style: 'shippingLabel' },
-                  { text: company.bank_name || '-', style: 'shippingValue' },
+                  { text: bankInfo.name, style: 'shippingValue' },
                   { text: 'Account No', style: 'shippingLabel' },
-                  { text: company.bank_account || '-', style: 'shippingValue' },
+                  { text: bankInfo.account, style: 'shippingValue' },
                 ],
                 [
                   { text: 'Branch', style: 'shippingLabel' },
-                  { text: company.bank_branch || '-', style: 'shippingValue' },
+                  { text: bankInfo.branch, style: 'shippingValue' },
                   { text: 'IFSC Code', style: 'shippingLabel' },
-                  { text: company.bank_ifsc || '-', style: 'shippingValue' },
+                  { text: bankInfo.ifsc, style: 'shippingValue' },
                 ],
               ],
             },
@@ -585,5 +601,131 @@ async function printInvoice(invoiceId) {
   }
 }
 
-module.exports = { generateInvoice, printInvoice };
+// Cheque layout generation (3.6 x 2.0 in / 259.2 x 144 pt)
+async function generateChequePdf(settlement) {
+  const db = getDatabase();
+  const company = db.prepare('SELECT * FROM company LIMIT 1').get() || {};
+  const core = require('../../../packages/invoix-core/src');
+
+  const payee = settlement.party_name || settlement.payee || `Party #${settlement.party_id || ''}`;
+  const amount = Number(settlement.amount || 0);
+  const words = core.toRupeesInWords(amount);
+  const chequeDate = settlement.cheque_date || settlement.pdc_due_date || new Date().toISOString().slice(0, 10);
+  const formattedDate = formatDate(chequeDate);
+
+  const docDefinition = {
+    pageSize: { width: 259.2, height: 144 },
+    pageMargins: [14, 10, 14, 10],
+    defaultStyle: { font: defaultFont, fontSize: 8 },
+    content: [
+      // Top row: A/C Payee Cross + Date
+      {
+        columns: [
+          {
+            text: '=== A/C PAYEE ONLY ===',
+            fontSize: 7,
+            bold: true,
+            color: '#1a365d'
+          },
+          {
+            text: `DATE: ${formattedDate}`,
+            alignment: 'right',
+            bold: true,
+            fontSize: 8
+          }
+        ],
+        margin: [0, 0, 0, 8]
+      },
+      // Payee line
+      {
+        text: [
+          { text: 'PAY  ', bold: true, fontSize: 8 },
+          { text: `*** ${payee} ***`, bold: true, fontSize: 9 }
+        ],
+        margin: [0, 4, 0, 6]
+      },
+      // Amount in words
+      {
+        text: [
+          { text: 'RUPEES  ', bold: true, fontSize: 7 },
+          { text: `*** ${words} Only ***`, italics: true, fontSize: 8 }
+        ],
+        margin: [0, 0, 0, 10]
+      },
+      // Amount in figures and signature
+      {
+        columns: [
+          {
+            table: {
+              body: [
+                [
+                  { text: '₹', bold: true, fontSize: 10 },
+                  { text: `*** ${formatNum(amount)} ***`, bold: true, fontSize: 10 }
+                ]
+              ]
+            },
+            layout: 'lightHorizontalLines',
+            width: 'auto'
+          },
+          {
+            text: [
+              { text: `For ${company.name || 'Company'}\n\n\n`, fontSize: 7, bold: true },
+              { text: 'AUTHORISED SIGNATORY', fontSize: 6, color: '#4a5568' }
+            ],
+            alignment: 'right'
+          }
+        ],
+        margin: [0, 4, 0, 0]
+      }
+    ]
+  };
+
+  const pdfDoc = printer.createPdfKitDocument(docDefinition);
+  const fileName = `Cheque-${settlement.cheque_no || settlement.id || 'Draft'}.pdf`;
+  const outDir = app.getPath('temp') || os.tmpdir();
+  const filePath = path.join(outDir, fileName);
+
+  return new Promise((resolve, reject) => {
+    const stream = fs.createWriteStream(filePath);
+    pdfDoc.pipe(stream);
+    pdfDoc.end();
+    stream.on('finish', () => resolve({ success: true, filePath, fileName }));
+    stream.on('error', reject);
+  });
+}
+
+async function printCheque(settlement) {
+  const gen = await generateChequePdf(settlement);
+  if (!gen || !gen.success || !gen.filePath) {
+    throw new Error('Could not generate the cheque PDF to print.');
+  }
+  const { BrowserWindow } = require('electron');
+  const { pathToFileURL } = require('url');
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: { plugins: true, nodeIntegration: false, contextIsolation: true },
+  });
+  try {
+    await win.loadURL(pathToFileURL(gen.filePath).href);
+    await new Promise((r) => setTimeout(r, 900));
+    await new Promise((resolve) => {
+      try {
+        win.webContents.print({ silent: false, printBackground: true }, (success, failureReason) => {
+          resolve({ success, failureReason });
+        });
+      } catch (e) {
+        resolve({ success: false, failureReason: e.message });
+      }
+    }).then((r) => {
+      if (!r.success && r.failureReason && r.failureReason !== 'cancelled') {
+        throw new Error('Print failed: ' + r.failureReason);
+      }
+    });
+    return { success: true, filePath: gen.filePath, fileName: gen.fileName };
+  } finally {
+    try { win.destroy(); } catch (e) {}
+  }
+}
+
+module.exports = { generateInvoice, printInvoice, generateChequePdf, printCheque };
 

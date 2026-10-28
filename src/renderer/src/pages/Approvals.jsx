@@ -1,10 +1,30 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ShieldCheck, Check, X, RefreshCw, Clock, User, Mail, Phone, Building2, MapPin, Loader2 } from 'lucide-react';
+import {
+  ShieldCheck,
+  Check,
+  X,
+  RefreshCw,
+  Clock,
+  User,
+  Mail,
+  Phone,
+  Building2,
+  MapPin,
+  Loader2,
+} from 'lucide-react';
+import PageHeader from '../components/PageHeader';
+import Toast from '../components/Toast';
+import EmptyState from '../components/EmptyState';
 
 export default function Approvals() {
   const [approvals, setApprovals] = useState(null);
   const [busy, setBusy] = useState('');
   const [toast, setToast] = useState(null);
+
+  const showToast = (message, severity = 'success') => {
+    setToast({ message, severity });
+    setTimeout(() => setToast(null), 4000);
+  };
 
   const load = useCallback(async () => {
     setBusy('_load');
@@ -13,8 +33,7 @@ export default function Approvals() {
       setApprovals(list || []);
     } catch (e) {
       setApprovals([]);
-      setToast({ message: e.message || 'Failed to load approvals', severity: 'error' });
-      setTimeout(() => setToast(null), 4000);
+      showToast(e.message || 'Failed to load approvals', 'error');
     } finally {
       setBusy('');
     }
@@ -27,16 +46,15 @@ export default function Approvals() {
     try {
       const res = await window.electronAPI?.approveApproval(id);
       if (res && res.status === 'approved') {
-        setToast({ message: 'Approved — changes synced to web', severity: 'success' });
+        showToast('Approved — changes synced to the web portal');
       } else {
-        setToast({ message: 'Approved', severity: 'success' });
+        showToast('Approved');
       }
     } catch (e) {
-      setToast({ message: e.message || 'Approve failed', severity: 'error' });
+      showToast(e.message || 'Approve failed', 'error');
     } finally {
       setBusy('');
       load();
-      setTimeout(() => setToast(null), 4000);
     }
   };
 
@@ -44,87 +62,113 @@ export default function Approvals() {
     setBusy(id);
     try {
       await window.electronAPI?.rejectApproval(id);
-      setToast({ message: 'Rejected', severity: 'success' });
+      showToast('Rejected');
     } catch (e) {
-      setToast({ message: e.message || 'Reject failed', severity: 'error' });
+      showToast(e.message || 'Reject failed', 'error');
     } finally {
       setBusy('');
       load();
-      setTimeout(() => setToast(null), 4000);
     }
   };
 
-  if (approvals === null) {
-    return <div style={{ padding: 32, color: 'var(--stone)', display: 'flex', alignItems: 'center', gap: 8 }}><Loader2 size={16} className="spin" /> Loading approvals…</div>;
-  }
-
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <ShieldCheck size={24} color="var(--accent)" />
-          <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 700 }}>Approvals</h1>
-          <span className="badge badge-neutral" style={{ marginLeft: 8 }}>{approvals.length} pending</span>
+    <div className="page">
+      <PageHeader
+        icon={ShieldCheck}
+        title="Approvals"
+        badge={approvals ? <span className="badge badge-neutral">{approvals.length} pending</span> : null}
+        subtitle="Profile changes requested from the web portal are reviewed and applied here."
+        actions={
+          <button type="button" className="btn btn-ghost btn-sm" onClick={load} disabled={busy === '_load'}>
+            <RefreshCw size={14} className={busy === '_load' ? 'spin' : ''} /> Refresh
+          </button>
+        }
+      />
+
+      <div className="alert alert-info">
+        <ShieldCheck size={16} />
+        <div>
+          Profile changes requested from the web appear here. <strong>Approve</strong> to apply them to the website and
+          sync them to this app, or <strong>Reject</strong> to discard. Email changes require re-verification.
         </div>
-        <button className="btn btn-ghost btn-sm" onClick={load} disabled={busy === '_load'}><RefreshCw size={14} /> Refresh</button>
       </div>
 
-      <div style={{ background: 'var(--paper-2)', border: '1px solid var(--line)', borderRadius: 10, padding: 12, marginBottom: 16, fontSize: 13, color: 'var(--stone)', lineHeight: 1.6 }}>
-        Profile changes requested from the web appear here. <b>Approve</b> to apply them to the website and sync them to this app, or <b>Reject</b> to discard. Email changes will require re-verification.
-      </div>
-
-      {approvals.length === 0 ? (
-        <div className="card card-pad" style={{ textAlign: 'center', padding: 40, color: 'var(--stone)' }}>
-          <Clock size={32} color="var(--stone-light)" style={{ marginBottom: 12 }} />
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>No pending approvals</div>
-          <div style={{ fontSize: 13 }}>When you edit your profile on the website, the request appears here for verification.</div>
+      {approvals === null ? (
+        <div className="empty-state" aria-busy="true">
+          <Loader2 size={24} className="spin" />
+          <div className="empty-title">Loading approvals…</div>
         </div>
+      ) : approvals.length === 0 ? (
+        <EmptyState
+          icon={Clock}
+          title="No pending approvals"
+          subtitle="When you edit your profile on the website, the request appears here for verification."
+        />
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {approvals.map((a) => (
-            <div key={a.id} className="card card-pad" style={{ borderLeft: '4px solid var(--accent)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--stone-light)' }}>
-                  {new Date(a.createdAt).toLocaleString()} · {a.userId}
+        <div className="stack">
+          {approvals.map((approval) => (
+            <div key={approval.id} className="card">
+              <div className="card-head">
+                <div>
+                  <div className="small mono text-muted">
+                    {new Date(approval.createdAt).toLocaleString()} · {approval.userId}
+                  </div>
+                  <h3 className="card-title">Profile change request</h3>
                 </div>
                 <span className="badge badge-pending">pending</span>
               </div>
+              <div className="card-body stack">
+                <div className="stack">
+                  {Object.entries(approval.changes).map(([key, value]) => {
+                    const current = approval.current ? approval.current[key] : null;
+                    const Icon =
+                      key === 'email'
+                        ? Mail
+                        : key === 'phone'
+                          ? Phone
+                          : key === 'businessName'
+                            ? Building2
+                            : key === 'address' || key === 'city'
+                              ? MapPin
+                              : User;
+                    return (
+                      <div key={key} className="change-row">
+                        <Icon size={14} className="text-muted" />
+                        <span className="change-key">{key}</span>
+                        <span className="row">
+                          <span className="change-old">{String(current || '—')}</span>
+                          <span className="change-new">→ {String(value)}</span>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
 
-              <div style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
-                {Object.entries(a.changes).map(([k, v]) => {
-                  const current = a.current ? a.current[k] : null;
-                  const Icon = k === 'email' ? Mail : k === 'phone' ? Phone : k === 'businessName' ? Building2 : k === 'address' || k === 'city' ? MapPin : User;
-                  return (
-                    <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', background: 'var(--paper-2)', border: '1px solid var(--line)', borderRadius: 8 }}>
-                      <Icon size={14} color="var(--stone)" />
-                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, textTransform: 'uppercase', color: 'var(--stone)', minWidth: 110 }}>{k}</span>
-                      <span style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-                        <span style={{ color: 'var(--stone-light)', textDecoration: 'line-through' }}>{String(current || '—')}</span>
-                        <span style={{ color: 'var(--ink)', fontWeight: 600 }}>→ {String(v)}</span>
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                <button className="btn btn-ghost btn-sm" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }} onClick={() => handleReject(a.id)} disabled={!!busy}>
-                  {busy === a.id ? <Loader2 size={14} className="spin" /> : <X size={14} />} Reject
-                </button>
-                <button className="btn btn-primary btn-sm" onClick={() => handleApprove(a.id)} disabled={!!busy}>
-                  {busy === a.id ? <Loader2 size={14} className="spin" /> : <Check size={14} />} Approve
-                </button>
+                <div className="row end">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm text-danger"
+                    onClick={() => handleReject(approval.id)}
+                    disabled={Boolean(busy)}
+                  >
+                    {busy === approval.id ? <Loader2 size={14} className="spin" /> : <X size={14} />} Reject
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => handleApprove(approval.id)}
+                    disabled={Boolean(busy)}
+                  >
+                    {busy === approval.id ? <Loader2 size={14} className="spin" /> : <Check size={14} />} Approve
+                  </button>
+                </div>
               </div>
             </div>
           ))}
         </div>
       )}
 
-      {toast && (
-        <div className={toast.severity === 'error' ? 'toast toast-error' : 'toast'}>
-          {toast.message}
-        </div>
-      )}
+      <Toast message={toast?.message} type={toast?.severity === 'error' ? 'error' : 'success'} />
     </div>
   );
 }

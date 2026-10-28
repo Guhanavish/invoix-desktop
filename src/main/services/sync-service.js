@@ -213,200 +213,22 @@ function logout() {
 }
 
 async function performSync() {
-  const c = loadConfig();
-  if (!c.serverUrl) {
-    return { success: false, error: 'Web Sync is not configured. Enter server URL and sign in.' };
-  }
-  if (c.authMethod !== 'google' && (!c.username || !c.password)) {
-    return { success: false, error: 'Web Sync is not configured. Enter server URL, user id and password (or sign in with Google).' };
-  }
-  if (inProgress) return { success: false, error: 'A sync is already in progress.' };
-  inProgress = true;
-  const base = String(c.serverUrl).replace(/\/+$/, '');
-  try {
-    let token = c.token;
-    if (c.authMethod !== 'google' && !token) {
-      const loginRes = await fetch(`${base}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: c.username, password: c.password }),
-      });
-      const loginData = await loginRes.json();
-      if (!loginRes.ok || !loginData.token) {
-        throw new Error(loginData.error || 'Login failed. Check your user id and password.');
-      }
-      token = loginData.token;
-      c.token = token;
-      saveConfig();
-    }
-    if (!token) {
-      throw new Error('Not signed in. Sign in with Google or your user id and password.');
-    }
-
-    async function doFullUpload(tok, svr) {
-      const buffer = fs.readFileSync(getDbPath());
-      const form = new FormData();
-      form.append('db', new Blob([buffer], { type: 'application/octet-stream' }), 'einvoice.db');
-
-      const uploadRes = await fetch(`${svr}/api/sync/upload`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${tok}` },
-        body: form,
-      });
-      const uploadData = await uploadRes.json();
-      if (!uploadRes.ok) {
-        if (uploadRes.status === 401) {
-          c.token = '';
-          saveConfig();
-          throw new Error(uploadData.error || 'Session expired. Please sign in again.');
-        }
-        throw new Error(uploadData.error || `Sync failed (HTTP ${uploadRes.status})`);
-      }
-      return uploadData;
-    }
-
-    // Attempt incremental delta sync first (§10.1), fall back to full upload
-    let performedIncremental = false;
-    let syncResultData = null;
-
-    try {
-      const statusRes = await fetch(`${base}/api/sync/status`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (statusRes.ok) {
-        const statusData = await statusRes.json();
-        if (statusData.synced && statusData.rule_digest === core.ruleDigest) {
-          const db = getDatabase();
-          if (db) {
-            let syncState = null;
-            try {
-              syncState = db.prepare('SELECT last_pushed_seq, last_pulled_seq FROM sync_state WHERE company_id = 1').get();
-            } catch (e) {}
-
-            const lastPushedSeq = (syncState && syncState.last_pushed_seq) || 0;
-            const serverLastSeq = statusData.last_seq || 0;
-
-            // Only attempt incremental if local and server sequences are aligned
-            if (lastPushedSeq === serverLastSeq) {
-              const delta = core.getDelta(db, 1, lastPushedSeq);
-              let pushSuccess = true;
-              let ackSeq = lastPushedSeq;
-
-              if (delta.ops && delta.ops.length > 0) {
-                const deltaRes = await fetch(`${base}/api/sync/delta`, {
-                  method: 'POST',
-                  headers: {
-                    Authorization: `Bearer ${token}`,
-                    'Content-Type': 'application/json'
-                  },
-                  body: JSON.stringify({
-                    direction: 'push',
-                    ops: delta.ops,
-                    company_id: 1,
-                    rule_digest: core.ruleDigest
-                  })
-                });
-                if (deltaRes.ok) {
-                  const deltaData = await deltaRes.json();
-                  ackSeq = deltaData.last_applied_seq || ackSeq;
-                } else {
-                  pushSuccess = false;
-                }
-              }
-
-              if (pushSuccess) {
-                // Pull web-originated changes
-                const lastPulledSeq = (syncState && syncState.last_pulled_seq) || 0;
-                try {
-                  const pullRes = await fetch(`${base}/api/sync/delta`, {
-                    method: 'POST',
-                    headers: {
-                      Authorization: `Bearer ${token}`,
-                      'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({
-                      direction: 'pull',
-                      since_seq: lastPulledSeq,
-                      company_id: 1
-                    })
-                  });
-
-                  if (pullRes.ok) {
-                    const pullData = await pullRes.json();
-                    if (pullData.ops && pullData.ops.length > 0) {
-                      core.applyDelta(db, 1, pullData.ops, core.ruleDigest);
-                      saveDatabase();
-                    }
-                  }
-                } catch (pullErr) {
-                  console.warn('[sync] Pull delta warning:', pullErr.message);
-                }
-
-                try {
-                  db.prepare(`
-                    INSERT INTO sync_state (company_id, last_pushed_seq, last_pushed_at, rule_digest)
-                    VALUES (1, ?, datetime('now','localtime'), ?)
-                    ON CONFLICT(company_id) DO UPDATE SET
-                      last_pushed_seq = excluded.last_pushed_seq,
-                      last_pushed_at = excluded.last_pushed_at,
-                      rule_digest = excluded.rule_digest
-                  `).run(ackSeq, core.ruleDigest);
-                  saveDatabase();
-                } catch (e) {}
-
-                performedIncremental = true;
-                syncResultData = {
-                  syncedAt: new Date().toISOString(),
-                  counts: statusData.counts,
-                  mode: 'incremental'
-                };
-              }
-            }
-          }
-        }
-      }
-    } catch (incErr) {
-      console.warn('[sync] Incremental sync check warning, falling back to full upload:', incErr.message);
-    }
-
-    if (!performedIncremental) {
-      syncResultData = await doFullUpload(token, base);
-    }
-
-    c.lastSync = syncResultData.syncedAt || syncResultData.lastSync || new Date().toISOString();
-    c.lastResult = 'ok';
-    c.lastError = null;
-    c.lastCounts = syncResultData.counts || null;
-    saveConfig();
-    return { success: true, syncedAt: c.lastSync, counts: c.lastCounts, mode: performedIncremental ? 'incremental' : 'full' };
-  } catch (e) {
-    c.lastResult = 'error';
-    c.lastError = e.message || String(e);
-    saveConfig();
-    return { success: false, error: c.lastError };
-  } finally {
-    inProgress = false;
-  }
+  // Cloud upload is retired. Accounting data now goes only to the user's own
+  // Google Drive, encrypted with their passphrase. Portal auth stays for
+  // login, approvals and updates.
+  return {
+    success: false,
+    error: 'Web Sync has been retired. Invoix now backs up to your own Google Drive.',
+  };
 }
 
 function queueAutoSync(reason) {
-  const c = loadConfig();
-  if (!c.autoSync || !c.enabled) return;
-  if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => {
-    performSync().catch(() => {});
-  }, AUTO_SYNC_DEBOUNCE_MS);
+  return { queued: false, retired: true };
 }
 
 function startAutoSync() {
-  const c = loadConfig();
-  if (periodicTimer) clearInterval(periodicTimer);
-  if (c.autoSync && c.enabled) {
-    setTimeout(() => performSync().catch(() => {}), 6000);
-    periodicTimer = setInterval(() => {
-      performSync().catch(() => {});
-    }, PERIODIC_SYNC_MS);
-  }
+  // Retired with cloud upload. Google Drive backup has its own scheduler.
+  return { started: false, retired: true };
 }
 
 function saveSyncConfig(data) {
@@ -615,16 +437,32 @@ async function finishGoogleLogin(c, base, token, userJson, remember = true) {
   }
   const uid = user && user.userId ? user.userId : '';
 
-  // Validate the token against the portal so we store a live session.
+  // Validate the token against the portal so we store a live session. Only an
+  // auth rejection means the session is bad; a broken cloud backup (5xx) or a
+  // transient network blip must not throw away a token the portal just issued.
+  let syncWarning = null;
   try {
     const statusRes = await fetch(`${base}/api/sync/status`, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (statusRes.status === 401 || statusRes.status === 403) {
+      let detail = '';
+      try { detail = (await statusRes.text()).slice(0, 200); } catch (e) {}
+      console.error(`[google-auth] session rejected: HTTP ${statusRes.status} ${detail}`);
+      return {
+        success: false,
+        error: 'Google sign-in did not produce a working session. Please try again.',
+      };
+    }
     if (!statusRes.ok) {
-      return { success: false, error: 'Google sign-in did not produce a working session. Please try again.' };
+      let detail = '';
+      try { detail = (await statusRes.text()).slice(0, 200); } catch (e) {}
+      console.error(`[google-auth] signed in, but cloud backup check failed: HTTP ${statusRes.status} ${detail}`);
+      syncWarning = `Signed in. The cloud backup could not be read (HTTP ${statusRes.status}); the next sync will replace it from this device.`;
     }
   } catch (e) {
-    return { success: false, error: 'Could not verify the session with the web portal: ' + (e.message || String(e)) };
+    console.error('[google-auth] session check failed:', e.message || String(e));
+    syncWarning = 'Signed in. The portal could not be reached for a backup check; it will retry on the next sync.';
   }
 
   c.token = token;
@@ -634,7 +472,7 @@ async function finishGoogleLogin(c, base, token, userJson, remember = true) {
   c.googleName = (user && user.name) || null;
   c.password = '';
   c.lastResult = null;
-  c.lastError = null;
+  c.lastError = syncWarning;
   c.rememberMe = remember !== false;
   saveConfig();
   if (!c.rememberMe) {
@@ -666,10 +504,30 @@ function signOut() {
   return getStatus();
 }
 
+function getBackupHealth() {
+  const c = loadConfig();
+  let lastLocalBackupAt = null;
+  try {
+    const database = require('../database');
+    const backups = database.listBackups();
+    if (backups && backups[0] && backups[0].mtime) {
+      lastLocalBackupAt = new Date(backups[0].mtime).toISOString();
+    }
+  } catch (e) {}
+
+  return core.syncHealth.computeBackupHealth({
+    lastLocalBackupAt,
+    lastSyncAt: c.lastSync,
+    lastSyncOk: c.lastResult === 'ok',
+    lastError: c.lastError
+  });
+}
+
 module.exports = {
   loadConfig,
   saveSyncConfig,
   getStatus,
+  getBackupHealth,
   performSync,
   queueAutoSync,
   startAutoSync,

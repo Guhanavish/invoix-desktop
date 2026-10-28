@@ -1,5 +1,8 @@
 'use strict';
 
+const clock = require('../util/clock');
+const { recordStatutoryPortalCall } = require('./ewaybill');
+
 /**
  * StatutoryPortalClient
  * Official NIC E-Invoice & E-Way Bill System integration client.
@@ -37,6 +40,8 @@ class StatutoryPortalClient {
     timeoutMs = 30000,
     logger = null,
     mockHandler = null,
+    db = null,
+    jobId = 0,
   } = {}) {
     this.sandbox = Boolean(sandbox ?? process.env.INVOIX_PORTAL_SANDBOX !== 'false');
     this.baseUrl = baseUrl || process.env.INVOIX_PORTAL_BASE_URL || (this.sandbox
@@ -47,6 +52,8 @@ class StatutoryPortalClient {
     this.timeoutMs = timeoutMs;
     this.logger = logger || console;
     this.mockHandler = mockHandler; // Pluggable mock for hermetic testing
+    this.db = db;
+    this.jobId = jobId;
 
     this.authToken = null;
     this.tokenExpiry = 0;
@@ -124,7 +131,7 @@ class StatutoryPortalClient {
       return {
         irn: res.data.Irn,
         ackNo: String(res.data.AckNo || ''),
-        ackDate: res.data.AckDt || new Date().toISOString(),
+        ackDate: res.data.AckDt || clock.now(),
         signedQr: res.data.SignedQRCode || '',
         signedPayload: res.data.SignedInvoice || '',
       };
@@ -164,7 +171,7 @@ class StatutoryPortalClient {
     return {
       status: res.status === '1' ? 'CANCELLED' : 'FAILED',
       irn: res.data?.Irn || irn,
-      cancelDate: res.data?.CancelDate || new Date().toISOString(),
+      cancelDate: res.data?.CancelDate || clock.now(),
     };
   }
 
@@ -206,11 +213,13 @@ class StatutoryPortalClient {
       },
     });
 
-    if (res.status === '1' && res.data?.ewayBillNo) {
+    const ewbNumber = res.data?.ewayBillNo || res.data?.EwbNo || res.data?.ewbNo;
+    if (res.status === '1' && ewbNumber) {
       return {
-        ewbNo: String(res.data.ewayBillNo),
-        validFrom: res.data.validFrom || new Date().toISOString(),
-        validTo: res.data.validUpto || '',
+        ewbNo: String(ewbNumber),
+        validFrom: res.data.validFrom || res.data.EwbDt || clock.now(),
+        validTo: res.data.validUpto || res.data.ValidUpto || '',
+        data: res.data,
       };
     }
 
@@ -248,8 +257,12 @@ class StatutoryPortalClient {
     return {
       status: res.status === '1' ? 'CANCELLED' : 'FAILED',
       ewbNo: String(ewbNo),
-      cancelDate: res.data?.cancelDate || new Date().toISOString(),
+      cancelDate: res.data?.cancelDate || clock.now(),
     };
+  }
+
+  async generateEwayBill(payload) {
+    return this.generateEwaybill(payload);
   }
 
   /**
@@ -311,6 +324,24 @@ class StatutoryPortalClient {
         callLog.response_body = JSON.stringify(responseJson);
         this.portalCalls.push(callLog);
 
+        if (this.db) {
+          try {
+            recordStatutoryPortalCall(this.db, {
+              jobId: this.jobId || 0,
+              direction: callLog.direction,
+              method: callLog.method,
+              url: callLog.url,
+              requestBody: callLog.request_body,
+              responseBody: callLog.response_body,
+              httpStatus: callLog.http_status,
+              durationMs: callLog.duration_ms,
+              error: '',
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
+
         if (httpStatus >= 400 && httpStatus < 500) {
           // 4xx is NOT retryable
           const firstErr = responseJson?.errorDetails?.[0];
@@ -339,6 +370,23 @@ class StatutoryPortalClient {
         callLog.duration_ms = Date.now() - startTime;
         callLog.error = err.message;
         this.portalCalls.push(callLog);
+        if (this.db) {
+          try {
+            recordStatutoryPortalCall(this.db, {
+              jobId: this.jobId || 0,
+              direction: callLog.direction,
+              method: callLog.method,
+              url: callLog.url,
+              requestBody: callLog.request_body,
+              responseBody: callLog.response_body,
+              httpStatus: callLog.http_status,
+              durationMs: callLog.duration_ms,
+              error: err.message,
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
         lastError = err;
 
         if (err instanceof StatutoryPortalError && !err.retryable) {

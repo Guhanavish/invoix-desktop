@@ -1,9 +1,15 @@
 'use strict';
 
 const money = require('./util/money');
+const clock = require('./util/clock');
 const date = require('./util/date');
 const period = require('./util/period');
 const tdl = require('./tdl');
+const logger = require('./util/logger');
+const encryption = require('./util/encryption');
+const updateSigner = require('./util/update-signer');
+const diagnosticsUtil = require('./util/diagnostics');
+const syncHealth = require('./util/sync-health');
 
 // Tax & VAT
 const gst = require('./vat/gst');
@@ -15,7 +21,21 @@ const gccVat = require('./vat/gcc-vat');
 // Accounting Engine
 const posting = require('./accounting/posting');
 const valuation = require('./accounting/valuation');
+const stock = require('./accounting/stock');
+const billTheme = require('./accounting/bill-theme');
+const costCentres = require('./accounting/cost-centres');
+const paymentLinks = require('./accounting/payment-links');
+const permissions = require('./accounting/permissions');
+const apiWebhooks = require('./accounting/api-webhooks');
+const messaging = require('./accounting/messaging');
+const notifications = require('./accounting/notifications');
 const numbering = require('./accounting/numbering');
+const settlement = require('./accounting/settlement');
+const pdc = require('./accounting/pdc');
+const templates = require('./accounting/templates');
+const search = require('./accounting/search');
+const audit = require('./accounting/audit');
+const commands = require('./util/commands');
 const { ReportEngine, defaultReportEngine } = require('./reports/engine');
 const exportUtil = require('./reports/export');
 
@@ -23,6 +43,8 @@ const exportUtil = require('./reports/export');
 const gstr1 = require('./returns/gstr1');
 const gstr3b = require('./returns/gstr3b');
 const gstr2a = require('./returns/gstr2a');
+const portalPayload = require('./returns/portal-payload');
+const gstr2aMatcher = require('./returns/gstr2a-matcher');
 const ewaybill = require('./returns/ewaybill');
 const einvoice = require('./returns/einvoice');
 const portalClient = require('./returns/portal-client');
@@ -35,6 +57,19 @@ const reconciliation = require('./banking/reconciliation');
 const legacyXml = require('./interop/legacy-xml');
 const mappers = require('./interop/mappers');
 const opLog = require('./sync/op-log');
+const tallyClient = require('./interop/tally-client');
+const tallyWriter = require('./interop/tally-writer');
+const counterPwa = require('./sync/counter-pwa');
+const conflicts = require('./sync/conflicts');
+const diff = require('./sync/diff');
+
+// Analysis & Intelligence (§Wave 5)
+const anomalies = require('./analysis/anomalies');
+const nlPlanner = require('./analysis/nl/nl-planner');
+const docIntelligence = require('./analysis/doc-intelligence');
+
+// Extensions (§Wave 5)
+const extensions = require('./extensions/extension-manager');
 
 // Register all rules in registry
 const voucherTypesRule = require('./rules/voucher-types.json');
@@ -72,8 +107,14 @@ tdl.defaultRegistry.register('bank-reconciliation', bankReconRule);
 module.exports = {
   // Utilities
   ...money,
+  ...clock,
   ...date,
   ...period,
+  logger,
+  encryption,
+  updateSigner,
+  diagnosticsUtil,
+  syncHealth,
 
   // TDL & Rules
   tdl,
@@ -92,7 +133,21 @@ module.exports = {
   // Accounting Engine
   ...posting,
   ...valuation,
+  ...stock,
+  ...billTheme,
+  ...costCentres,
+  ...paymentLinks,
+  ...permissions,
+  ...apiWebhooks,
+  ...messaging,
+  ...notifications,
   ...numbering,
+  ...settlement,
+  ...pdc,
+  ...templates,
+  ...search,
+  ...audit,
+  ...commands,
 
   // Reports
   ReportEngine,
@@ -103,6 +158,8 @@ module.exports = {
   ...gstr1,
   ...gstr3b,
   ...gstr2a,
+  ...portalPayload,
+  ...gstr2aMatcher,
   ...ewaybill,
   ...einvoice,
   ...portalClient,
@@ -114,5 +171,19 @@ module.exports = {
   // Interop & Sync
   ...legacyXml,
   ...mappers,
-  ...opLog
+  ...opLog,
+  ...tallyClient,
+  ...tallyWriter,
+  ...counterPwa,
+  ...conflicts,
+  diff,
+  ...diff,
+
+  // Analysis & Intelligence (§Wave 5)
+  ...anomalies,
+  ...nlPlanner,
+  ...docIntelligence,
+
+  // Extensions (§Wave 5)
+  ...extensions
 };

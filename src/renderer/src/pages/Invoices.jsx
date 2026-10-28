@@ -1,13 +1,23 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Eye, Trash2, Search } from 'lucide-react';
+import { Plus, Eye, Trash2, Search, FileText } from 'lucide-react';
+import PageHeader from '../components/PageHeader';
+import ConfirmDialog from '../components/ConfirmDialog';
+import Toast from '../components/Toast';
 
 export default function Invoices() {
+  const formatDate = (dateStr) => {
+    if (!dateStr) return '';
+    const p = String(dateStr).slice(0, 10).split('-');
+    return p.length === 3 ? `${p[2]}-${p[1]}-${p[0]}` : dateStr;
+  };
   const [invoices, setInvoices] = useState([]);
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
+  const [toast, setToast] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const navigate = useNavigate();
 
   const load = useCallback(() => {
@@ -23,40 +33,90 @@ export default function Invoices() {
 
   useEffect(() => { load(); }, [load]);
 
-  const handleDelete = async (id) => {
-    if (window.confirm('Delete this invoice?')) {
-      await window.electronAPI?.deleteInvoice(id);
+  const showToast = (message, severity = 'success') => {
+    setToast({ message, severity });
+    setTimeout(() => setToast(null), 4000);
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      await window.electronAPI?.deleteInvoice(deleteTarget.id);
+      showToast(`Invoice ${deleteTarget.invoice_no} deleted.`);
+      setDeleteTarget(null);
       load();
+    } catch (err) {
+      showToast(err.message, 'error');
     }
   };
 
-  const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
+  const formatCurrency = (val) =>
+    new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
+
+  const hasFilters = search || from || to || typeFilter;
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 700 }}>Invoices</h1>
-        <button className="btn btn-primary btn-sm" onClick={() => navigate('/invoices/new')}>
-          <Plus size={14} /> New Invoice
-        </button>
-      </div>
+    <div className="page">
+      <PageHeader
+        icon={FileText}
+        title="Invoices"
+        subtitle="Sales and purchase vouchers with e-invoice registration state and statutory status."
+        actions={
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('/invoices/new')}>
+            <Plus size={14} /> New Invoice
+          </button>
+        }
+      />
 
-      <div className="card" style={{ padding: 16, marginBottom: 16 }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px 140px 140px 80px', gap: 10 }}>
-          <div style={{ position: 'relative' }}>
-            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--stone-light)' }} />
-            <input className="input" placeholder="Search..." value={search} onChange={(e) => setSearch(e.target.value)} style={{ paddingLeft: 32 }} />
+      <div className="toolbar">
+        <div className="filter-grid">
+          <div className="search-wrap">
+            <Search size={15} />
+            <input
+              className="input"
+              placeholder="Search invoice number or customer..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search invoices"
+            />
           </div>
-          <select className="select" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-            <option value="">All Types</option><option value="Sales">Sales</option><option value="Purchase">Purchase</option>
+          <select
+            className="select"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            aria-label="Filter by voucher type"
+          >
+            <option value="">All Types</option>
+            <option value="Sales">Sales</option>
+            <option value="Purchase">Purchase</option>
           </select>
-          <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-          <input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-          <button className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setFrom(''); setTo(''); setTypeFilter(''); }}>Clear</button>
+          <input
+            className="input"
+            type="date"
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+            aria-label="From date"
+          />
+          <input
+            className="input"
+            type="date"
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+            aria-label="To date"
+          />
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => { setSearch(''); setFrom(''); setTo(''); setTypeFilter(''); }}
+            disabled={!hasFilters}
+          >
+            Clear
+          </button>
         </div>
+        <span className="toolbar-meta">{invoices.length} {invoices.length === 1 ? 'invoice' : 'invoices'}</span>
       </div>
 
-      <div className="card" style={{ overflow: 'hidden' }}>
+      <div className="table-card">
         <div className="table-wrap">
           <table className="tbl">
             <thead>
@@ -66,48 +126,85 @@ export default function Invoices() {
                 <th>Date</th>
                 <th>Customer</th>
                 <th>Statutory Status</th>
-                <th style={{ textAlign: 'right' }}>Amount</th>
-                <th style={{ textAlign: 'center' }}>Actions</th>
+                <th className="num">Amount</th>
+                <th className="num">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {invoices.map((inv) => (
-                <tr key={inv.id}>
-                  <td><span className={`badge ${inv.type === 'Purchase' ? 'badge-unpaid' : 'badge-paid'}`}>{inv.type || 'Sales'}</span></td>
-                  <td style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: 12 }}>{inv.invoice_no}</td>
-                  <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{inv.invoice_date}</td>
-                  <td>{inv.customer_name}</td>
-                  <td>
-                    {inv.einvoice_status === 'REGISTERED' || (inv.irn && inv.einvoice_status !== 'FAILED') ? (
-                      <span className="badge badge-paid" title={`IRN: ${inv.einvoice_irn || inv.irn}`}>
-                        Registered (IRN)
-                      </span>
-                    ) : inv.einvoice_status === 'QUEUED' ? (
-                      <span className="badge" style={{ background: '#fef3c7', color: '#92400e' }}>
-                        Queued
-                      </span>
-                    ) : inv.einvoice_status === 'FAILED' ? (
-                      <span className="badge badge-unpaid" title={inv.einvoice_error || 'Portal error'}>
-                        Failed — retry
-                      </span>
-                    ) : (
-                      <span className="badge" style={{ background: '#f3f4f6', color: '#6b7280' }}>
-                        Not registered
-                      </span>
-                    )}
-                  </td>
-                  <td style={{ textAlign: 'right', fontWeight: 600, fontFamily: 'var(--font-mono)' }}>{formatCurrency(inv.grand_total)}</td>
-                  <td style={{ textAlign: 'center' }}>
-                    <button className="btn btn-ghost btn-sm" style={{ padding: 6 }} onClick={() => navigate(`/invoices/${inv.id}`)}><Eye size={14} /></button>
-                    <button className="btn btn-ghost btn-sm" style={{ padding: 6, color: 'var(--danger)' }} onClick={() => handleDelete(inv.id)}><Trash2 size={14} /></button>
+              {invoices.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="tbl-empty">
+                    No invoices found{hasFilters ? ' for the current filters' : ''}.
                   </td>
                 </tr>
-              ))}
-              {invoices.length === 0 && <tr><td colSpan={7} style={{ textAlign: 'center', padding: 32, color: 'var(--stone-light)' }}>No invoices found.</td></tr>}
+              ) : (
+                invoices.map((invoice) => (
+                  <tr key={invoice.id}>
+                    <td>
+                      <span className={`badge ${invoice.type === 'Purchase' ? 'badge-warn' : 'badge-success'}`}>
+                        {invoice.type || 'Sales'}
+                      </span>
+                    </td>
+                    <td className="mono strong">{invoice.invoice_no}</td>
+                    <td className="mono">{formatDate(invoice.invoice_date)}</td>
+                    <td>{invoice.customer_name}</td>
+                    <td>
+                      {invoice.einvoice_status === 'REGISTERED' || (invoice.irn && invoice.einvoice_status !== 'FAILED') ? (
+                        <span className="badge badge-success" title={`IRN: ${invoice.einvoice_irn || invoice.irn}`}>
+                          Registered (IRN)
+                        </span>
+                      ) : invoice.einvoice_status === 'QUEUED' ? (
+                        <span className="badge badge-warn">Queued</span>
+                      ) : invoice.einvoice_status === 'FAILED' ? (
+                        <span className="badge badge-danger" title={invoice.einvoice_error || 'Portal error'}>
+                          Failed — retry
+                        </span>
+                      ) : (
+                        <span className="badge badge-info">Not registered</span>
+                      )}
+                    </td>
+                    <td className="num mono strong">{formatCurrency(invoice.grand_total)}</td>
+                    <td className="num">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => navigate(`/invoices/${invoice.id}`)}
+                        aria-label={`View invoice ${invoice.invoice_no}`}
+                      >
+                        <Eye size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm text-danger"
+                        onClick={() => setDeleteTarget(invoice)}
+                        aria-label={`Delete invoice ${invoice.invoice_no}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete invoice?"
+        message={
+          deleteTarget
+            ? `This permanently removes invoice ${deleteTarget.invoice_no} and its ledger postings. This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete Invoice"
+        danger
+        onConfirm={handleDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
+
+      <Toast message={toast?.message} type={toast?.severity === 'error' ? 'error' : 'success'} />
     </div>
   );
 }

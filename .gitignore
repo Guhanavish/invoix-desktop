@@ -5,3 +5,16 @@ src/renderer/dist/
 .DS_Store
 *.log
 
+# Test artefacts — regenerated on every run, never committed
+.tmp-smoke-userdata/
+*.tmp
+test-out.txt
+
+
+# Never commit the database key or a database file
+keystore.bin
+einvoice.db*
+
+# Google OAuth Desktop client credentials (never commit)
+google-drive-oauth.json
+src/main/services/drive/oauth-config.json

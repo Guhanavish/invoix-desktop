@@ -8,6 +8,17 @@ const initSqlJs = require('sql.js');
 const core = require('../src');
 const { runMigrations } = require('../src/accounting/migration');
 
+/**
+ * The frozen "today" every golden snapshot is recorded against.
+ *
+ * Without this, the suite breaks at midnight: reports that default to "today"
+ * (as_on_date, oldest_unpaid_date, stock ageing) would change their output
+ * every day, and CI would fail overnight for no real reason.
+ *
+ * MUST match GOLDEN_TODAY in regenerate-golden.js.
+ */
+const GOLDEN_TODAY = '2026-10-20';
+
 class TestStatement {
   constructor(db, sql) {
     this._db = db;
@@ -65,6 +76,7 @@ test('Golden Report Suite: all 25 catalogue reports match byte-stable snapshots 
   const sqlDb = new SQL.Database(buffer);
   const db = new TestDbWrapper(sqlDb);
   runMigrations(db);
+  core.setClock(() => new Date(GOLDEN_TODAY + 'T00:00:00.000Z'));
 
   const reports = core.reportEngine.listReports();
   assert.equal(reports.length, 25, 'Engine must expose exactly 25 catalogue reports');
@@ -88,6 +100,8 @@ test('Golden Report Suite: all 25 catalogue reports match byte-stable snapshots 
       );
     });
   }
+
+  core.resetClock();
 });
 
 test('Report Exporters: CSV UTF-8 BOM, JSON, and XLSX compliance (§6.4)', async () => {

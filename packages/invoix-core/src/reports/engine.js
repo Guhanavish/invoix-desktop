@@ -1,5 +1,7 @@
 'use strict';
 
+const clock = require('../util/clock');
+
 const { defaultRegistry } = require('../tdl/registry');
 const { round2, paiseAdd, paiseSub } = require('../util/money');
 const { generateGstr1 } = require('../returns/gstr1');
@@ -102,7 +104,7 @@ class ReportEngine {
       },
     };
     if (!options.omitTimestamp) {
-      baseMeta.generated_at = options.generatedAt || new Date().toISOString();
+      baseMeta.generated_at = options.generatedAt || clock.now();
     }
     return baseMeta;
   }
@@ -168,9 +170,10 @@ class ReportEngine {
   }
 
   // 1. Trial Balance (§6.3 #1)
-  generateTrialBalance(db, { companyId = 1, from = '', to = '', asOnDate = '', omitTimestamp = false } = {}) {
+  generateTrialBalance(db, { companyId = 1, from = '', to = '', asOnDate = '', costCentreId = null, omitTimestamp = false } = {}) {
     const cutOff = to || asOnDate || '';
     const hasFrom = Boolean(from);
+    const hasCostCentre = Boolean(costCentreId);
 
     const ledgers = db.prepare(`
       SELECT l.id, l.name, l.kind, COALESCE(l.opening_balance, 0) as ledger_opening,
@@ -192,20 +195,27 @@ class ReportEngine {
     const accounts = ledgers.map((l) => {
       let priorNet = 0;
       if (hasFrom) {
-        const prior = db.prepare(`
-          SELECT COALESCE(SUM(debit), 0) as dr, COALESCE(SUM(credit), 0) as cr
-          FROM voucher_entries
-          WHERE company_id = ? AND ledger_id = ? AND entry_date < ?
-        `).get(companyId, l.id, from);
+        let priorSql = 'SELECT COALESCE(SUM(debit), 0) as dr, COALESCE(SUM(credit), 0) as cr FROM voucher_entries WHERE company_id = ? AND ledger_id = ? AND entry_date < ?';
+        const priorParams = [companyId, l.id, from];
+        if (hasCostCentre) {
+          priorSql += ' AND cost_centre_id = ?';
+          priorParams.push(costCentreId);
+        }
+        const prior = db.prepare(priorSql).get(...priorParams);
         priorNet = prior ? round2(prior.dr - prior.cr) : 0;
       }
 
-      const openingNet = round2(l.ledger_opening + priorNet);
+      const baseOpening = hasCostCentre ? 0 : l.ledger_opening;
+      const openingNet = round2(baseOpening + priorNet);
       const openingDr = openingNet > 0 ? openingNet : 0;
       const openingCr = openingNet < 0 ? Math.abs(openingNet) : 0;
 
       let periodQuery = 'SELECT COALESCE(SUM(debit), 0) as dr, COALESCE(SUM(credit), 0) as cr FROM voucher_entries WHERE company_id = ? AND ledger_id = ?';
       const periodParams = [companyId, l.id];
+      if (hasCostCentre) {
+        periodQuery += ' AND cost_centre_id = ?';
+        periodParams.push(costCentreId);
+      }
       if (hasFrom) {
         periodQuery += ' AND entry_date >= ?';
         periodParams.push(from);
@@ -272,7 +282,7 @@ class ReportEngine {
 
   // 2. Balance Sheet (§6.3 #2)
   generateBalanceSheet(db, { companyId = 1, asOnDate = '', to = '', omitTimestamp = false } = {}) {
-    const cutOff = to || asOnDate || new Date().toISOString().slice(0, 10);
+    const cutOff = to || asOnDate || clock.today();
 
     const rows = db.prepare(`
       SELECT l.id, l.name, l.kind, COALESCE(l.opening_balance, 0) as opening,
@@ -759,7 +769,7 @@ class ReportEngine {
 
   // 9. Outstanding / Ageing (§6.3 #9)
   generateOutstanding(db, { companyId = 1, kind = 'RECEIVABLE', asOnDate = '', omitTimestamp = false } = {}) {
-    const cutOff = asOnDate || new Date().toISOString().slice(0, 10);
+    const cutOff = asOnDate || clock.today();
     const cutOffTime = new Date(cutOff).getTime();
 
     const parties = db.prepare(`
@@ -784,11 +794,26 @@ class ReportEngine {
 
       grandTotalOutstanding = round2(grandTotalOutstanding + net);
 
-      const oldest = db.prepare(`
-        SELECT MIN(voucher_date) as oldest_date
-        FROM vouchers
-        WHERE company_id = ? AND party_id = ? AND is_cancelled = 0
-      `).get(companyId, p.id);
+      // Prefer oldest unpaid invoice accounting for settlements
+      let oldestUnsettled = null;
+      try {
+        oldestUnsettled = db.prepare(`
+          SELECT MIN(i.invoice_date) as oldest_date
+          FROM invoices i
+          WHERE i.company_id = ? AND i.customer_id = ?
+            AND (COALESCE(i.grand_total, 0) > COALESCE((SELECT SUM(s.amount) FROM settlements s WHERE s.invoice_id = i.id), 0))
+        `).get(companyId, p.id);
+      } catch {
+        oldestUnsettled = null;
+      }
+
+      const oldest = (oldestUnsettled && oldestUnsettled.oldest_date)
+        ? oldestUnsettled
+        : db.prepare(`
+            SELECT MIN(voucher_date) as oldest_date
+            FROM vouchers
+            WHERE company_id = ? AND party_id = ? AND is_cancelled = 0
+          `).get(companyId, p.id);
 
       const oldestDateStr = oldest?.oldest_date || cutOff;
       const days = Math.max(0, Math.floor((cutOffTime - new Date(oldestDateStr).getTime()) / (1000 * 60 * 60 * 24)));
@@ -898,7 +923,7 @@ class ReportEngine {
 
   // 11. Stock Ageing (§6.3 #11)
   generateStockAgeing(db, { companyId = 1, asOnDate = '', omitTimestamp = false } = {}) {
-    const cutOff = asOnDate || new Date().toISOString().slice(0, 10);
+    const cutOff = asOnDate || clock.today();
     const cutOffTime = new Date(cutOff).getTime();
 
     const items = db.prepare(`
@@ -945,7 +970,12 @@ class ReportEngine {
   }
 
   // 12. Stock Valuation (§6.3 #12)
-  generateStockValuation(db, { companyId = 1, method = 'MWA', omitTimestamp = false } = {}) {
+  generateStockValuation(db, { companyId = 1, method = '', omitTimestamp = false } = {}) {
+    let effectiveMethod = method;
+    if (!effectiveMethod) {
+      const comp = db.prepare('SELECT valuation_method FROM company WHERE id = ?').get(companyId);
+      effectiveMethod = (comp && comp.valuation_method) ? comp.valuation_method : 'MWA';
+    }
     const summary = this.generateStockSummary(db, { companyId, omitTimestamp: true });
     const stockItems = summary.data.items || [];
 
@@ -976,7 +1006,7 @@ class ReportEngine {
     return {
       ok: true,
       data: {
-        method,
+        method: effectiveMethod,
         items: valuationList,
         summary: {
           total_stock_value: calculatedTotal,
@@ -1030,7 +1060,7 @@ class ReportEngine {
 
   // 14. Batch Expiry (§6.3 #14)
   generateBatchExpiry(db, { companyId = 1, horizonDays = 90, asOnDate = '', omitTimestamp = false } = {}) {
-    const cutOff = asOnDate || new Date().toISOString().slice(0, 10);
+    const cutOff = asOnDate || clock.today();
     const cutOffTime = new Date(cutOff).getTime();
     const maxHorizonDate = new Date(cutOffTime + horizonDays * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 

@@ -1,5 +1,7 @@
 'use strict';
 
+const clock = require('../util/clock');
+
 const { parseLegacyXml, buildLegacyResponseXml, escapeXml } = require('./legacy-xml');
 const { round2 } = require('../util/money');
 
@@ -151,7 +153,7 @@ function mapLegacyVouchers(xmlRoot, companyId = 1) {
     if (/^\d{8}$/.test(dateRaw)) {
       vDate = `${dateRaw.slice(0, 4)}-${dateRaw.slice(4, 6)}-${dateRaw.slice(6, 8)}`;
     } else {
-      vDate = dateRaw || new Date().toISOString().slice(0, 10);
+      vDate = dateRaw || clock.today();
     }
     const narration = getChildText(node, 'NARRATION') || '';
     const partyName = getChildText(node, 'PARTYLEDGERNAME') || getChildText(node, 'PARTYNAME') || '';

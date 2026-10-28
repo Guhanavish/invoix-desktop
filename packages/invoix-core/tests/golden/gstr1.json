@@ -4,54 +4,173 @@
     "gstin": "27AABCU9603R1ZM",
     "fp": "062026",
     "version": "GST3.0.4",
-    "hash": "651e3fd8ba1d36ad27cf73f6be6b7cb4f85ccf1e85e60aa9fdc6f774fb12bf02",
-    "b2b": [],
+    "hash": "8f6afbf17c460c859440b93e017643e7bd840bf14058cce2230027d219be8acd",
+    "b2b": [
+      {
+        "ctin": "27AABCA1111A1Z1",
+        "inv": [
+          {
+            "inum": "INV-0001",
+            "idt": "01092026",
+            "val": 1180,
+            "pos": "27",
+            "rchrg": "N",
+            "inv_typ": "R",
+            "itms": [
+              {
+                "num": 1,
+                "itm_det": {
+                  "rt": 18,
+                  "txval": 1000,
+                  "iamt": 0,
+                  "camt": 90,
+                  "samt": 90,
+                  "csamt": 0
+                }
+              }
+            ]
+          },
+          {
+            "inum": "INV-0003",
+            "idt": "10092026",
+            "val": 700,
+            "pos": "27",
+            "rchrg": "N",
+            "inv_typ": "R",
+            "itms": [
+              {
+                "num": 1,
+                "itm_det": {
+                  "rt": 28,
+                  "txval": 500,
+                  "iamt": 0,
+                  "camt": 70,
+                  "samt": 70,
+                  "csamt": 60
+                }
+              }
+            ]
+          },
+          {
+            "inum": "CN-0001",
+            "idt": "29092026",
+            "val": 236,
+            "pos": "27",
+            "rchrg": "N",
+            "inv_typ": "R",
+            "itms": [
+              {
+                "num": 1,
+                "itm_det": {
+                  "rt": 18,
+                  "txval": 200,
+                  "iamt": 0,
+                  "camt": 18,
+                  "samt": 18,
+                  "csamt": 0
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "ctin": "29AABCB2222B1Z2",
+        "inv": [
+          {
+            "inum": "INV-0002",
+            "idt": "05092026",
+            "val": 5250,
+            "pos": "29",
+            "rchrg": "N",
+            "inv_typ": "R",
+            "itms": [
+              {
+                "num": 1,
+                "itm_det": {
+                  "rt": 5,
+                  "txval": 5000,
+                  "iamt": 250,
+                  "camt": 0,
+                  "samt": 0,
+                  "csamt": 0
+                }
+              }
+            ]
+          },
+          {
+            "inum": "INV-0004",
+            "idt": "15092026",
+            "val": 10620,
+            "pos": "29",
+            "rchrg": "N",
+            "inv_typ": "R",
+            "itms": [
+              {
+                "num": 1,
+                "itm_det": {
+                  "rt": 18,
+                  "txval": 9000,
+                  "iamt": 1620,
+                  "camt": 0,
+                  "samt": 0,
+                  "csamt": 0
+                }
+              }
+            ]
+          },
+          {
+            "inum": "CN-0002",
+            "idt": "30092026",
+            "val": 1312.5,
+            "pos": "29",
+            "rchrg": "N",
+            "inv_typ": "R",
+            "itms": [
+              {
+                "num": 1,
+                "itm_det": {
+                  "rt": 5,
+                  "txval": 1250,
+                  "iamt": 62.5,
+                  "camt": 0,
+                  "samt": 0,
+                  "csamt": 0
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "ctin": "27AABCZ6666Z1Z6",
+        "inv": [
+          {
+            "inum": "INV-0007",
+            "idt": "28092026",
+            "val": 2625,
+            "pos": "27",
+            "rchrg": "N",
+            "inv_typ": "R",
+            "itms": [
+              {
+                "num": 1,
+                "itm_det": {
+                  "rt": 5,
+                  "txval": 2500,
+                  "iamt": 0,
+                  "camt": 62.5,
+                  "samt": 62.5,
+                  "csamt": 0
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
     "b2cl": [],
     "b2cs": [
-      {
-        "sply_ty": "INTRA",
-        "pos": "27",
-        "rt": 18,
-        "txval": 1200,
-        "iamt": 0,
-        "camt": 108,
-        "samt": 108,
-        "csamt": 0,
-        "typ": "OE"
-      },
-      {
-        "sply_ty": "INTRA",
-        "pos": "29",
-        "rt": 5,
-        "txval": 6250,
-        "iamt": 312.5,
-        "camt": 0,
-        "samt": 0,
-        "csamt": 0,
-        "typ": "OE"
-      },
-      {
-        "sply_ty": "INTRA",
-        "pos": "27",
-        "rt": 28,
-        "txval": 500,
-        "iamt": 0,
-        "camt": 70,
-        "samt": 70,
-        "csamt": 60,
-        "typ": "OE"
-      },
-      {
-        "sply_ty": "INTRA",
-        "pos": "29",
-        "rt": 18,
-        "txval": 9000,
-        "iamt": 1620,
-        "camt": 0,
-        "samt": 0,
-        "csamt": 0,
-        "typ": "OE"
-      },
       {
         "sply_ty": "INTRA",
         "pos": "27",
@@ -71,17 +190,6 @@
         "iamt": 90,
         "camt": 0,
         "samt": 0,
-        "csamt": 0,
-        "typ": "OE"
-      },
-      {
-        "sply_ty": "INTRA",
-        "pos": "27",
-        "rt": 5,
-        "txval": 2500,
-        "iamt": 0,
-        "camt": 62.5,
-        "samt": 62.5,
         "csamt": 0,
         "typ": "OE"
       }

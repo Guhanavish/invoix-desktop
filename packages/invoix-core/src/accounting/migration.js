@@ -26,45 +26,264 @@ function checkSchemaVersion(db) {
 }
 
 /**
+ * Single source of truth for the entire database schema.
+ *
+ * Every table, column and index in an Invoix database is defined here and only here.
+ * The desktop application must not carry a second copy of any DDL — a fresh install and
+ * an upgraded install must end up with byte-identical schemas, and that can only be
+ * guaranteed when there is exactly one owner of the schema.
+ *
+ * @param {object} db
+ */
+function createLegacyTables(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS company (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL DEFAULT 'My Company',
+      gstin TEXT DEFAULT '',
+      pan TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      state TEXT DEFAULT '',
+      state_code INTEGER DEFAULT 0,
+      pincode TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      website TEXT DEFAULT '',
+      bank_name TEXT DEFAULT '',
+      bank_account TEXT DEFAULT '',
+      bank_branch TEXT DEFAULT '',
+      bank_ifsc TEXT DEFAULT '',
+      logo_path TEXT DEFAULT '',
+      invoice_prefix TEXT DEFAULT 'INV-',
+      invoice_last_number INTEGER DEFAULT 0,
+      pdf_path TEXT DEFAULT '',
+      bill_theme TEXT DEFAULT '',
+      valuation_method TEXT DEFAULT 'MWA',
+      allow_negative_stock INTEGER DEFAULT 0
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS customers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      gstin TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      state TEXT DEFAULT '',
+      state_code INTEGER DEFAULT 0,
+      pincode TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      bank_name TEXT DEFAULT '',
+      bank_account TEXT DEFAULT '',
+      bank_branch TEXT DEFAULT '',
+      bank_ifsc TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now','localtime'))
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      hsn_code TEXT DEFAULT '',
+      unit TEXT DEFAULT 'Nos',
+      price REAL DEFAULT 0,
+      gst_rate REAL DEFAULT 18,
+      cess REAL DEFAULT 0,
+      is_service INTEGER DEFAULT 0,
+      stock_quantity REAL DEFAULT 0,
+      allow_negative_stock INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now','localtime'))
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS invoices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_no TEXT NOT NULL,
+      invoice_date TEXT NOT NULL,
+      customer_id INTEGER NOT NULL,
+      company_id INTEGER DEFAULT 1,
+      type TEXT DEFAULT 'Sales',
+      place_of_supply TEXT DEFAULT '',
+      supply_type TEXT DEFAULT 'B2B',
+      sub_total REAL DEFAULT 0,
+      discount_total REAL DEFAULT 0,
+      cgst_total REAL DEFAULT 0,
+      sgst_total REAL DEFAULT 0,
+      igst_total REAL DEFAULT 0,
+      cess_total REAL DEFAULT 0,
+      grand_total REAL DEFAULT 0,
+      amount_in_words TEXT DEFAULT '',
+      is_reverse_charge INTEGER DEFAULT 0,
+      rcm_cgst_total REAL DEFAULT 0,
+      rcm_sgst_total REAL DEFAULT 0,
+      rcm_igst_total REAL DEFAULT 0,
+      rcm_tax_total REAL DEFAULT 0,
+      rcm_cgst REAL DEFAULT 0,
+      rcm_sgst REAL DEFAULT 0,
+      rcm_igst REAL DEFAULT 0,
+      eway_bill_no TEXT DEFAULT '',
+      eway_bill_date TEXT DEFAULT '',
+      irn TEXT DEFAULT '',
+      ack_no TEXT DEFAULT '',
+      ack_date TEXT DEFAULT '',
+      signed_invoice TEXT DEFAULT '',
+      signed_qr TEXT DEFAULT '',
+      vehicle_no TEXT DEFAULT '',
+      delivery_note_ref TEXT DEFAULT '',
+      buyers_order_no TEXT DEFAULT '',
+      dispatch_doc_no TEXT DEFAULT '',
+      dispatched_through TEXT DEFAULT '',
+      bill_of_lading_no TEXT DEFAULT '',
+      terms_of_delivery TEXT DEFAULT '',
+      mode_terms_of_payment TEXT DEFAULT '',
+      other_references TEXT DEFAULT '',
+      destination TEXT DEFAULT '',
+      due_date TEXT DEFAULT '',
+      paid_amount REAL DEFAULT 0,
+      notes TEXT DEFAULT '',
+      terms TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (customer_id) REFERENCES customers(id)
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS invoice_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_id INTEGER NOT NULL,
+      product_id INTEGER,
+      description TEXT DEFAULT '',
+      hsn_code TEXT DEFAULT '',
+      quantity REAL DEFAULT 1,
+      unit TEXT DEFAULT 'Nos',
+      rate REAL DEFAULT 0,
+      discount_percent REAL DEFAULT 0,
+      taxable_value REAL DEFAULT 0,
+      gst_rate REAL DEFAULT 0,
+      cgst REAL DEFAULT 0,
+      sgst REAL DEFAULT 0,
+      igst REAL DEFAULT 0,
+      rcm_cgst REAL DEFAULT 0,
+      rcm_sgst REAL DEFAULT 0,
+      rcm_igst REAL DEFAULT 0,
+      cess REAL DEFAULT 0,
+      total REAL DEFAULT 0,
+      FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS eway_bills (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_id INTEGER,
+      eway_bill_no TEXT DEFAULT '',
+      eway_bill_date TEXT DEFAULT '',
+      valid_from TEXT DEFAULT '',
+      valid_to TEXT DEFAULT '',
+      part_a_json TEXT DEFAULT '',
+      part_b_json TEXT DEFAULT '',
+      transporter_name TEXT DEFAULT '',
+      transporter_id TEXT DEFAULT '',
+      vehicle_no TEXT DEFAULT '',
+      distance INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (invoice_id) REFERENCES invoices(id)
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ledger_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      customer_id INTEGER NOT NULL,
+      entry_date TEXT NOT NULL,
+      particulars TEXT DEFAULT '',
+      debit REAL DEFAULT 0,
+      credit REAL DEFAULT 0,
+      balance REAL DEFAULT 0,
+      reference_type TEXT DEFAULT '',
+      reference_id INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (company_id) REFERENCES company(id),
+      FOREIGN KEY (customer_id) REFERENCES customers(id)
+    );
+  `);
+}
+
+/**
  * Executes all additive schema migrations up to CURRENT_SCHEMA_VERSION.
  * Guarantees idempotency and preserves exact figures.
+ *
+ * Schema steps always run — every one of them is idempotent (CREATE TABLE IF NOT EXISTS,
+ * guarded ALTER TABLE ADD COLUMN, CREATE INDEX IF NOT EXISTS) — so an application that
+ * crashed mid-migration, or a database written by an older build, converges on the same
+ * schema. Data steps (seeding and backfill) run only when the recorded version is behind.
  *
  * @param {object} db
  * @returns {{ version: number, migrated: boolean }}
  */
-function runMigrations(db) {
+function runMigrations(db, { onSnapshot } = {}) {
   const version = checkSchemaVersion(db);
+  const needsDataWork = version < CURRENT_SCHEMA_VERSION;
 
-  if (version >= CURRENT_SCHEMA_VERSION) {
-    return { version, migrated: false };
+  if (typeof onSnapshot === 'function') {
+    onSnapshot();
   }
 
-  // 1. Legacy table columns
-  migrateLegacyColumns(db);
+  try {
+    // --- Schema: always runs, always idempotent. ---
+    // 1. Legacy tables (company, customers, products, invoices, invoice_items,
+    //    eway_bills, ledger_entries)
+    createLegacyTables(db);
 
-  // 2. Accounting suite core tables
-  createAccountingTables(db);
+    // 2. Legacy table columns
+    migrateLegacyColumns(db);
 
-  // 3. Statutory columns & tables
-  migrateStatutoryAndJobs(db);
+    // 3. Accounting suite core tables
+    createAccountingTables(db);
 
-  // 4. Performance Indexes
-  createPerformanceIndexes(db);
+    // 4. Statutory columns & tables
+    migrateStatutoryAndJobs(db);
 
-  // 5. Seed accounting masters (groups, ledgers, 20 voucher types, godown, tax unit)
-  seedAccountingMasters(db);
+    // 5. Web platform tables (§Wave 4)
+    createWebPlatformTables(db);
 
-  // 6. Backfill legacy invoices into vouchers and voucher_entries
-  backfillLegacyInvoices(db);
+    // 6. Differentiation tables (§Wave 5)
+    migrateSyncColumns(db);
+    createDifferentiationTables(db);
 
-  // 7. Record current schema version
-  db.prepare(`
-    INSERT INTO db_schema_version (id, version, applied_at)
-    VALUES (1, ?, datetime('now','localtime'))
-    ON CONFLICT(id) DO UPDATE SET version = excluded.version, applied_at = excluded.applied_at
-  `).run(CURRENT_SCHEMA_VERSION);
+    // 6. Performance Indexes
+    createPerformanceIndexes(db);
 
-  return { version: CURRENT_SCHEMA_VERSION, migrated: true };
+    // --- Data: only when the recorded version is behind. ---
+    if (needsDataWork) {
+      // 6. Guarantee a company exists — the masters below are seeded per company.
+      ensureDefaultCompany(db);
+
+      // 7. Seed accounting masters (groups, ledgers, 20 voucher types, godown, tax unit)
+      seedAccountingMasters(db);
+
+      // 8. Backfill legacy invoices into vouchers and voucher_entries
+      backfillLegacyInvoices(db);
+    }
+
+    // 8. Record current schema version
+    db.prepare(`
+      INSERT INTO db_schema_version (id, version, applied_at)
+      VALUES (1, ?, datetime('now','localtime'))
+      ON CONFLICT(id) DO UPDATE SET version = excluded.version, applied_at = excluded.applied_at
+    `).run(CURRENT_SCHEMA_VERSION);
+
+    return { version: CURRENT_SCHEMA_VERSION, migrated: needsDataWork };
+  } catch (err) {
+    throw new Error(`E_MIGRATION_FAILED: ${err.message} (from v${version})`);
+  }
 }
 
 function migrateLegacyColumns(db) {
@@ -75,10 +294,26 @@ function migrateLegacyColumns(db) {
     ['pdf_path', 'TEXT DEFAULT ""'],
     ['jurisdiction_text', 'TEXT DEFAULT ""'],
     ['bill_theme', 'TEXT DEFAULT ""'],
+    ['valuation_method', "TEXT DEFAULT 'MWA'"],
+    ['allow_negative_stock', 'INTEGER DEFAULT 0'],
   ];
   for (const [name, def] of newCompCols) {
     if (!compCols.includes(name)) {
       db.exec(`ALTER TABLE company ADD COLUMN ${name} ${def}`);
+    }
+  }
+
+  // customers columns
+  const custCols = getTableColumns(db, 'customers');
+  const newCustCols = [
+    ['bank_name', "TEXT DEFAULT ''"],
+    ['bank_account', "TEXT DEFAULT ''"],
+    ['bank_branch', "TEXT DEFAULT ''"],
+    ['bank_ifsc', "TEXT DEFAULT ''"],
+  ];
+  for (const [name, def] of newCustCols) {
+    if (!custCols.includes(name)) {
+      db.exec(`ALTER TABLE customers ADD COLUMN ${name} ${def}`);
     }
   }
 
@@ -89,6 +324,9 @@ function migrateLegacyColumns(db) {
   }
   if (!prodCols.includes('reorder_level')) {
     db.exec('ALTER TABLE products ADD COLUMN reorder_level REAL DEFAULT 0');
+  }
+  if (!prodCols.includes('allow_negative_stock')) {
+    db.exec('ALTER TABLE products ADD COLUMN allow_negative_stock INTEGER DEFAULT 0');
   }
 
   // invoices columns
@@ -117,6 +355,9 @@ function migrateLegacyColumns(db) {
     ['rcm_sgst_total', 'REAL DEFAULT 0'],
     ['rcm_igst_total', 'REAL DEFAULT 0'],
     ['rcm_tax_total', 'REAL DEFAULT 0'],
+    ['rcm_cgst', 'REAL DEFAULT 0'],
+    ['rcm_sgst', 'REAL DEFAULT 0'],
+    ['rcm_igst', 'REAL DEFAULT 0'],
   ];
   for (const [name, def] of newInvCols) {
     if (!invCols.includes(name)) {
@@ -463,6 +704,8 @@ function createAccountingTables(db) {
       out_value REAL DEFAULT 0,
       balance_qty REAL DEFAULT 0,
       balance_value REAL DEFAULT 0,
+      unit_rate REAL DEFAULT 0,
+      valuation_method TEXT DEFAULT 'FIFO',
       created_at TEXT DEFAULT (datetime('now','localtime'))
     );
 
@@ -541,7 +784,9 @@ function createAccountingTables(db) {
       op TEXT NOT NULL,
       payload_json TEXT DEFAULT '',
       rule_digest TEXT DEFAULT '',
-      ts TEXT DEFAULT (datetime('now','localtime'))
+      ts TEXT DEFAULT (datetime('now','localtime')),
+      base_seq INTEGER,
+      device_id TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS sync_state (
@@ -575,6 +820,26 @@ function createAccountingTables(db) {
       new_value TEXT DEFAULT '',
       reason TEXT DEFAULT '',
       ts TEXT DEFAULT (datetime('now','localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS pending_writes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS voucher_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      voucher_type_id INTEGER NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
     );
   `);
 }
@@ -630,6 +895,22 @@ function migrateStatutoryAndJobs(db) {
       updated_at TEXT DEFAULT (datetime('now','localtime')),
       finished_at TEXT DEFAULT ''
     );
+
+    CREATE TABLE IF NOT EXISTS gstr2a_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      period TEXT NOT NULL,
+      supplier_gstin TEXT NOT NULL,
+      invoice_no TEXT,
+      invoice_date TEXT,
+      taxable_amount REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      itc_available REAL NOT NULL DEFAULT 0,
+      match_status TEXT NOT NULL,
+      matched_invoice_id INTEGER,
+      variance REAL NOT NULL DEFAULT 0,
+      raw_json TEXT
+    );
   `);
 
   // Column additions on vouchers
@@ -665,10 +946,160 @@ function migrateStatutoryAndJobs(db) {
       db.exec(`ALTER TABLE tax_units ADD COLUMN ${name} ${def}`);
     }
   }
+
+  // Column additions on stock_ledger
+  const slCols = getTableColumns(db, 'stock_ledger');
+  const newSlCols = [
+    ['unit_rate', 'REAL DEFAULT 0'],
+    ['valuation_method', "TEXT DEFAULT 'FIFO'"],
+  ];
+  for (const [name, def] of newSlCols) {
+    if (!slCols.includes(name)) {
+      db.exec(`ALTER TABLE stock_ledger ADD COLUMN ${name} ${def}`);
+    }
+  }
+}
+
+
+/**
+ * Wave 5 Differentiation Tables (§Wave 5, Item 50)
+ */
+function createDifferentiationTables(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS conflicts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL DEFAULT 1,
+      entity TEXT NOT NULL,
+      entity_id INTEGER NOT NULL,
+      local_op_id INTEGER,
+      remote_op_id INTEGER,
+      local_json TEXT,
+      remote_json TEXT,
+      status TEXT DEFAULT 'PENDING',
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      resolved_at TEXT
+    );
+  `);
+}
+
+function migrateSyncColumns(db) {
+  try {
+    const cols = db.prepare('PRAGMA table_info(op_log)').all().map(c => c.name);
+    if (!cols.includes('base_seq')) {
+      db.exec('ALTER TABLE op_log ADD COLUMN base_seq INTEGER');
+    }
+    if (!cols.includes('device_id')) {
+      db.exec("ALTER TABLE op_log ADD COLUMN device_id TEXT DEFAULT ''");
+    }
+  } catch (e) {
+    // If op_log does not exist yet, createAccountingTables will create it with full columns
+  }
+}
+
+function createWebPlatformTables(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS payment_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      invoice_id INTEGER NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'PAYMENT',
+      token TEXT NOT NULL UNIQUE,
+      amount REAL NOT NULL,
+      expires_at TEXT,
+      status TEXT NOT NULL DEFAULT 'OPEN',
+      paid_at TEXT,
+      payment_ref TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      role TEXT NOT NULL DEFAULT 'Owner',
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS role_permissions (
+      role TEXT NOT NULL,
+      permission TEXT NOT NULL,
+      PRIMARY KEY (role, permission)
+    );
+
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      key_prefix TEXT NOT NULL,
+      key_hash TEXT NOT NULL,
+      scopes_json TEXT NOT NULL DEFAULT '["*"]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      last_used_at TEXT,
+      revoked_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS webhook_endpoints (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      url TEXT NOT NULL,
+      secret TEXT NOT NULL,
+      events_json TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      endpoint_id INTEGER NOT NULL,
+      event TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      signature TEXT NOT NULL,
+      status_code INTEGER,
+      response_body TEXT,
+      attempt INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      delivered_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS message_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      channel TEXT NOT NULL,
+      recipient TEXT NOT NULL,
+      template TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'SENT',
+      provider_ref TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS user_companies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      company_id INTEGER NOT NULL,
+      role TEXT NOT NULL DEFAULT 'Owner',
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      UNIQUE(user_id, company_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'INFO',
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      ref_type TEXT,
+      ref_id TEXT,
+      read_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    );
+  `);
 }
 
 function createPerformanceIndexes(db) {
-  // All 10 mandatory performance indexes per §6.6
+  // All 10 mandatory performance indexes per §6.6 + Wave 4 indexes
   db.exec(`
     CREATE INDEX IF NOT EXISTS ix_voucher_entries_company_date_ledger
       ON voucher_entries (company_id, entry_date, ledger_id);
@@ -690,7 +1121,46 @@ function createPerformanceIndexes(db) {
       ON op_log (company_id, seq);
     CREATE INDEX IF NOT EXISTS ix_vouchers_company_date
       ON vouchers (company_id, voucher_date);
+    CREATE INDEX IF NOT EXISTS ix_gstr2a_lines_lookup
+      ON gstr2a_lines (company_id, period, supplier_gstin);
+    CREATE INDEX IF NOT EXISTS ix_payment_links_token
+      ON payment_links (token);
+    CREATE INDEX IF NOT EXISTS ix_payment_links_invoice
+      ON payment_links (company_id, invoice_id);
+    CREATE INDEX IF NOT EXISTS ix_api_keys_hash
+      ON api_keys (key_hash);
+    CREATE INDEX IF NOT EXISTS ix_webhook_deliveries_endpoint
+      ON webhook_deliveries (endpoint_id, status);
+    CREATE INDEX IF NOT EXISTS ix_conflicts_company_status
+      ON conflicts (company_id, status);
+    CREATE INDEX IF NOT EXISTS ix_op_log_entity_id
+      ON op_log (entity, entity_id);
+    CREATE INDEX IF NOT EXISTS ix_notifications_company_read
+      ON notifications (company_id, read_at);
   `);
+}
+
+/**
+ * Guarantees the database has at least one company to own the seeded accounting
+ * masters (ledger groups, voucher types, godowns, tax unit).
+ *
+ * The masters are seeded per company, so a database with no company row would be
+ * seeded with nothing — leaving the user with no chart of accounts and no voucher
+ * types, with no error to explain why. This runs before seeding so that can never
+ * happen, on a fresh install or after a company was deleted.
+ *
+ * @param {object} db
+ * @returns {number} the id of the company that owns the seeded masters
+ */
+function ensureDefaultCompany(db) {
+  const count = db.prepare('SELECT COUNT(*) as cnt FROM company').get();
+  if (count && count.cnt > 0) {
+    const first = db.prepare('SELECT id FROM company ORDER BY id LIMIT 1').get();
+    return first ? Number(first.id) : 1;
+  }
+  db.prepare("INSERT INTO company (name) VALUES ('My Company')").run();
+  const created = db.prepare('SELECT id FROM company ORDER BY id DESC LIMIT 1').get();
+  return created ? Number(created.id) : 1;
 }
 
 function seedAccountingMasters(db) {
@@ -874,6 +1344,77 @@ function seedAccountingMasters(db) {
         }
       }
     }
+
+    // 6. Seed TDS / TCS Master Rates (§Wave 2 Item 28)
+    const tdsCount = db.prepare('SELECT COUNT(*) as cnt FROM tds_tcs_rates').get();
+    if (!tdsCount || tdsCount.cnt === 0) {
+      const defaultRates = [
+        { kind: 'TDS', section: '194C', nature: 'Contractor Payments', rate: 1.0, threshold: 100000, effective_from: '2026-04-01' },
+        { kind: 'TDS', section: '194J', nature: 'Professional & Technical Fees', rate: 10.0, threshold: 30000, effective_from: '2026-04-01' },
+        { kind: 'TDS', section: '194I_PLANT', nature: 'Rent of Plant & Machinery', rate: 2.0, threshold: 240000, effective_from: '2026-04-01' },
+        { kind: 'TDS', section: '194I_LAND', nature: 'Rent of Land, Building or Furniture', rate: 10.0, threshold: 240000, effective_from: '2026-04-01' },
+        { kind: 'TDS', section: '194H', nature: 'Commission or Brokerage', rate: 5.0, threshold: 15000, effective_from: '2026-04-01' },
+        { kind: 'TDS', section: '194Q', nature: 'Purchase of Goods > 50L', rate: 0.1, threshold: 5000000, effective_from: '2026-04-01' },
+        { kind: 'TCS', section: '206C(1H)', nature: 'Sale of Goods > 50L', rate: 0.1, threshold: 5000000, effective_from: '2026-04-01' },
+      ];
+      for (const r of defaultRates) {
+        db.prepare(`
+          INSERT INTO tds_tcs_rates (kind, section, nature, rate, threshold, effective_from)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(r.kind, r.section, r.nature, r.rate, r.threshold, r.effective_from);
+      }
+    }
+
+    // 7. Seed Default Role Permissions (§Wave 4 Item 36)
+    const permCount = db.prepare('SELECT COUNT(*) as cnt FROM role_permissions').get();
+    if (!permCount || permCount.cnt === 0) {
+      const defaultRolePerms = [
+        // Owner - wildcard
+        { role: 'Owner', permission: '*' },
+        // Accountant
+        { role: 'Accountant', permission: 'vouchers.read' },
+        { role: 'Accountant', permission: 'vouchers.write' },
+        { role: 'Accountant', permission: 'reports.read' },
+        { role: 'Accountant', permission: 'masters.read' },
+        { role: 'Accountant', permission: 'masters.write' },
+        { role: 'Accountant', permission: 'settlements.write' },
+        { role: 'Accountant', permission: 'invoices.read' },
+        { role: 'Accountant', permission: 'invoices.write' },
+        { role: 'Accountant', permission: 'customers.read' },
+        { role: 'Accountant', permission: 'customers.write' },
+        { role: 'Accountant', permission: 'products.read' },
+        { role: 'Accountant', permission: 'products.write' },
+        { role: 'Accountant', permission: 'inventory.read' },
+        { role: 'Accountant', permission: 'inventory.write' },
+        // Sales
+        { role: 'Sales', permission: 'invoices.read' },
+        { role: 'Sales', permission: 'invoices.write' },
+        { role: 'Sales', permission: 'customers.read' },
+        { role: 'Sales', permission: 'customers.write' },
+        { role: 'Sales', permission: 'products.read' },
+        { role: 'Sales', permission: 'vouchers.read' },
+        // Viewer
+        { role: 'Viewer', permission: 'vouchers.read' },
+        { role: 'Viewer', permission: 'invoices.read' },
+        { role: 'Viewer', permission: 'reports.read' },
+        { role: 'Viewer', permission: 'masters.read' },
+        { role: 'Viewer', permission: 'customers.read' },
+        { role: 'Viewer', permission: 'products.read' },
+        { role: 'Viewer', permission: 'inventory.read' },
+        // Auditor
+        { role: 'Auditor', permission: 'reports.read' },
+        { role: 'Auditor', permission: 'audit.read' },
+        { role: 'Auditor', permission: 'vouchers.read' },
+        { role: 'Auditor', permission: 'masters.read' },
+        { role: 'Auditor', permission: 'invoices.read' },
+      ];
+      for (const rp of defaultRolePerms) {
+        db.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role, permission)
+          VALUES (?, ?)
+        `).run(rp.role, rp.permission);
+      }
+    }
   }
 }
 
@@ -932,7 +1473,15 @@ function backfillLegacyInvoices(db) {
             INSERT INTO ledgers (company_id, name, group_id, is_group, kind, is_system, gstin, state_code, party_id)
             VALUES (?, ?, ?, 0, ?, 0, ?, ?, ?)
           `).run(companyId, cust.name, grpId, internalKey === 'PURCHASE' ? 'PAYABLE' : 'RECEIVABLE', cust.gstin || '', cust.state_code || 0, inv.customer_id);
-          partyLedgerId = res.lastInsertRowid;
+          // Read the new ledger id back by name instead of trusting
+          // last_insert_rowid(). Some database wrappers do not surface it, and a
+          // lost id silently drops the party line from the voucher's double
+          // entry — which makes every party balance, ageing figure and trial
+          // balance wrong, with no error.
+          const created = db
+            .prepare('SELECT id FROM ledgers WHERE company_id = ? AND name = ? ORDER BY id DESC LIMIT 1')
+            .get(companyId, cust.name);
+          partyLedgerId = created ? Number(created.id) : Number(res.lastInsertRowid || 0);
           ledgerMap.set(partyLedgerKey, partyLedgerId);
         } else {
           partyLedgerId = ledgerMap.get(partyLedgerKey);
@@ -941,6 +1490,10 @@ function backfillLegacyInvoices(db) {
     }
 
     // Insert voucher
+    // NOTE: party_id on a voucher is the CUSTOMER id (the same value the legacy
+    // invoice's customer_id carried, and the same value ledgers.party_id uses).
+    // It must NOT be the ledger id: every party-keyed query on vouchers joins
+    // party_id to customers.id, and a ledger id there silently matches nothing.
     const vRes = db.prepare(`
       INSERT INTO vouchers (
         company_id, voucher_type_id, voucher_no, voucher_date, party_id,
@@ -950,14 +1503,24 @@ function backfillLegacyInvoices(db) {
         notes, terms, source, einvoice_status, eway_bill_status
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, 'LEGACY_INVOICE', 'NOT_APPLICABLE', 'NOT_APPLICABLE')
     `).run(
-      companyId, voucherTypeId, inv.invoice_no, inv.invoice_date, partyLedgerId,
+      companyId, voucherTypeId, inv.invoice_no, inv.invoice_date, inv.customer_id || 0,
       inv.place_of_supply || '', `Migrated ${inv.type} ${inv.invoice_no}`, inv.invoice_no, inv.invoice_date,
       inv.sub_total || 0, inv.discount_total || 0, inv.cgst_total || 0, inv.sgst_total || 0, inv.igst_total || 0, inv.cess_total || 0,
       inv.rcm_tax_total || 0, inv.grand_total || 0, inv.amount_in_words || '',
       inv.notes || '', inv.terms || ''
     );
 
-    const voucherId = vRes.lastInsertRowid;
+    // Read the new voucher's id back by its natural key instead of trusting
+    // last_insert_rowid(). Some database wrappers do not surface it, and a lost
+    // id writes voucher_items / stock_ledger / voucher_entries against
+    // voucher_id = 0 — which silently empties the GSTR-1 line items, the HSN
+    // summary and every party balance, with no error anywhere.
+    const createdVoucher = db
+      .prepare(
+        'SELECT id FROM vouchers WHERE company_id = ? AND voucher_no = ? AND reference_no = ? ORDER BY id DESC LIMIT 1'
+      )
+      .get(companyId, inv.invoice_no, inv.invoice_no);
+    const voucherId = createdVoucher ? Number(createdVoucher.id) : Number(vRes.lastInsertRowid || 0);
 
     // Migrate invoice_items to voucher_items
     const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(inv.id);
@@ -1012,7 +1575,7 @@ function backfillLegacyInvoices(db) {
         db.prepare(`
           INSERT INTO voucher_entries (company_id, voucher_id, ledger_id, party_id, entry_date, debit, credit, narration)
           VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-        `).run(companyId, voucherId, partyLedgerId, partyLedgerId, inv.invoice_date, grand, `Sales ${inv.invoice_no}`);
+        `).run(companyId, voucherId, partyLedgerId, inv.customer_id || 0, inv.invoice_date, grand, `Sales ${inv.invoice_no}`);
       }
       // Credit: Sales Account (taxable)
       if (taxable > 0) {
@@ -1060,7 +1623,7 @@ function backfillLegacyInvoices(db) {
         db.prepare(`
           INSERT INTO voucher_entries (company_id, voucher_id, ledger_id, party_id, entry_date, debit, credit, narration)
           VALUES (?, ?, ?, ?, ?, 0, ?, ?)
-        `).run(companyId, voucherId, partyLedgerId, partyLedgerId, inv.invoice_date, grand, `Purchase ${inv.invoice_no}`);
+        `).run(companyId, voucherId, partyLedgerId, inv.customer_id || 0, inv.invoice_date, grand, `Purchase ${inv.invoice_no}`);
       }
     } else if (internalKey === 'CREDIT_NOTE') {
       // Credit Note on sales: Reverses sales
@@ -1085,7 +1648,7 @@ function backfillLegacyInvoices(db) {
         db.prepare(`
           INSERT INTO voucher_entries (company_id, voucher_id, ledger_id, party_id, entry_date, debit, credit, narration)
           VALUES (?, ?, ?, ?, ?, 0, ?, ?)
-        `).run(companyId, voucherId, partyLedgerId, partyLedgerId, inv.invoice_date, grand, `Credit Note ${inv.invoice_no}`);
+        `).run(companyId, voucherId, partyLedgerId, inv.customer_id || 0, inv.invoice_date, grand, `Credit Note ${inv.invoice_no}`);
       }
     }
   }
@@ -1103,6 +1666,8 @@ function getTableColumns(db, tableName) {
 module.exports = {
   CURRENT_SCHEMA_VERSION,
   checkSchemaVersion,
+  createLegacyTables,
+  ensureDefaultCompany,
   runMigrations,
   backfillLegacyInvoices,
 };

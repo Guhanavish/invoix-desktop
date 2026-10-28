@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('electronAPI', {
   // App
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
+  getAppIcon: () => ipcRenderer.invoke('app:getAppIcon'),
+  setAppIcon: (scheme) => ipcRenderer.invoke('app:setAppIcon', scheme),
 
   // Company
   getCompany: (id) => ipcRenderer.invoke('company:get', id),
@@ -50,6 +52,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBillThemeMeta: () => ipcRenderer.invoke('billTheme:getMeta'),
   billThemeTokens: (theme) => ipcRenderer.invoke('billTheme:tokens', theme),
 
+  // Wave 0 Durability & Diagnostics
+  getBackupHealth: () => ipcRenderer.invoke('backup:health'),
+  backupNow: () => ipcRenderer.invoke('backup:now'),
+  listBackups: () => ipcRenderer.invoke('backup:list'),
+  restoreBackup: (file) => ipcRenderer.invoke('backup:restore', { file }),
+  collectDiagnostics: (opts) => ipcRenderer.invoke('diagnostics:collect', opts || {}),
+  exportDiagnostics: (opts) => ipcRenderer.invoke('diagnostics:export', opts || {}),
+  listCrashReports: () => ipcRenderer.invoke('crash:list'),
+  openCrashLocation: (filePath) => ipcRenderer.invoke('crash:openLocation', { filePath }),
+  getStartupState: () => ipcRenderer.invoke('startup:getState'),
+  restorePremigration: () => ipcRenderer.invoke('startup:restorePremigration'),
+  listPendingWrites: (companyId) => ipcRenderer.invoke('workQueue:list', { companyId: companyId || 1 }),
+  discardPendingWrite: (id) => ipcRenderer.invoke('workQueue:discard', { id }),
+
   // Backup & Restore
   exportBackup: (companyId) => ipcRenderer.invoke('backup:export', companyId),
   importBackup: () => ipcRenderer.invoke('backup:import'),
@@ -72,6 +88,36 @@ contextBridge.exposeInMainWorld('electronAPI', {
   authSetRemember: (remember, credentials) => ipcRenderer.invoke('auth:setRemember', { remember, credentials }),
   authGoogle: (remember) => ipcRenderer.invoke('auth:google', { remember: remember !== false }),
   authSignup: (page) => ipcRenderer.invoke('auth:signup', { page: page || 'register' }),
+
+  // Google Drive backup
+  driveStatus: () => ipcRenderer.invoke('drive:status'),
+  driveHealth: () => ipcRenderer.invoke('drive:health'),
+  driveConnect: (data) => ipcRenderer.invoke('drive:connect', data || {}),
+  driveDisconnect: (data) => ipcRenderer.invoke('drive:disconnect', data || {}),
+  driveList: () => ipcRenderer.invoke('drive:list'),
+  driveBackup: () => ipcRenderer.invoke('drive:backup'),
+  driveRestore: (data) => ipcRenderer.invoke('drive:restore', data || {}),
+  driveListProposals: () => ipcRenderer.invoke('drive:listProposals'),
+  driveFetchProposal: (data) => ipcRenderer.invoke('drive:fetchProposal', data || {}),
+  driveAcceptProposal: (data) => ipcRenderer.invoke('drive:acceptProposal', data || {}),
+  driveRejectProposal: (data) => ipcRenderer.invoke('drive:rejectProposal', data || {}),
+  driveSetAutoBackup: (enabled) => ipcRenderer.invoke('drive:setAutoBackup', Boolean(enabled)),
+  driveGetSyncKey: () => ipcRenderer.invoke('drive:getSyncKey'),
+  driveGetSyncKeyInfo: () => ipcRenderer.invoke('drive:getSyncKeyInfo'),
+  driveSetRequireSyncKeyOnLaunch: (enabled) =>
+    ipcRenderer.invoke('drive:setRequireSyncKeyOnLaunch', Boolean(enabled)),
+  driveRotateSyncKey: (data) => ipcRenderer.invoke('drive:rotateSyncKey', data || {}),
+  driveResolveKeyConflict: (data) => ipcRenderer.invoke('drive:resolveKeyConflict', data || {}),
+  driveMigrateLegacyBackup: (data) => ipcRenderer.invoke('drive:migrateLegacyBackup', data || {}),
+  driveResolveConflict: (action) => ipcRenderer.invoke('drive:resolveConflict', action),
+  driveRestart: () => ipcRenderer.invoke('drive:restart'),
+  driveSetCustomClientConfig: (data) => ipcRenderer.invoke('drive:setCustomClientConfig', data || {}),
+  driveClearCustomClientConfig: () => ipcRenderer.invoke('drive:clearCustomClientConfig'),
+  onDriveEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('drive:event', listener);
+    return () => ipcRenderer.removeListener('drive:event', listener);
+  },
 
   // Web Sync
   getSyncConfig: () => ipcRenderer.invoke('sync:getConfig'),
@@ -142,4 +188,91 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   syncGetDelta: (data) => ipcRenderer.invoke('sync:getDelta', data),
   syncApplyDelta: (data) => ipcRenderer.invoke('sync:applyDelta', data),
+
+  // Wave 1: Accounting Depth
+  allocatePayment: (data) => ipcRenderer.invoke('settlements:allocate', data || {}),
+  unallocatePayment: (settlementId) => ipcRenderer.invoke('settlements:unallocate', { settlementId }),
+  getOpenInvoices: (companyId, partyId) => ipcRenderer.invoke('settlements:getOpenInvoices', { companyId, partyId }),
+  getPartySettlements: (companyId, partyId) => ipcRenderer.invoke('settlements:getPartySettlements', { companyId, partyId }),
+
+  listBankAccounts: (companyId) => ipcRenderer.invoke('bankRecon:listAccounts', { companyId }),
+  createBankAccount: (data) => ipcRenderer.invoke('bankRecon:createAccount', data || {}),
+  importBankStatementLines: (data) => ipcRenderer.invoke('bankRecon:importStatement', data || {}),
+  reconcileBankAssistant: (data) => ipcRenderer.invoke('bankRecon:reconcile', data || {}),
+
+  listPdcCheques: (data) => ipcRenderer.invoke('pdc:list', data || {}),
+  updateChequeStatus: (data) => ipcRenderer.invoke('pdc:updateStatus', data || {}),
+  printChequePdf: (settlement) => ipcRenderer.invoke('pdc:printCheque', { settlement }),
+  generateChequePdf: (settlement) => ipcRenderer.invoke('pdc:generateCheque', { settlement }),
+
+  listVoucherTemplates: (companyId) => ipcRenderer.invoke('voucherTemplates:list', { companyId }),
+  saveVoucherTemplate: (data) => ipcRenderer.invoke('voucherTemplates:save', data || {}),
+  getVoucherTemplate: (companyId, templateId) => ipcRenderer.invoke('voucherTemplates:get', { companyId, templateId }),
+  deleteVoucherTemplate: (companyId, templateId) => ipcRenderer.invoke('voucherTemplates:delete', { companyId, templateId }),
+  parseTsvLines: (tsvText) => ipcRenderer.invoke('voucherTemplates:parseTsv', { tsvText }),
+
+  searchGlobal: (companyId, query) => ipcRenderer.invoke('search:global', { companyId, query }),
+
+  queryAuditLog: (data) => ipcRenderer.invoke('audit:query', data || {}),
+  recordAudit: (data) => ipcRenderer.invoke('audit:record', data || {}),
+
+  listTaxUnits: (companyId) => ipcRenderer.invoke('taxUnits:list', { companyId }),
+  createTaxUnit: (data) => ipcRenderer.invoke('taxUnits:create', data || {}),
+  updateTaxUnit: (data) => ipcRenderer.invoke('taxUnits:update', data || {}),
+  deleteTaxUnit: (id) => ipcRenderer.invoke('taxUnits:delete', { id }),
+  getGstStates: () => ipcRenderer.invoke('taxUnits:getStates'),
+
+  // Wave 2: GST & Compliance Depth
+  getGstr1PortalPayload: (data) => ipcRenderer.invoke('statutory:getGstr1PortalPayload', data || {}),
+  validateGstr1Payload: (data) => ipcRenderer.invoke('statutory:validateGstr1Payload', data || {}),
+  reconcileGstr2a: (data) => ipcRenderer.invoke('statutory:reconcileGstr2a', data || {}),
+  getGstr2aLines: (data) => ipcRenderer.invoke('statutory:getGstr2aLines', data || {}),
+  get26qSummary: (data) => ipcRenderer.invoke('statutory:get26qSummary', data || {}),
+  generateEwayBill: (data) => ipcRenderer.invoke('statutory:generateEwayBill', data || {}),
+  getStatutoryPortalCalls: (data) => ipcRenderer.invoke('statutory:getStatutoryPortalCalls', data || {}),
+
+  // Wave 3: Inventory, Print & Workforce
+  listBatches: (companyId, itemId) => ipcRenderer.invoke('inventory:listBatches', { companyId, itemId }),
+  createBatch: (data) => ipcRenderer.invoke('inventory:createBatch', data || {}),
+  listGodowns: (companyId) => ipcRenderer.invoke('inventory:listGodowns', { companyId }),
+  createGodown: (data) => ipcRenderer.invoke('inventory:createGodown', data || {}),
+  getStockLedger: (data) => ipcRenderer.invoke('inventory:getStockLedger', data || {}),
+  postStockJournal: (data) => ipcRenderer.invoke('inventory:postStockJournal', data || {}),
+
+  listCostCentres: (companyId) => ipcRenderer.invoke('costCentres:list', { companyId }),
+  createCostCentre: (data) => ipcRenderer.invoke('costCentres:create', data || {}),
+  listCapitalLedgers: (companyId) => ipcRenderer.invoke('capitalLedgers:list', { companyId }),
+  createCapitalLedger: (data) => ipcRenderer.invoke('capitalLedgers:create', data || {}),
+
+  getPrintTemplateForVoucherType: (companyId, voucherTypeId) => ipcRenderer.invoke('printTemplates:getForVoucherType', { companyId, voucherTypeId }),
+  savePrintTemplateForVoucherType: (data) => ipcRenderer.invoke('printTemplates:saveForVoucherType', data || {}),
+  listPrintTemplates: (companyId) => ipcRenderer.invoke('printTemplates:list', { companyId }),
+  updateCompanyValuationPolicy: (data) => ipcRenderer.invoke('company:updateValuationPolicy', data || {}),
+  // Wave 4: Web Platform, Roles, Public API & Webhooks
+  createPaymentLink: (data) => ipcRenderer.invoke('paymentLinks:create', data || {}),
+  listPaymentLinks: (companyId) => ipcRenderer.invoke('paymentLinks:list', { companyId }),
+  getPaymentLink: (token) => ipcRenderer.invoke('paymentLinks:get', { token }),
+  getPermissionsMatrix: () => ipcRenderer.invoke('permissions:getMatrix'),
+  listApiKeys: (companyId) => ipcRenderer.invoke('apiKeys:list', { companyId }),
+  generateApiKey: (data) => ipcRenderer.invoke('apiKeys:generate', data || {}),
+  revokeApiKey: (keyId, companyId) => ipcRenderer.invoke('apiKeys:revoke', { keyId, companyId }),
+  listWebhooks: (companyId) => ipcRenderer.invoke('webhooks:list', { companyId }),
+  createWebhook: (data) => ipcRenderer.invoke('webhooks:create', data || {}),
+  getWebhookDeliveries: (limit) => ipcRenderer.invoke('webhooks:getDeliveries', { limit }),
+  sendMessage: (data) => ipcRenderer.invoke('messaging:send', data || {}),
+  getMessageLogs: (companyId, limit) => ipcRenderer.invoke('messaging:getLogs', { companyId, limit }),
+  listNotifications: (companyId, unreadOnly, limit) => ipcRenderer.invoke('notifications:list', { companyId, unreadOnly, limit }),
+  markNotificationRead: (id) => ipcRenderer.invoke('notifications:markRead', { id }),
+  generateSystemAlerts: (companyId) => ipcRenderer.invoke('notifications:generateAlerts', { companyId }),
+  // Wave 5: Differentiation (Items 43-50)
+  tallyImportLive: (options) => ipcRenderer.invoke('tally:importLive', options || {}),
+  tallyExportXml: (options) => ipcRenderer.invoke('tally:exportXml', options || {}),
+  scanAnomalies: (options) => ipcRenderer.invoke('anomalies:scan', options || {}),
+  askNlReport: (options) => ipcRenderer.invoke('nlReport:query', options || {}),
+  extractDocumentAi: (options) => ipcRenderer.invoke('docAi:extract', options || {}),
+  listExtensions: () => ipcRenderer.invoke('extensions:list'),
+  registerExtension: (manifest) => ipcRenderer.invoke('extensions:register', manifest || {}),
+  processCounterBatch: (options) => ipcRenderer.invoke('counter:processBatch', options || {}),
+  listSyncConflicts: (options) => ipcRenderer.invoke('conflicts:list', options || {}),
+  resolveSyncConflict: (options) => ipcRenderer.invoke('conflicts:resolve', options || {}),
 });

@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, Pencil, Trash2, Search, Upload, Download } from 'lucide-react';
+import { Plus, Pencil, Trash2, Search, Upload, Download, Users } from 'lucide-react';
+import PageHeader from '../components/PageHeader';
+import Modal from '../components/Modal';
+import ConfirmDialog from '../components/ConfirmDialog';
+import Toast from '../components/Toast';
 
 const states = [
   { code: 1, name: 'Jammu & Kashmir' }, { code: 2, name: 'Himachal Pradesh' }, { code: 3, name: 'Punjab' },
@@ -26,6 +30,8 @@ export default function Customers() {
   const [form, setForm] = useState(emptyCustomer);
   const [editId, setEditId] = useState(null);
   const [toast, setToast] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [saving, setSaving] = useState(false);
 
   const load = useCallback(() => {
     window.electronAPI?.getCustomers(search || null).then(setCustomers);
@@ -38,33 +44,55 @@ export default function Customers() {
     setTimeout(() => setToast(null), 4000);
   };
 
-  const handleSave = async () => {
-    const data = { ...form };
-    const stateInfo = states.find(s => s.code === Number(data.state_code));
-    data.state = stateInfo?.name || '';
-    if (editId) {
-      await window.electronAPI?.updateCustomer(editId, data);
-    } else {
-      await window.electronAPI?.createCustomer(data);
+  const handleSave = async (event) => {
+    event?.preventDefault();
+    setSaving(true);
+    try {
+      const data = { ...form };
+      const stateInfo = states.find((s) => s.code === Number(data.state_code));
+      data.state = stateInfo?.name || '';
+      if (editId) {
+        await window.electronAPI?.updateCustomer(editId, data);
+        showToast('Customer updated.');
+      } else {
+        await window.electronAPI?.createCustomer(data);
+        showToast('Customer created.');
+      }
+      setDialogOpen(false);
+      setForm(emptyCustomer);
+      setEditId(null);
+      load();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
-    setDialogOpen(false);
-    setForm(emptyCustomer);
-    setEditId(null);
-    load();
   };
 
-  const handleEdit = (c) => { setForm(c); setEditId(c.id); setDialogOpen(true); };
+  const handleEdit = (customer) => {
+    setForm(customer);
+    setEditId(customer.id);
+    setDialogOpen(true);
+  };
 
-  const handleDelete = async (id) => {
-    if (window.confirm('Delete this customer?')) {
-      await window.electronAPI?.deleteCustomer(id);
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      await window.electronAPI?.deleteCustomer(deleteTarget.id);
+      showToast(`Customer “${deleteTarget.name}” deleted.`);
+      setDeleteTarget(null);
       load();
+    } catch (err) {
+      showToast(err.message, 'error');
     }
   };
 
   const handleImport = async () => {
     const result = await window.electronAPI?.importCustomers();
-    if (result?.success) { showToast(`${result.imported} customers imported`); load(); }
+    if (result?.success) {
+      showToast(`${result.imported} customers imported`);
+      load();
+    }
   };
 
   const handleExport = async () => {
@@ -73,82 +101,218 @@ export default function Customers() {
   };
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 700 }}>Customers</h1>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn btn-ghost btn-sm" onClick={handleImport}><Upload size={14} /> Import</button>
-          <button className="btn btn-ghost btn-sm" onClick={handleExport}><Download size={14} /> Export</button>
-          <button className="btn btn-primary btn-sm" onClick={() => { setForm(emptyCustomer); setEditId(null); setDialogOpen(true); }}>
-            <Plus size={14} /> Add Customer
-          </button>
+    <div className="page">
+      <PageHeader
+        icon={Users}
+        title="Customers"
+        subtitle="Customer master with GSTIN, billing address, contact details, and import/export."
+        actions={
+          <>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleImport}>
+              <Upload size={14} /> Import
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleExport}>
+              <Download size={14} /> Export
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => { setForm(emptyCustomer); setEditId(null); setDialogOpen(true); }}
+            >
+              <Plus size={14} /> Add Customer
+            </button>
+          </>
+        }
+      />
+
+      <div className="toolbar">
+        <div className="search-wrap">
+          <Search size={15} />
+          <input
+            className="input"
+            placeholder="Search customers..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search customers"
+          />
         </div>
+        <span className="toolbar-meta">{customers.length} {customers.length === 1 ? 'customer' : 'customers'}</span>
       </div>
 
-      <div className="card" style={{ padding: 12, marginBottom: 16 }}>
-        <div style={{ position: 'relative', width: 300 }}>
-          <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--stone-light)' }} />
-          <input className="input" placeholder="Search customers..." value={search} onChange={(e) => setSearch(e.target.value)} style={{ paddingLeft: 32 }} />
-        </div>
-      </div>
-
-      <div className="card" style={{ overflow: 'hidden' }}>
+      <div className="table-card">
         <div className="table-wrap">
           <table className="tbl">
             <thead>
-              <tr><th>Name</th><th>GSTIN</th><th>Phone</th><th>City</th><th>State</th><th style={{ textAlign: 'center' }}>Actions</th></tr>
+              <tr>
+                <th>Name</th>
+                <th>GSTIN</th>
+                <th>Phone</th>
+                <th>City</th>
+                <th>State</th>
+                <th className="num">Actions</th>
+              </tr>
             </thead>
             <tbody>
-              {customers.map((c) => (
-                <tr key={c.id}>
-                  <td style={{ fontWeight: 600 }}>{c.name}</td>
-                  <td>{c.gstin ? <span className="badge badge-neutral">{c.gstin}</span> : '-'}</td>
-                  <td>{c.phone || '-'}</td>
-                  <td>{c.city || '-'}</td>
-                  <td>{c.state || '-'}</td>
-                  <td style={{ textAlign: 'center' }}>
-                    <button className="btn btn-ghost btn-sm" style={{ padding: 6 }} onClick={() => handleEdit(c)}><Pencil size={14} /></button>
-                    <button className="btn btn-ghost btn-sm" style={{ padding: 6, color: 'var(--danger)' }} onClick={() => handleDelete(c.id)}><Trash2 size={14} /></button>
-                  </td>
+              {customers.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="tbl-empty">No customers found. Add a customer or import a list to get started.</td>
                 </tr>
-              ))}
-              {customers.length === 0 && <tr><td colSpan={6} style={{ textAlign: 'center', padding: 32, color: 'var(--stone)' }}>No customers found.</td></tr>}
+              ) : (
+                customers.map((customer) => (
+                  <tr key={customer.id}>
+                    <td className="strong">{customer.name}</td>
+                    <td>
+                      {customer.gstin ? <span className="badge badge-neutral mono">{customer.gstin}</span> : '—'}
+                    </td>
+                    <td>{customer.phone || '—'}</td>
+                    <td>{customer.city || '—'}</td>
+                    <td>{customer.state || '—'}</td>
+                    <td className="num">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleEdit(customer)}
+                        aria-label={`Edit ${customer.name}`}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm text-danger"
+                        onClick={() => setDeleteTarget(customer)}
+                        aria-label={`Delete ${customer.name}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {dialogOpen && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
-          onClick={() => setDialogOpen(false)}>
-          <div className="card" style={{ padding: 24, width: '100%', maxWidth: 560, maxHeight: '90vh', overflow: 'auto' }}
-            onClick={(e) => e.stopPropagation()}>
-            <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 700, marginBottom: 16 }}>{editId ? 'Edit Customer' : 'Add Customer'}</h2>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div className="field"><label>Name *</label><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-              <div className="field"><label>GSTIN</label><input className="input" value={form.gstin} onChange={(e) => setForm({ ...form, gstin: e.target.value })} /></div>
-              <div className="field" style={{ gridColumn: '1 / -1' }}><label>Address</label><textarea className="textarea" rows={2} value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} /></div>
-              <div className="field"><label>City</label><input className="input" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} /></div>
-              <div className="field"><label>State</label><select className="select" value={form.state_code} onChange={(e) => setForm({ ...form, state_code: e.target.value })}>
-                <option value={0}>Select State</option>{states.map((s) => <option key={s.code} value={s.code}>{s.name}</option>)}
-              </select></div>
-              <div className="field"><label>Pincode</label><input className="input" value={form.pincode} onChange={(e) => setForm({ ...form, pincode: e.target.value })} /></div>
-              <div className="field"><label>Phone</label><input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
-              <div className="field"><label>Email</label><input className="input" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button className="btn btn-ghost" onClick={() => setDialogOpen(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleSave}>{editId ? 'Update' : 'Save'}</button>
-            </div>
+      <Modal
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        title={editId ? 'Edit Customer' : 'Add Customer'}
+        subtitle="GSTIN and state determine the place-of-supply treatment on invoices."
+        size="modal-lg"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setDialogOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" form="customer-form" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Saving…' : editId ? 'Update Customer' : 'Save Customer'}
+            </button>
+          </>
+        }
+      >
+        <form id="customer-form" onSubmit={handleSave} className="form-grid">
+          <div className="field">
+            <label htmlFor="customer-name">Name *</label>
+            <input
+              id="customer-name"
+              className="input"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              required
+            />
           </div>
-        </div>
-      )}
+          <div className="field">
+            <label htmlFor="customer-gstin">GSTIN</label>
+            <input
+              id="customer-gstin"
+              className="input mono"
+              value={form.gstin}
+              onChange={(e) => setForm({ ...form, gstin: e.target.value })}
+              placeholder="27AABCS1429B1Z1"
+            />
+          </div>
+          <div className="field span-2">
+            <label htmlFor="customer-address">Address</label>
+            <textarea
+              id="customer-address"
+              className="textarea"
+              rows={2}
+              value={form.address}
+              onChange={(e) => setForm({ ...form, address: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="customer-city">City</label>
+            <input
+              id="customer-city"
+              className="input"
+              value={form.city}
+              onChange={(e) => setForm({ ...form, city: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="customer-state">State</label>
+            <select
+              id="customer-state"
+              className="select"
+              value={form.state_code}
+              onChange={(e) => setForm({ ...form, state_code: e.target.value })}
+            >
+              <option value={0}>Select State</option>
+              {states.map((state) => (
+                <option key={state.code} value={state.code}>{state.name}</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="customer-pincode">Pincode</label>
+            <input
+              id="customer-pincode"
+              className="input mono"
+              value={form.pincode}
+              onChange={(e) => setForm({ ...form, pincode: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="customer-phone">Phone</label>
+            <input
+              id="customer-phone"
+              className="input"
+              value={form.phone}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+            />
+          </div>
+          <div className="field span-2">
+            <label htmlFor="customer-email">Email</label>
+            <input
+              id="customer-email"
+              type="email"
+              className="input"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+            />
+          </div>
+        </form>
+      </Modal>
 
-      {toast && (
-        <div className={toast.severity === 'error' ? 'toast toast-error' : 'toast'}>
-          {toast.message}
-        </div>
-      )}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete customer?"
+        message={
+          deleteTarget
+            ? `This permanently removes “${deleteTarget.name}” from the customer master. Existing invoices keep their historical snapshot.`
+            : ''
+        }
+        confirmLabel="Delete Customer"
+        danger
+        onConfirm={handleDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
+
+      <Toast
+        message={toast?.message}
+        type={toast?.severity === 'error' ? 'error' : 'success'}
+      />
     </div>
   );
 }

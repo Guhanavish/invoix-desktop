@@ -10,9 +10,9 @@
         "ledger_id": 13,
         "kind": "RECEIVABLE",
         "outstanding_amount": 1644,
-        "days_overdue": 0,
-        "bucket": "0-30",
-        "oldest_unpaid_date": "2026-10-20"
+        "days_overdue": 49,
+        "bucket": "31-60",
+        "oldest_unpaid_date": "2026-09-01"
       },
       {
         "party_id": 2,
@@ -22,9 +22,9 @@
         "ledger_id": 14,
         "kind": "RECEIVABLE",
         "outstanding_amount": 4057.5,
-        "days_overdue": 0,
-        "bucket": "0-30",
-        "oldest_unpaid_date": "2026-10-20"
+        "days_overdue": 45,
+        "bucket": "31-60",
+        "oldest_unpaid_date": "2026-09-05"
       },
       {
         "party_id": 3,
@@ -34,9 +34,9 @@
         "ledger_id": 15,
         "kind": "RECEIVABLE",
         "outstanding_amount": 840,
-        "days_overdue": 0,
+        "days_overdue": 30,
         "bucket": "0-30",
-        "oldest_unpaid_date": "2026-10-20"
+        "oldest_unpaid_date": "2026-09-20"
       },
       {
         "party_id": 4,
@@ -46,9 +46,9 @@
         "ledger_id": 16,
         "kind": "RECEIVABLE",
         "outstanding_amount": 590,
-        "days_overdue": 0,
+        "days_overdue": 25,
         "bucket": "0-30",
-        "oldest_unpaid_date": "2026-10-20"
+        "oldest_unpaid_date": "2026-09-25"
       },
       {
         "party_id": 6,
@@ -58,16 +58,16 @@
         "ledger_id": 17,
         "kind": "RECEIVABLE",
         "outstanding_amount": 2625,
-        "days_overdue": 0,
+        "days_overdue": 22,
         "bucket": "0-30",
-        "oldest_unpaid_date": "2026-10-20"
+        "oldest_unpaid_date": "2026-09-28"
       }
     ],
     "summary": {
       "total_outstanding": 9756.5,
       "buckets": {
-        "0-30": 9756.5,
-        "31-60": 0,
+        "0-30": 4055,
+        "31-60": 5701.5,
         "61-90": 0,
         "90+": 0
       }

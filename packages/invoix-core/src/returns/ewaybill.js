@@ -17,25 +17,23 @@ function validateVehicleNumber(vehicleNo) {
 }
 
 /**
- * Computes estimated E-way bill validity duration for display before issuance.
- * NOTE: The validity window is computed locally for display before issuance.
- * Once submitted and issued by the portal, the portal's returned validFrom and validTo
- * timestamps are authoritative.
+ * Computes official E-way bill validity duration according to Rule 138(10) of CGST Rules, 2017:
+ * - Regular Cargo (vehicleType !== 'O'): 1 day for every 200 km or part thereof.
+ * - Over Dimensional Cargo (ODC) (vehicleType === 'O'): 1 day for every 20 km or part thereof.
  *
- * Official reference:
- * Rule 138(10) of CGST Rules, 2017:
- * - Up to 200 km: 1 day (24 hours) for each 200 km or part thereof (min 1 day / 24 hrs for <= 50 km).
- * - <= 50 km: 24 hours (1 day)
- * - 50 - 100 km: 48 hours (2 days)
- * - 100 - 150 km: 72 hours (3 days)
- * - 150 - 200 km: 96 hours (4 days)
- * - > 200 km: 4 days + 1 day per additional 200 km or part thereof.
- *
- * @param {number} distanceKm
- * @returns {{ days: number, hours: number }}
+ * @param {number} distanceKm - Transit distance in kilometers
+ * @param {string} vehicleType - 'R' (Regular) or 'O' (Over Dimensional Cargo)
+ * @returns {{ days: number, hours: number, isOdc: boolean, kmPerDay: number }}
  */
-function calculateValidityDuration(distanceKm) {
+function calculateValidityDuration(distanceKm, vehicleType = 'R') {
   const km = Math.max(1, Number(distanceKm) || 1);
+  const isOdc = String(vehicleType).toUpperCase() === 'O';
+
+  if (isOdc) {
+    const days = Math.max(1, Math.ceil(km / 20));
+    return { days, hours: days * 24 };
+  }
+
   if (km <= 50) return { days: 1, hours: 24 };
   if (km <= 100) return { days: 2, hours: 48 };
   if (km <= 150) return { days: 3, hours: 72 };
@@ -48,6 +46,71 @@ function calculateValidityDuration(distanceKm) {
 }
 
 /**
+ * Computes the statutory distance band and regulatory requirements.
+ *
+ * @param {number} distanceKm - Distance in km
+ * @param {object} options - { vehicleType: 'R'|'O', aato: number }
+ * @returns {object} Band metadata and validity
+ */
+function computeAatoDistanceBand(distanceKm, options = {}) {
+  const km = Math.max(1, Number(distanceKm) || 1);
+  const vehicleType = (options.vehicleType || 'R').toUpperCase();
+  const validity = calculateValidityDuration(km, vehicleType);
+
+  let band = 'LOCAL';
+  if (km <= 50) {
+    band = 'LOCAL';
+  } else if (km <= 200) {
+    band = 'SHORT';
+  } else if (km <= 500) {
+    band = 'MEDIUM';
+  } else {
+    band = 'LONG';
+  }
+
+  return {
+    distanceKm: km,
+    band,
+    vehicleType,
+    isOdc: validity.isOdc,
+    kmPerDay: validity.kmPerDay,
+    validityDays: validity.days,
+    validityHours: validity.hours,
+    requiresPartB: km > 50,
+  };
+}
+
+/**
+ * Records a statutory portal request/response cycle into the statutory_portal_calls table.
+ *
+ * @param {Object} db - Database handle
+ * @param {Object} callData - Call metadata
+ * @returns {number|null} Inserted row ID
+ */
+function recordStatutoryPortalCall(db, {
+  jobId = 0,
+  direction = 'OUT',
+  method = 'POST',
+  url = '',
+  requestBody = '',
+  responseBody = '',
+  httpStatus = 200,
+  durationMs = 0,
+  error = ''
+} = {}) {
+  if (!db || typeof db.prepare !== 'function') return null;
+  const stmt = db.prepare(`
+    INSERT INTO statutory_portal_calls (
+      job_id, direction, method, url, request_body, response_body, http_status, duration_ms, error
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const reqStr = typeof requestBody === 'object' ? JSON.stringify(requestBody) : String(requestBody || '');
+  const respStr = typeof responseBody === 'object' ? JSON.stringify(responseBody) : String(responseBody || '');
+  const res = stmt.run(jobId, direction, method, url, reqStr, respStr, httpStatus, durationMs, error || '');
+  return res.lastInsertRowid;
+}
+
+/**
  * Generates official E-way bill EWB-01 JSON request payload from invoice/voucher data.
  * Does NOT populate ewbNo (which is strictly portal-issued upon registration).
  *
@@ -56,11 +119,13 @@ function calculateValidityDuration(distanceKm) {
  *
  * @param {object} invoice
  * @param {object} transporterDetails
- * @returns {{ partA: object, partB: object, distance: number, estimatedValidity: object }}
+ * @returns {{ partA: object, partB: object, distance: number, estimatedValidity: object, distanceBand: object }}
  */
 function generateEwayBillPayload(invoice, transporterDetails = {}) {
   const distance = Number(transporterDetails.distance || invoice.distance || 50);
-  const estimatedValidity = calculateValidityDuration(distance);
+  const vehicleType = transporterDetails.vehicleType || 'R';
+  const estimatedValidity = calculateValidityDuration(distance, vehicleType);
+  const distanceBand = computeAatoDistanceBand(distance, { vehicleType });
 
   const items = (invoice.items || []).map((itm, idx) => ({
     itemNo: idx + 1,
@@ -114,8 +179,8 @@ function generateEwayBillPayload(invoice, transporterDetails = {}) {
     transporterName: transporterDetails.transporterName || '',
     transDocNo: transporterDetails.transDocNo || '',
     transDocDate: transporterDetails.transDocDate || '',
-    vehicleNo: transporterDetails.vehicleNo ? validateVehicleNumber(transporterDetails.vehicleNo).vehicleNo : '',
-    vehicleType: transporterDetails.vehicleType || 'R' // R=Regular, O=Over Dimensional Cargo
+    vehicleNo: transporterDetails.vehicleNo ? (validateVehicleNumber(transporterDetails.vehicleNo).vehicleNo || transporterDetails.vehicleNo) : '',
+    vehicleType
   };
 
   return {
@@ -123,11 +188,14 @@ function generateEwayBillPayload(invoice, transporterDetails = {}) {
     partB,
     distance,
     estimatedValidity,
+    distanceBand,
   };
 }
 
 module.exports = {
   validateVehicleNumber,
   calculateValidityDuration,
+  computeAatoDistanceBand,
+  recordStatutoryPortalCall,
   generateEwayBillPayload,
 };

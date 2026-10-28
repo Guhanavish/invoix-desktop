@@ -1,7 +1,7 @@
 'use strict';
 
 const { getDatabase, saveDatabase } = require('../database');
-const core = require('../../packages/invoix-core/src');
+const core = require('../../../packages/invoix-core/src');
 
 /**
  * Ensures a party (customer/supplier) has a corresponding record in `ledgers`.
@@ -134,6 +134,8 @@ function createVoucher(data, userId = 'local') {
   const sysLedgers = getSystemLedgers(db, companyId);
   const partyLedgerId = data.ledger_id || ensurePartyLedger(db, companyId, data.party_id, voucherTypeKey === 'PURCHASE' ? 'SUPPLIER' : 'CUSTOMER');
 
+  const grandTotalInput = Number(data.grand_total || data.amount || 0);
+
   const context = {
     taxUnitStateCode,
     partyLedgerId,
@@ -144,7 +146,13 @@ function createVoucher(data, userId = 'local') {
     igstLedgerId: voucherTypeKey === 'PURCHASE' ? sysLedgers.input_igst : sysLedgers.output_igst,
     cessLedgerId: sysLedgers.cess,
     discountLedgerId: sysLedgers.discount,
-    cashBankLedgerId: data.cash_bank_ledger_id || sysLedgers.bank || sysLedgers.cash
+    cashBankLedgerId: data.cash_bank_ledger_id || sysLedgers.bank || sysLedgers.cash,
+    ledgers: {
+      ...sysLedgers,
+      receivable: partyLedgerId,
+      payable: partyLedgerId,
+      ...(data.ledgers || {})
+    }
   };
 
   // 5. Post Voucher through @invoix/core Posting Engine
@@ -152,9 +160,17 @@ function createVoucher(data, userId = 'local') {
     id: 0,
     company_id: companyId,
     type: voucherTypeKey,
+    internal_key: voucherTypeKey,
     voucher_no: voucherNo,
     voucher_date: data.voucher_date || new Date().toISOString().slice(0, 10),
     party_id: data.party_id || 0,
+    party_ledger_id: partyLedgerId,
+    account_ledger_id: data.account_ledger_id || data.cash_bank_ledger_id || sysLedgers.bank || sysLedgers.cash,
+    to_ledger_id: data.to_ledger_id || sysLedgers.bank,
+    from_ledger_id: data.from_ledger_id || sysLedgers.cash,
+    amount: grandTotalInput,
+    grand_total: grandTotalInput,
+    place_of_supply: posCode,
     place_of_supply_code: posCode,
     narration: data.narration || '',
     reference_no: data.reference_no || '',
@@ -162,21 +178,45 @@ function createVoucher(data, userId = 'local') {
     is_reverse_charge: Boolean(data.is_reverse_charge)
   };
 
-  const items = (data.items || []).map(itm => ({
-    item_id: itm.product_id || itm.item_id || 0,
-    description: itm.description || itm.name || '',
-    hsn_code: itm.hsn_code || '',
-    quantity: Number(itm.quantity || 1),
-    rate: Number(itm.rate || itm.price || 0),
-    discount_percent: Number(itm.discount_percent || 0),
-    gst_rate: Number(itm.gst_rate || 0),
-    cess_rate: Number(itm.cess_rate || itm.cess || 0),
-    godown_id: itm.godown_id || 1,
-    batch_id: itm.batch_id || 0
-  }));
+  let items = [];
+  if (voucherTypeKey === 'JOURNAL') {
+    const rawLines = data.journal_entries || data.items || [];
+    items = rawLines.map(l => ({
+      ledger_id: Number(l.ledger_id),
+      cost_centre_id: Number(l.cost_centre_id || 0),
+      party_id: Number(l.party_id || data.party_id || 0),
+      narration: l.narration || data.narration || '',
+      debit: Number(l.debit || 0),
+      credit: Number(l.credit || 0)
+    }));
+  } else {
+    items = (data.items || []).map(itm => ({
+      item_id: itm.product_id || itm.item_id || 0,
+      description: itm.description || itm.name || '',
+      hsn_code: itm.hsn_code || '',
+      quantity: Number(itm.quantity || 1),
+      rate: Number(itm.rate || itm.price || 0),
+      discount_percent: Number(itm.discount_percent || 0),
+      gst_rate: Number(itm.gst_rate || 0),
+      cess_rate: Number(itm.cess_rate || itm.cess || 0),
+      godown_id: itm.godown_id || 1,
+      batch_id: itm.batch_id || 0
+    }));
+  }
 
   const postingResult = core.postVoucher(voucherModel, items, context);
   const { entries, stockEntries, taxSummary } = postingResult;
+
+  const isItemBearing = ['SALES', 'PURCHASE', 'POS', 'DEBIT_NOTE', 'CREDIT_NOTE', 'DELIVERY_NOTE', 'RECEIPT_NOTE', 'STOCK_JOURNAL', 'PHYSICAL_STOCK'].includes(voucherTypeKey);
+
+  let finalGrandTotal = taxSummary?.grand_total || 0;
+  if (!isItemBearing) {
+    if (voucherTypeKey === 'JOURNAL') {
+      finalGrandTotal = items.reduce((acc, it) => acc + (Number(it.debit) || 0), 0);
+    } else {
+      finalGrandTotal = grandTotalInput;
+    }
+  }
 
   // 6. Insert `vouchers` record
   const voucherStmt = db.prepare(`
@@ -206,70 +246,73 @@ function createVoucher(data, userId = 'local') {
     voucherModel.narration,
     voucherModel.reference_no,
     voucherModel.reference_date,
-    taxSummary.taxable_value,
-    taxSummary.discount_total,
-    taxSummary.cgst_total,
-    taxSummary.sgst_total,
-    taxSummary.igst_total,
-    taxSummary.cess_total,
+    taxSummary.taxable_value || finalGrandTotal,
+    taxSummary.discount_total || 0,
+    taxSummary.cgst_total || 0,
+    taxSummary.sgst_total || 0,
+    taxSummary.igst_total || 0,
+    taxSummary.cess_total || 0,
     taxSummary.tds_total || 0,
     taxSummary.tcs_total || 0,
     taxSummary.rcm_total || 0,
-    taxSummary.grand_total,
-    core.toRupeesInWords(taxSummary.grand_total),
+    finalGrandTotal,
+    core.toRupeesInWords(finalGrandTotal),
     data.source || 'DESKTOP'
   );
 
   const insertedVoucherId = db.prepare('SELECT last_insert_rowid() AS id').get().id;
 
-  // 7. Insert `voucher_items`
-  const itemStmt = db.prepare(`
-    INSERT INTO voucher_items (
-      voucher_id, line_no, item_id, godown_id, batch_id, description,
-      hsn_code, quantity, unit, rate, discount_percent, taxable_value,
-      gst_rate, cess_rate, cgst, sgst, igst, rcm_cgst, rcm_sgst, rcm_igst,
-      cess, total
-    ) VALUES (
-      ?, ?, ?, ?, ?, ?,
-      ?, ?, ?, ?, ?, ?,
-      ?, ?, ?, ?, ?, ?, ?, ?,
-      ?, ?
-    )
-  `);
+  // 7. Insert `voucher_items` (Only for item-bearing types)
+  if (isItemBearing) {
+    const itemStmt = db.prepare(`
+      INSERT INTO voucher_items (
+        voucher_id, line_no, item_id, godown_id, batch_id, description,
+        hsn_code, quantity, unit, rate, discount_percent, taxable_value,
+        gst_rate, cess_rate, cgst, sgst, igst, rcm_cgst, rcm_sgst, rcm_igst,
+        cess, total
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?
+      )
+    `);
 
-  let lineNo = 1;
-  for (const itm of taxSummary.lines) {
-    itemStmt.run(
-      insertedVoucherId,
-      lineNo++,
-      itm.item_id || 0,
-      itm.godown_id || 1,
-      itm.batch_id || 0,
-      itm.description || '',
-      itm.hsn_code || '',
-      itm.quantity,
-      itm.unit || 'NOS',
-      itm.rate,
-      itm.discount_percent || 0,
-      itm.taxable_value,
-      itm.gst_rate,
-      itm.cess_rate || 0,
-      itm.cgst,
-      itm.sgst,
-      itm.igst,
-      itm.rcm_cgst || 0,
-      itm.rcm_sgst || 0,
-      itm.rcm_igst || 0,
-      itm.cess,
-      itm.line_total
-    );
+    const summaryLines = taxSummary.items || taxSummary.lines || [];
+    let lineNo = 1;
+    for (const itm of summaryLines) {
+      itemStmt.run(
+        insertedVoucherId,
+        lineNo++,
+        itm.item_id || 0,
+        itm.godown_id || 1,
+        itm.batch_id || 0,
+        itm.description || '',
+        itm.hsn_code || '',
+        itm.quantity,
+        itm.unit || 'NOS',
+        itm.rate,
+        itm.discount_percent || 0,
+        itm.taxable_value,
+        itm.gst_rate,
+        itm.cess_rate || 0,
+        itm.cgst,
+        itm.sgst,
+        itm.igst,
+        itm.rcm_cgst || 0,
+        itm.rcm_sgst || 0,
+        itm.rcm_igst || 0,
+        itm.cess,
+        itm.line_total || itm.total
+      );
+    }
   }
 
   // 8. Insert `voucher_entries` (Double-entry fact table)
   const entryStmt = db.prepare(`
     INSERT INTO voucher_entries (
-      company_id, voucher_id, ledger_id, party_id, entry_date, narration, debit, credit
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      company_id, voucher_id, ledger_id, cost_centre_id, party_id, entry_date, narration, debit, credit
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   for (const entry of entries) {
@@ -277,6 +320,7 @@ function createVoucher(data, userId = 'local') {
       companyId,
       insertedVoucherId,
       entry.ledger_id,
+      entry.cost_centre_id || 0,
       entry.party_id || 0,
       entry.entry_date,
       entry.narration || '',
@@ -286,10 +330,10 @@ function createVoucher(data, userId = 'local') {
   }
 
   // Also maintain backward-compatible projection in `ledger_entries`
-  if (data.party_id && (taxSummary.grand_total > 0)) {
+  if (data.party_id && (finalGrandTotal > 0)) {
     const isReceivable = vt.is_positive === 1;
-    const debit = isReceivable ? taxSummary.grand_total : 0;
-    const credit = !isReceivable ? taxSummary.grand_total : 0;
+    const debit = isReceivable ? finalGrandTotal : 0;
+    const credit = !isReceivable ? finalGrandTotal : 0;
 
     const last = db.prepare(
       `SELECT balance FROM ledger_entries WHERE customer_id = ? AND company_id = ? ORDER BY id DESC LIMIT 1`
@@ -316,11 +360,16 @@ function createVoucher(data, userId = 'local') {
 
   // 9. Stock ledger updates if affects_stock
   if (vt.affects_stock === 1 && stockEntries.length > 0) {
+    const compSettings = db.prepare('SELECT allow_negative_stock, valuation_method FROM company WHERE id = ?').get(companyId);
+    const companyAllowNegative = Boolean(compSettings && compSettings.allow_negative_stock);
+    const companyValMethod = (compSettings && compSettings.valuation_method) || 'FIFO';
+
     const stockStmt = db.prepare(`
       INSERT INTO stock_ledger (
         company_id, voucher_id, item_id, godown_id, batch_id, entry_date,
-        in_qty, out_qty, in_value, out_value, balance_qty, balance_value
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        in_qty, out_qty, in_value, out_value, balance_qty, balance_value,
+        unit_rate, valuation_method
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const se of stockEntries) {
@@ -337,6 +386,16 @@ function createVoucher(data, userId = 'local') {
       const newQty = curQty + (se.in_qty || 0) - (se.out_qty || 0);
       const newVal = curVal + (se.in_value || 0) - (se.out_value || 0);
 
+      if ((se.out_qty || 0) > 0 && newQty < 0) {
+        const prod = db.prepare('SELECT allow_negative_stock FROM products WHERE id = ?').get(se.item_id);
+        const prodAllow = Boolean(prod && prod.allow_negative_stock);
+        if (!companyAllowNegative && !prodAllow) {
+          throw new Error(`Negative stock not permitted for item ${se.item_id} (available: ${curQty}, requested: ${se.out_qty})`);
+        }
+      }
+
+      const unitRate = se.in_qty > 0 ? ((se.in_value || 0) / se.in_qty) : (curQty > 0 ? (curVal / curQty) : 0);
+
       stockStmt.run(
         companyId,
         insertedVoucherId,
@@ -349,8 +408,19 @@ function createVoucher(data, userId = 'local') {
         se.in_value || 0,
         se.out_value || 0,
         newQty,
-        newVal
+        newVal,
+        unitRate,
+        companyValMethod
       );
+
+      // Update batch qty_in_hand if batch_id provided
+      if (se.batch_id > 0) {
+        db.prepare('UPDATE batches SET qty_in_hand = qty_in_hand + ? - ? WHERE id = ?').run(
+          se.in_qty || 0,
+          se.out_qty || 0,
+          se.batch_id
+        );
+      }
 
       // Update product stock_quantity
       db.prepare(`
@@ -366,6 +436,14 @@ function createVoucher(data, userId = 'local') {
   `).run(companyId, userId, insertedVoucherId, JSON.stringify({ voucherNo, grand_total: taxSummary.grand_total }));
 
   core.recordOp(db, companyId, 'voucher', insertedVoucherId, 'INSERT', { voucherNo, type: voucherTypeKey, grand_total: taxSummary.grand_total }, core.ruleDigest);
+
+  // Unsent work queue (§Wave 0, Item 14)
+  try {
+    db.prepare(`
+      INSERT INTO pending_writes (company_id, kind, payload_json, status, attempts)
+      VALUES (?, 'voucher', ?, 'PENDING', 0)
+    `).run(companyId, JSON.stringify({ voucherId: insertedVoucherId, voucherNo, type: voucherTypeKey, grand_total: taxSummary.grand_total }));
+  } catch (e) {}
 
   saveDatabase();
 
@@ -558,11 +636,17 @@ function getVoucherById(id) {
 
 /**
  * Returns trial balance for a company.
+ *
+ * The report engine takes a single options object. Passing positional
+ * arguments silently dropped every filter (the engine fell back to its
+ * defaults), so the date the user picked was ignored.
  */
 function getTrialBalance(companyId, asOfDate) {
   const db = getDatabase();
-  const targetDate = asOfDate || new Date().toISOString().slice(0, 10);
-  return core.reportEngine.generateTrialBalance(db, companyId || 1, targetDate);
+  return core.reportEngine.generateTrialBalance(db, {
+    companyId: companyId || 1,
+    asOnDate: asOfDate || '',
+  });
 }
 
 /**
@@ -570,8 +654,12 @@ function getTrialBalance(companyId, asOfDate) {
  */
 function getDayBook(companyId, date, voucherTypeId) {
   const db = getDatabase();
-  const targetDate = date || new Date().toISOString().slice(0, 10);
-  return core.reportEngine.generateDayBook(db, companyId || 1, targetDate, voucherTypeId);
+  return core.reportEngine.generateDayBook(db, {
+    companyId: companyId || 1,
+    from: date || '',
+    to: date || '',
+    voucherTypeId: voucherTypeId === undefined ? null : voucherTypeId,
+  });
 }
 
 /**
@@ -602,6 +690,144 @@ function exportReport(reportId, options = {}, format = 'csv') {
   });
 }
 
+function getPendingWrites(companyId = 1) {
+  const db = getDatabase();
+  try {
+    return db.prepare(`
+      SELECT id, company_id, kind, payload_json, status, created_at
+      FROM pending_writes
+      WHERE company_id = ? AND status = 'PENDING'
+      ORDER BY id ASC
+    `).all(companyId || 1);
+  } catch (e) {
+    return [];
+  }
+}
+
+function discardPendingWrite(id) {
+  const db = getDatabase();
+  try {
+    db.prepare("UPDATE pending_writes SET status = 'DISCARDED' WHERE id = ?").run(id);
+    saveDatabase();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// --- Wave 1: Bank Reconciliation Assistant ---
+function reconcileBank(companyId, opts = {}) {
+  const db = getDatabase();
+  const res = core.reconcileBank(db, companyId, opts);
+  saveDatabase();
+  return res;
+}
+
+function listBankAccounts(companyId) {
+  const db = getDatabase();
+  return core.listBankAccounts(db, companyId);
+}
+
+function createBankAccount(companyId, data) {
+  const db = getDatabase();
+  const res = core.createBankAccount(db, companyId, data);
+  saveDatabase();
+  return res;
+}
+
+function importBankStatement(companyId, bankAccountId, lines) {
+  const db = getDatabase();
+  const res = core.importBankStatement(db, companyId, bankAccountId, lines);
+  saveDatabase();
+  return res;
+}
+
+// --- Wave 1: Settlement & Allocation ---
+function allocatePayment(companyId, params) {
+  const db = getDatabase();
+  const res = core.allocatePayment(db, companyId, params);
+  saveDatabase();
+  return res;
+}
+
+function unallocate(settlementId) {
+  const db = getDatabase();
+  const res = core.unallocate(db, settlementId);
+  saveDatabase();
+  return res;
+}
+
+function getOpenInvoices(companyId, partyId) {
+  const db = getDatabase();
+  return core.getOpenInvoices(db, companyId, partyId);
+}
+
+function getPartySettlements(companyId, partyId) {
+  const db = getDatabase();
+  return core.getPartySettlements(db, companyId, partyId);
+}
+
+// --- Wave 1: PDC Cheque Register ---
+function listPdcCheques(companyId, filter = {}) {
+  const db = getDatabase();
+  return core.listPdcCheques(db, companyId, filter);
+}
+
+function updateChequeStatus(companyId, settlementId, status, clearedDate = '') {
+  const db = getDatabase();
+  const res = core.updateChequeStatus(db, companyId, settlementId, status, clearedDate);
+  saveDatabase();
+  return res;
+}
+
+// --- Wave 1: Voucher Templates & Copy/Paste ---
+function saveVoucherTemplate(companyId, params) {
+  const db = getDatabase();
+  const res = core.saveVoucherTemplate(db, companyId, params);
+  saveDatabase();
+  return res;
+}
+
+function listVoucherTemplates(companyId) {
+  const db = getDatabase();
+  return core.listVoucherTemplates(db, companyId);
+}
+
+function getVoucherTemplate(companyId, templateId) {
+  const db = getDatabase();
+  return core.getVoucherTemplate(db, companyId, templateId);
+}
+
+function deleteVoucherTemplate(companyId, templateId) {
+  const db = getDatabase();
+  const res = core.deleteVoucherTemplate(db, companyId, templateId);
+  saveDatabase();
+  return res;
+}
+
+function parseTsvLines(tsvText) {
+  return core.parseTsvLines(tsvText);
+}
+
+// --- Wave 1: Universal Global Search ---
+function searchGlobal(companyId, query) {
+  const db = getDatabase();
+  return core.searchGlobal(db, companyId, query);
+}
+
+// --- Wave 1: Audit Log ---
+function recordAudit(params) {
+  const db = getDatabase();
+  const res = core.recordAudit(db, params);
+  saveDatabase();
+  return res;
+}
+
+function queryAuditLog(companyId, params = {}) {
+  const db = getDatabase();
+  return core.queryAuditLog(db, companyId, params);
+}
+
 module.exports = {
   createVoucher,
   cancelVoucher,
@@ -613,5 +839,25 @@ module.exports = {
   executeReport,
   exportReport,
   getSystemLedgers,
-  ensurePartyLedger
+  ensurePartyLedger,
+  getPendingWrites,
+  discardPendingWrite,
+  reconcileBank,
+  listBankAccounts,
+  createBankAccount,
+  importBankStatement,
+  allocatePayment,
+  unallocate,
+  getOpenInvoices,
+  getPartySettlements,
+  listPdcCheques,
+  updateChequeStatus,
+  saveVoucherTemplate,
+  listVoucherTemplates,
+  getVoucherTemplate,
+  deleteVoucherTemplate,
+  parseTsvLines,
+  searchGlobal,
+  recordAudit,
+  queryAuditLog
 };

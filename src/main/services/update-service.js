@@ -8,6 +8,10 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { app } = require('electron');
+const core = require('../../../packages/invoix-core/src');
+const { createLogger } = require('../lib/logger');
+
+const logger = createLogger('update');
 
 const PRODUCTION_BASE = 'https://invoixweb.vercel.app';
 const CHECK_TIMEOUT_MS = 30000;
@@ -259,14 +263,31 @@ async function downloadUpdate(onProgress) {
     await new Promise((resolve) => out.end(resolve));
     emit('update:downloading', { version, received, total: total || received, done: true });
 
-    // Verify SHA-256 integrity before extraction
-    const actualSha256 = hasher.digest('hex').toLowerCase();
-    if (expectedSha256) {
-      if (actualSha256 !== expectedSha256) {
-        try { fs.unlinkSync(tp.zip); } catch (e) {}
-        throw new Error(`SHA-256 integrity verification failed: expected ${expectedSha256}, got ${actualSha256}. Update discarded.`);
+    // Verify signature & integrity before extraction (§Wave 0, Item 12)
+    const zipBytes = fs.readFileSync(tp.zip);
+    try {
+      // If manifest is signed, verify signature and hash
+      if (data.signature) {
+        core.updateSigner.verifyUpdatePackage({
+          manifest: data,
+          zipBuffer: zipBytes,
+          currentVersion: cur
+        });
+        logger.info('E_IPC', `Signed update verification PASSED for v${version}`);
+      } else if (expectedSha256) {
+        // Fallback: verify sha256 and semver monotonicity
+        if (core.updateSigner.compareSemver(version, cur) <= 0) {
+          throw new Error(`E_UPDATE_DOWNGRADE: Refusing downgrade from v${cur} to v${version}`);
+        }
+        if (!core.updateSigner.verifyZipSha256(zipBytes, expectedSha256)) {
+          throw new Error(`E_UPDATE_SIGNATURE: SHA-256 hash mismatch for v${version}`);
+        }
       }
-      console.log(`[update] SHA-256 verified successfully for v${version}: ${actualSha256}`);
+    } catch (verErr) {
+      try { fs.unlinkSync(tp.zip); } catch (e) {}
+      const code = verErr.code || (verErr.message?.includes('DOWNGRADE') ? 'E_UPDATE_DOWNGRADE' : 'E_UPDATE_SIGNATURE');
+      logger.fatal(code, `Update rejected: ${verErr.message}`, { version, current: cur });
+      throw new Error(`${code}: ${verErr.message}`);
     }
 
     // Extract (prefer system tar.exe — streams, low memory; fallback adm-zip)
@@ -459,8 +480,10 @@ function status() {
 function startAutoCheck() {
   if (autoTimer) clearInterval(autoTimer);
   // First check shortly after startup (non-blocking, silent on failure)
-  setTimeout(() => { checkForUpdates().catch(() => {}); }, 25000);
+  const t = setTimeout(() => { checkForUpdates().catch(() => {}); }, 25000);
+  if (t?.unref) t.unref();
   autoTimer = setInterval(() => { checkForUpdates().catch(() => {}); }, AUTO_CHECK_INTERVAL_MS);
+  if (autoTimer?.unref) autoTimer.unref();
 }
 
 module.exports = {

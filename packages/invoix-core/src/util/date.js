@@ -1,11 +1,13 @@
 'use strict';
 
+const clock = require('./clock');
+
 /**
  * Date formatting and normalization utilities.
  */
 
 function parseDate(dateStr) {
-  if (!dateStr) return new Date();
+  if (!dateStr) return clock.currentDate();
   if (dateStr instanceof Date) return dateStr;
   const s = String(dateStr).trim();
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) {

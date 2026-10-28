@@ -21,7 +21,7 @@
         "status": "MISSING_IN_2A",
         "books": {
           "voucher_id": 8,
-          "supplier_gstin": "27AABCE5555E1Z5",
+          "supplier_gstin": "",
           "invoice_no": "PUR-0001",
           "norm_invoice_no": "PUR0001",
           "invoice_date": "2026-09-02",
@@ -42,7 +42,7 @@
         "status": "MISSING_IN_2A",
         "books": {
           "voucher_id": 9,
-          "supplier_gstin": "29AABCB2222B1Z2",
+          "supplier_gstin": "",
           "invoice_no": "PUR-0002",
           "norm_invoice_no": "PUR0002",
           "invoice_date": "2026-09-12",
@@ -63,7 +63,7 @@
         "status": "MISSING_IN_2A",
         "books": {
           "voucher_id": 10,
-          "supplier_gstin": "27AABCE5555E1Z5",
+          "supplier_gstin": "",
           "invoice_no": "PUR-0003",
           "norm_invoice_no": "PUR0003",
           "invoice_date": "2026-09-22",

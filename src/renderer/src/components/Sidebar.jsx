@@ -1,33 +1,80 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Users, Package, FileText, FilePlus, BookOpen, BarChart3, Settings, Repeat, ShieldCheck, Scale } from 'lucide-react';
+import {
+  LayoutDashboard, Users, Package, FileText, FilePlus, BookOpen,
+  BarChart3, Settings, Repeat, ShieldCheck, Scale, Building2, Boxes,
+  Globe, Sparkles
+} from 'lucide-react';
+import { getActiveBrandIcon, BRAND_ICONS } from '../lib/brandIcons';
 
-const topMenu = [
-  { text: 'Dashboard', icon: LayoutDashboard, path: '/' },
-  { text: 'Invoices', icon: FileText, path: '/invoices' },
-  { text: 'New Invoice', icon: FilePlus, path: '/invoices/new' },
-  { text: 'Accounting', icon: Scale, path: '/accounting' },
-  { text: 'Ledger', icon: BookOpen, path: '/ledger' },
-  { text: 'GST Reports', icon: BarChart3, path: '/gst-reports' },
-  { text: 'Customers', icon: Users, path: '/customers' },
-  { text: 'Products', icon: Package, path: '/products' },
-  { text: 'Approvals', icon: ShieldCheck, path: '/approvals' },
-];
-
-const bottomMenu = [
-  { text: 'Switch Company', icon: Repeat, path: '/switch-company' },
-  { text: 'Settings', icon: Settings, path: '/settings' },
+const NAV_SECTIONS = [
+  {
+    title: 'Workspace',
+    items: [
+      { text: 'Dashboard', icon: LayoutDashboard, path: '/' },
+      { text: 'Invoices', icon: FileText, path: '/invoices' },
+      { text: 'New Invoice', icon: FilePlus, path: '/invoices/new' },
+    ],
+  },
+  {
+    title: 'Books & GST',
+    items: [
+      { text: 'Accounting', icon: Scale, path: '/accounting' },
+      { text: 'Inventory', icon: Boxes, path: '/inventory' },
+      { text: 'Ledger', icon: BookOpen, path: '/ledger' },
+      { text: 'Tax Units', icon: Building2, path: '/tax-units' },
+      { text: 'GST Reports', icon: BarChart3, path: '/gst-reports' },
+    ],
+  },
+  {
+    title: 'Directory',
+    items: [
+      { text: 'Customers', icon: Users, path: '/customers' },
+      { text: 'Products', icon: Package, path: '/products' },
+    ],
+  },
+  {
+    title: 'Operations',
+    items: [
+      { text: 'Approvals', icon: ShieldCheck, path: '/approvals' },
+      { text: 'Platform & API', icon: Globe, path: '/platform' },
+      { text: 'Insights & AI', icon: Sparkles, path: '/insights' },
+    ],
+  },
+  {
+    title: 'System',
+    items: [
+      { text: 'Switch Company', icon: Repeat, path: '/switch-company' },
+      { text: 'Settings', icon: Settings, path: '/settings' },
+    ],
+  },
 ];
 
 const drawerWidth = 240;
 
-export default function Sidebar({ open }) {
+export default function Sidebar({ open, onToggle }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [appVersion, setAppVersion] = React.useState('');
+  const [activeScheme, setActiveScheme] = React.useState(() => localStorage.getItem('invoixAppIcon') || 'blue-gradient');
+
   React.useEffect(() => {
     window.electronAPI?.getAppVersion?.().then((v) => setAppVersion(String(v || ''))).catch(() => {});
+    window.electronAPI?.getAppIcon?.().then((res) => {
+      if (res?.current) {
+        setActiveScheme(res.current);
+        localStorage.setItem('invoixAppIcon', res.current);
+      }
+    }).catch(() => {});
+
+    const onIconChanged = (e) => {
+      const next = e?.detail || localStorage.getItem('invoixAppIcon') || 'blue-gradient';
+      setActiveScheme(next);
+    };
+    window.addEventListener('invoix-icon-changed', onIconChanged);
+    return () => window.removeEventListener('invoix-icon-changed', onIconChanged);
   }, []);
+
   // Navigate at most once per click — rapid taps (touchscreens) must not stack
   // multiple navigate() calls, which rendered doubled/ghost rows in the sidebar.
   const lastNav = React.useRef(0);
@@ -37,47 +84,66 @@ export default function Sidebar({ open }) {
     lastNav.current = now;
     navigate(path);
   };
+
   const isActive = (path) => {
     // '/invoices' highlights the list AND a detail view (/invoices/:id),
     // but never '/invoices/new' — that row has its own nav item.
-    if (path === '/invoices') return location.pathname === '/invoices' || (/^\/invoices\/[^/]+$/.test(location.pathname) && location.pathname !== '/invoices/new');
+    if (path === '/invoices') {
+      return location.pathname === '/invoices' || (/^\/invoices\/[^/]+$/.test(location.pathname) && location.pathname !== '/invoices/new');
+    }
     return location.pathname === path;
   };
+
   if (!open) return null;
+
+  const currentIcon = BRAND_ICONS[activeScheme] || getActiveBrandIcon();
+
   return (
     <aside className="sidebar" style={{ width: drawerWidth }}>
       <div className="sidebar-brand">
-        <div className="sidebar-brand-mark"><FileText size={18} /></div>
-        <div>
+        <div className="sidebar-brand-mark" style={{ background: 'transparent', padding: 0 }}>
+          <img src={currentIcon} alt="Invoix" style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'contain' }} />
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <div className="sidebar-brand-name">Invoix</div>
-          <div className="sidebar-brand-sub">Professional</div>
+          <div className="sidebar-brand-sub">Private ledger</div>
         </div>
       </div>
-      <div style={{ height: 1, background: 'rgba(248,250,252,0.08)', margin: '0 12px' }} />
+      <div className="sidebar-divider" />
       <nav className="sidebar-nav">
-        {topMenu.map((item) => {
-          const Icon = item.icon;
-          const active = isActive(item.path);
-          return (
-            <button key={item.text} type="button" onClick={() => go(item.path)} className={`nav-item ${active ? 'active' : ''}`} aria-current={active ? 'page' : undefined}>
-              <Icon size={16} />
-              {item.text}
-            </button>
-          );
-        })}
-        <div className="nav-section">System</div>
-        {bottomMenu.map((item) => {
-          const Icon = item.icon;
-          const active = isActive(item.path);
-          return (
-            <button key={item.text} type="button" onClick={() => go(item.path)} className={`nav-item ${active ? 'active' : ''}`} aria-current={active ? 'page' : undefined}>
-              <Icon size={16} />
-              {item.text}
-            </button>
-          );
-        })}
+        {NAV_SECTIONS.map((sec, secIdx) => (
+          <React.Fragment key={sec.title}>
+            {secIdx > 0 && <div className="nav-section">{sec.title}</div>}
+            {sec.items.map((item) => {
+              const Icon = item.icon;
+              const active = isActive(item.path);
+              return (
+                <button
+                  key={item.text}
+                  type="button"
+                  onClick={() => go(item.path)}
+                  className={`nav-item ${active ? 'active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  <Icon size={16} />
+                  {item.text}
+                </button>
+              );
+            })}
+          </React.Fragment>
+        ))}
       </nav>
-      <div className="sidebar-foot">v{appVersion || '…'} · Lightweight</div>
+      <div className="sidebar-foot">
+        <div className="sidebar-status-row">
+          <span className="live-dot" title="Offline-first SQLite ledger" />
+          <span>Local & Encrypted</span>
+        </div>
+        <div className="sidebar-ver-row">
+          <span>v{appVersion || '1.1.1'}</span>
+          <span className="sidebar-ver-sep">·</span>
+          <kbd className="sidebar-kbd" title="Global search shortcut">Ctrl+K</kbd>
+        </div>
+      </div>
     </aside>
   );
 }

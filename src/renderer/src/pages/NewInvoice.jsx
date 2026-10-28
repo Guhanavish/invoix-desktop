@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Plus, Trash2, Save, Truck, ChevronDown, ChevronUp, X } from 'lucide-react';
+import { ArrowLeft, Plus, Trash2, Save, Truck, ChevronDown, ChevronUp, X, FilePlus } from 'lucide-react';
+import PageHeader from '../components/PageHeader';
+import Toast from '../components/Toast';
 
 const states = [
   { code: 1, name: 'Jammu & Kashmir' }, { code: 2, name: 'Himachal Pradesh' }, { code: 3, name: 'Punjab' },
@@ -79,6 +81,12 @@ export default function NewInvoice() {
   const [shipToAddress, setShipToAddress] = useState('');
   const [notes, setNotes] = useState('');
   const [terms, setTerms] = useState('');
+  const [toast, setToast] = useState(null);
+
+  const showToast = (message, type = 'error') => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 4000);
+  };
 
   useEffect(() => {
     const companyId = localStorage.getItem('activeCompanyId');
@@ -119,8 +127,8 @@ export default function NewInvoice() {
   const clearProduct = (idx) => { setItems(prev => { const next = [...prev]; next[idx] = { ...emptyItem }; return next; }); };
 
   const handleSave = async () => {
-    if (!customer) { alert('Please select a customer'); return; }
-    if (items.some(i => !i.description.trim())) { alert('Please fill item descriptions'); return; }
+    if (!customer) { showToast('Please select a customer'); return; }
+    if (items.some(i => !i.description.trim())) { showToast('Please fill item descriptions'); return; }
     const data = {
       invoice_no: invoiceNo, invoice_date: invoiceDate, customer_id: customer.id,
       company_id: parseInt(localStorage.getItem('activeCompanyId')) || 1,
@@ -139,7 +147,7 @@ export default function NewInvoice() {
       }),
     };
     try { const result = await window.electronAPI?.createInvoice(data); if (result?.id) navigate(`/invoices/${result.id}`); }
-    catch (err) { alert('Error saving invoice: ' + err.message); }
+    catch (err) { showToast('Error saving invoice: ' + err.message); }
   };
 
   const calcItem = (itm) => {
@@ -152,14 +160,22 @@ export default function NewInvoice() {
   };
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button className="btn btn-ghost btn-sm" onClick={() => navigate('/invoices')} style={{ padding: 6 }}><ArrowLeft size={18} /></button>
-          <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 700 }}>{type === 'Sales' ? 'New Sales Invoice' : 'New Purchase Bill'}</h1>
-        </div>
-        <button className="btn btn-primary btn-sm" onClick={handleSave}><Save size={14} /> Save Invoice</button>
-      </div>
+    <div className="page">
+      <PageHeader
+        icon={FilePlus}
+        title={type === 'Sales' ? 'New Sales Invoice' : 'New Purchase Bill'}
+        subtitle="Enter the buyer, line items and tax details. Ledger postings and totals are derived automatically."
+        actions={
+          <>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => navigate('/invoices')}>
+              <ArrowLeft size={16} /> Back
+            </button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleSave}>
+              <Save size={14} /> Save Invoice
+            </button>
+          </>
+        }
+      />
 
       <div className="card card-pad" style={{ marginBottom: 16 }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 12 }}>
@@ -183,11 +199,18 @@ export default function NewInvoice() {
       </div>
 
       <div className="card card-pad" style={{ marginBottom: 16 }}>
-        <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Ship To Address</h2>
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+        <h2 className="card-title" style={{ marginBottom: 12 }}>Ship To Address</h2>
+        <div className="seg" role="tablist" aria-label="Ship to address source" style={{ marginBottom: 12 }}>
           {[['billTo', 'Same as Bill To'], ['seller', 'Seller Address'], ['custom', 'Custom Address']].map(([val, label]) => (
-            <button key={val} className={`btn ${shipToOption === val ? 'btn-primary' : 'btn-ghost'} btn-sm`}
-              onClick={() => { setShipToOption(val); if (val === 'seller' && company) setShipToAddress(`${company.name}, ${company.address}, ${company.city} - ${company.pincode}`); }}>{label}</button>
+            <button
+              key={val}
+              type="button"
+              role="tab"
+              aria-selected={shipToOption === val}
+              onClick={() => { setShipToOption(val); if (val === 'seller' && company) setShipToAddress(`${company.name}, ${company.address}, ${company.city} - ${company.pincode}`); }}
+            >
+              {label}
+            </button>
           ))}
         </div>
         {(shipToOption === 'seller' || shipToOption === 'custom') && <textarea className="textarea" rows={2} value={shipToAddress} onChange={(e) => setShipToAddress(e.target.value)} disabled={shipToOption === 'seller'} />}
@@ -196,7 +219,7 @@ export default function NewInvoice() {
 
       <div className="card card-pad" style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 600 }}>Invoice Items</h2>
+          <h2 className="card-title">Invoice Items</h2>
           <button className="btn btn-ghost btn-sm" onClick={addItem}><Plus size={14} /> Add Item</button>
         </div>
         <div style={{ overflowX: 'auto' }}>
@@ -233,7 +256,7 @@ export default function NewInvoice() {
       <div className="card card-pad" style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginBottom: showShipping ? 12 : 0 }} onClick={() => setShowShipping(!showShipping)}>
           <Truck size={16} color="var(--stone)" />
-          <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: 15 }}>Shipping Details</span>
+          <span className="card-title">Shipping Details</span>
           {showShipping ? <ChevronUp size={16} color="var(--stone)" /> : <ChevronDown size={16} color="var(--stone)" />}
         </div>
         {showShipping && (
@@ -253,12 +276,12 @@ export default function NewInvoice() {
 
       <div style={{ display: 'grid', gridTemplateColumns: '7fr 5fr', gap: 16 }}>
         <div className="card card-pad">
-          <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Additional</h2>
+          <h2 className="card-title" style={{ marginBottom: 12 }}>Additional</h2>
           <div className="field"><label>Notes</label><textarea className="textarea" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
           <div className="field"><label>Terms & Conditions</label><textarea className="textarea" rows={3} value={terms} onChange={(e) => setTerms(e.target.value)} /></div>
         </div>
         <div className="card card-pad">
-          <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Invoice Summary</h2>
+          <h2 className="card-title" style={{ marginBottom: 12 }}>Invoice Summary</h2>
           {[
             ['Sub Total', formatNum(totals.subTotal)],
             ...(totals.discountTotal > 0 ? [['Discount', `(${formatNum(totals.discountTotal)})`]] : []),
@@ -274,11 +297,13 @@ export default function NewInvoice() {
           ))}
           <hr style={{ border: 'none', borderTop: '1px solid var(--line)', margin: '8px 0' }} />
           <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0' }}>
-            <span style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 600 }}>Grand Total:</span>
+            <span className="card-title">Grand Total:</span>
             <span style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 700, color: 'var(--accent-dark)' }}>₹ {formatNum(totals.grandTotal)}</span>
           </div>
         </div>
       </div>
+
+      <Toast message={toast?.message} type={toast?.type === 'error' ? 'error' : 'success'} />
     </div>
   );
 }

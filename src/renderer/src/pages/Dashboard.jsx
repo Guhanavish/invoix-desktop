@@ -1,25 +1,52 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Users, Package, FileText, TrendingUp } from 'lucide-react';
+import { Users, Package, FileText, TrendingUp, Loader2, BarChart3, ArrowUpRight } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { useThemeMode } from '../contexts/ThemeContext';
-import { CountUp, Reveal, SpotlightCard, AnimatedList } from '../components/ui';
+import { CountUp, Reveal, AnimatedList } from '../components/ui';
+import EmptyState from '../components/EmptyState';
 
 export default function Dashboard() {
   const [data, setData] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const navigate = useNavigate();
-  const { darkMode } = useThemeMode() || {};
-  // Chart palette follows the app theme (fixed hex would vanish in dark mode)
-  const chart = darkMode
-    ? { grid: '#1e2a44', tick: '#8ea0b8', line: '#f1f5f9', tipBg: '#141d33', tipBorder: '#3b4c6e', tipText: '#e8eef7' }
-    : { grid: '#f1f5f9', tick: '#64748b', line: '#0f172a', tipBg: '#ffffff', tipBorder: '#e2e8f0', tipText: '#0f172a' };
+
+  const chart = {
+    grid: 'var(--line)',
+    tick: 'var(--stone-light)',
+    line: 'var(--accent)',
+    tipBg: 'var(--paper)',
+    tipBorder: 'var(--line)',
+    tipText: 'var(--ink)',
+  };
+
+  const today = new Date().toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
 
   const statCards = [
-    { label: 'Customers', key: 'totalCustomers', icon: Users, accent: '#f59e0b' },
-    { label: 'Products', key: 'totalProducts', icon: Package, accent: '#059669' },
-    { label: 'Invoices', key: 'totalInvoices', icon: FileText, accent: '#0ea5e9' },
-    { label: 'Revenue', key: 'totalRevenue', icon: TrendingUp, accent: '#8b5cf6', isCurrency: true },
+    { label: 'Customers', key: 'totalCustomers', icon: Users, meta: 'Parties on file' },
+    { label: 'Products', key: 'totalProducts', icon: Package, meta: 'Catalogue lines' },
+    {
+      label: 'Invoices',
+      key: 'totalInvoices',
+      icon: FileText,
+      meta: data?.dueInvoices ? `${data.dueInvoices} overdue` : 'None overdue',
+    },
+    {
+      label: 'Revenue',
+      key: 'totalRevenue',
+      icon: TrendingUp,
+      accent: true,
+      isCurrency: true,
+      meta: `This month ${new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        maximumFractionDigits: 0,
+      }).format(data?.monthlyRevenue || 0)}`,
+    },
   ];
 
   useEffect(() => {
@@ -27,91 +54,235 @@ export default function Dashboard() {
     window.electronAPI?.getDashboardData(companyId || null).then(setData);
     const interval = setInterval(() => {
       const storedId = localStorage.getItem('activeCompanyId');
-      if (storedId !== companyId) setReloadKey(k => k + 1);
+      if (storedId !== companyId) setReloadKey((k) => k + 1);
     }, 500);
     return () => clearInterval(interval);
   }, [reloadKey]);
 
-  const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val || 0);
+  const formatCurrency = (val) =>
+    new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val || 0);
+  const formatDate = (dateStr) => {
+    if (!dateStr) return '';
+    const p = String(dateStr).slice(0, 10).split('-');
+    return p.length === 3 ? `${p[2]}-${p[1]}-${p[0]}` : dateStr;
+  };
 
   if (!data) {
-    return <div style={{ display: 'grid', placeItems: 'center', padding: 40 }}><div style={{ width: 24, height: 24, border: '2px solid var(--line-strong)', borderTopColor: 'var(--accent)', borderRadius: '50%', animation: 'spin 0.7s linear infinite' }} /></div>;
+    return (
+      <div className="page">
+        <div className="empty-state">
+          <Loader2 size={24} className="spin" />
+          <div className="empty-title">Loading dashboard…</div>
+        </div>
+      </div>
+    );
   }
 
   return (
-    <div>
+    <div className="page">
       <Reveal>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 20 }}>
-        <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 28, fontWeight: 700, letterSpacing: '-0.02em' }}>Dashboard</h1>
-        <span className="chip-glass">Live</span>
-      </div>
+        <header className="dash-hero">
+          <div className="dash-hero-copy">
+            <span className="dash-eyebrow">
+              <span className="live-dot" aria-hidden="true" />
+              Company folio · {today}
+            </span>
+            <h1 className="dash-title">
+              The company <i>ledger</i>
+            </h1>
+            <p className="dash-sub">Company-wide activity, revenue trend, and the latest invoices.</p>
+          </div>
+          <div className="dash-hero-side">
+            <span className="dash-date">Figures in INR · live book</span>
+            <button type="button" className="btn btn-accent btn-sm" onClick={() => navigate('/invoices/new')}>
+              <FileText size={14} /> New invoice
+            </button>
+          </div>
+        </header>
       </Reveal>
 
-      <div className="stat-grid">
-        {statCards.map((card, i) => {
-          const Icon = card.icon;
-          return (
-            <Reveal key={card.key} delay={Math.min(i, 3)}>
-            <SpotlightCard style={{ padding: 16, borderLeft: `3px solid ${card.accent}` }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div style={{ width: 36, height: 36, borderRadius: 8, background: `${card.accent}14`, border: `1px solid ${card.accent}30`, display: 'grid', placeItems: 'center', color: card.accent }}>
-                  <Icon size={18} />
+      <Reveal delay={1}>
+        <div className="folio-strip">
+          {statCards.map((card, index) => {
+            const Icon = card.icon;
+            return (
+              <div key={card.key} className={`folio-cell${card.accent ? ' is-accent' : ''}`}>
+                <div className="folio-cell-top">
+                  <span className="folio-index">{String(index + 1).padStart(2, '0')}</span>
+                  <span className="folio-icon" aria-hidden="true">
+                    <Icon size={14} />
+                  </span>
                 </div>
                 <div>
-                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--stone-light)' }}>{card.label}</div>
-                  <div style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 700, marginTop: 2 }}>
-                    {card.isCurrency
-                      ? <CountUp value={data?.[card.key]} format={(v) => formatCurrency(v)} />
-                      : <CountUp value={data?.[card.key]} />}
+                  <div className="folio-label">{card.label}</div>
+                  <div className="folio-value">
+                    {card.isCurrency ? (
+                      <CountUp value={data?.[card.key]} format={(value) => formatCurrency(value)} />
+                    ) : (
+                      <CountUp value={data?.[card.key]} />
+                    )}
                   </div>
                 </div>
+                <div className="folio-meta">{card.meta}</div>
               </div>
-            </SpotlightCard>
-            </Reveal>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      </Reveal>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 16, marginTop: 16 }}>
-        <Reveal delay={1} className="card" style={{ padding: 16 }}>
-          <div style={{ fontFamily: 'var(--font-display)', fontWeight: 600, marginBottom: 12 }}>Monthly Revenue</div>
-          <ResponsiveContainer width="100%" height={260}>
-            <LineChart data={data?.monthlyData || []}>
-              <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} />
-              <XAxis dataKey="month" tick={{ fontSize: 11, fontFamily: 'JetBrains Mono', fill: chart.tick }} axisLine={{ stroke: chart.grid }} tickLine={false} />
-              <YAxis tick={{ fontSize: 11, fill: chart.tick }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${(v / 1000).toFixed(0)}K`} />
-              <Tooltip formatter={(v) => formatCurrency(v)} contentStyle={{ background: chart.tipBg, border: `1px solid ${chart.tipBorder}`, borderRadius: 8, color: chart.tipText, fontSize: 12 }} labelStyle={{ color: chart.tipText }} />
-              <Line type="monotone" dataKey="total" stroke={chart.line} strokeWidth={2} dot={{ r: 3, fill: chart.line }} />
-            </LineChart>
-          </ResponsiveContainer>
+      <div className="dash-grid">
+        <Reveal delay={1}>
+          <div className="card dash-panel">
+            <div className="dash-panel-head">
+              <div>
+                <span className="dash-panel-kicker">Revenue · trailing 12 months</span>
+                <h3 className="dash-panel-title">
+                  Monthly <i>press</i>
+                </h3>
+              </div>
+              <span className="dash-panel-note">Gross · INR</span>
+            </div>
+            <div className="card-body">
+              {(data?.monthlyData || []).some((row) => Number(row.total) > 0) ? (
+                <ResponsiveContainer width="100%" height={260}>
+                  <LineChart data={data?.monthlyData || []} margin={{ top: 8, right: 20, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} vertical={false} />
+                    <XAxis
+                      dataKey="month"
+                      tick={{ fontSize: 11, fontFamily: 'JetBrains Mono', fill: chart.tick }}
+                      axisLine={{ stroke: chart.grid }}
+                      tickLine={false}
+                      tickFormatter={(value) => {
+                        const parts = String(value || '').split('-');
+                        if (parts.length !== 2) return value;
+                        const date = new Date(Number(parts[0]), Number(parts[1]) - 1, 1);
+                        const month = date.toLocaleDateString('en-IN', { month: 'short' });
+                        return `${month} ${String(date.getFullYear()).slice(2)}`;
+                      }}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 11, fontFamily: 'JetBrains Mono', fill: chart.tick }}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(value) => `₹${(value / 1000).toFixed(0)}K`}
+                    />
+                    <Tooltip
+                      formatter={(value) => formatCurrency(value)}
+                      contentStyle={{
+                        background: chart.tipBg,
+                        border: `1px solid ${chart.tipBorder}`,
+                        borderRadius: 8,
+                        color: chart.tipText,
+                        fontSize: 12,
+                      }}
+                      labelStyle={{ color: chart.tipText }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="total"
+                      stroke={chart.line}
+                      strokeWidth={2}
+                      dot={{ r: 3, fill: chart.line, strokeWidth: 0 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="dash-chart-empty">
+                  <EmptyState
+                    icon={BarChart3}
+                    title="No revenue recorded yet"
+                    subtitle="Create your first invoice to start building the monthly trend."
+                  />
+                </div>
+              )}
+            </div>
+          </div>
         </Reveal>
-        <Reveal delay={2} className="card" style={{ padding: 16 }}>
-          <div style={{ fontFamily: 'var(--font-display)', fontWeight: 600, marginBottom: 12 }}>This Month</div>
-          <div style={{ textAlign: 'center', padding: '32px 0' }}>
-            <div style={{ fontFamily: 'var(--font-display)', fontSize: 28, fontWeight: 700, color: 'var(--ink)' }}><CountUp value={data?.monthlyRevenue} format={(v) => formatCurrency(v)} /></div>
-            <div style={{ fontSize: 13, color: 'var(--stone-light)', marginTop: 4 }}>Revenue this month</div>
+
+        <Reveal delay={2}>
+          <div className="ink-panel">
+            <div className="ink-panel-head">
+              <span className="ink-kicker">This month</span>
+              <span className="ink-badge">Open book</span>
+            </div>
+            <div className="ink-panel-body">
+              <div className="ink-total">
+                <CountUp value={data?.monthlyRevenue} format={(value) => formatCurrency(value)} />
+              </div>
+              <div className="ink-caption">Revenue this month</div>
+              <div className="ink-kv">
+                <div className="ink-kv-row">
+                  <span>Outstanding</span>
+                  <b>{formatCurrency(data?.totalPending)}</b>
+                </div>
+                <div className="ink-kv-row">
+                  <span>Overdue</span>
+                  <b className={data?.dueInvoices ? 'is-danger' : undefined}>
+                    {formatCurrency(data?.totalDue)}
+                    {data?.dueInvoices
+                      ? ` · ${data.dueInvoices} ${data.dueInvoices === 1 ? 'invoice' : 'invoices'}`
+                      : ''}
+                  </b>
+                </div>
+              </div>
+              <div className="ink-foot">
+                <span>{data?.totalInvoices || 0} invoices on file</span>
+                <button type="button" className="ink-link" onClick={() => navigate('/invoices')}>
+                  View ledger <ArrowUpRight size={13} />
+                </button>
+              </div>
+            </div>
           </div>
         </Reveal>
       </div>
 
-      <Reveal delay={2} className="card" style={{ marginTop: 16, padding: 16 }}>
-        <div style={{ fontFamily: 'var(--font-display)', fontWeight: 600, marginBottom: 12 }}>Recent Invoices</div>
-        <AnimatedList className="table-wrap">
-          <table className="tbl">
-            <thead><tr><th>Invoice #</th><th>Date</th><th>Customer</th><th style={{ textAlign: 'right' }}>Amount</th></tr></thead>
-            <tbody>
-              {(data?.recentInvoices || []).map((inv) => (
-                <tr key={inv.id} onClick={() => navigate(`/invoices/${inv.id}`)} style={{ cursor: 'pointer' }}>
-                  <td style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: 12 }}>{inv.invoice_no}</td>
-                  <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{inv.invoice_date}</td>
-                  <td>{inv.customer_name}</td>
-                  <td style={{ textAlign: 'right', fontWeight: 600, fontFamily: 'var(--font-mono)' }}>{formatCurrency(inv.grand_total)}</td>
+      <Reveal delay={3}>
+        <div className="table-card dash-recent">
+          <div className="dash-panel-head">
+            <div>
+              <span className="dash-panel-kicker">Latest activity</span>
+              <h3 className="dash-panel-title">
+                Recent <i>invoices</i>
+              </h3>
+            </div>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => navigate('/invoices')}>
+              View all <ArrowUpRight size={13} />
+            </button>
+          </div>
+          <AnimatedList className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Invoice #</th>
+                  <th>Date</th>
+                  <th>Customer</th>
+                  <th className="num">Amount</th>
                 </tr>
-              ))}
-              {(data?.recentInvoices || []).length === 0 && <tr><td colSpan={4} style={{ textAlign: 'center', padding: 24, color: 'var(--stone-light)' }}>No invoices yet.</td></tr>}
-            </tbody>
-          </table>
-        </AnimatedList>
+              </thead>
+              <tbody>
+                {(data?.recentInvoices || []).length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="tbl-empty">No invoices yet.</td>
+                  </tr>
+                ) : (
+                  (data?.recentInvoices || []).map((invoice) => (
+                    <tr
+                      key={invoice.id}
+                      onClick={() => navigate(`/invoices/${invoice.id}`)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td className="mono strong">{invoice.invoice_no}</td>
+                      <td className="mono">{formatDate(invoice.invoice_date)}</td>
+                      <td>{invoice.customer_name}</td>
+                      <td className="num mono strong">{formatCurrency(invoice.grand_total)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </AnimatedList>
+        </div>
       </Reveal>
     </div>
   );

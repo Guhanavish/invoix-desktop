@@ -178,4 +178,38 @@ test('Database Migration: v1.1.1 fixture to accounting suite', async (t) => {
       'Opening a database created by a newer version must throw descriptive error'
     );
   });
+
+  await t.test('a failed migration leaves the pre-migration snapshot intact', () => {
+    let snapshotTaken = false;
+    const failingDb = {
+      prepare(sql) {
+        if (sql.includes('db_schema_version')) {
+          return { get: () => ({ version: 1 }) };
+        }
+        return { run: () => {}, all: () => [], get: () => null };
+      },
+      exec(sql) {
+        if (sql.includes('ledger_groups')) {
+          throw new Error('Disk full during migration table creation');
+        }
+      }
+    };
+
+    assert.throws(
+      () => {
+        runMigrations(failingDb, {
+          onSnapshot: () => {
+            snapshotTaken = true;
+          }
+        });
+      },
+      (err) => {
+        assert.ok(err.message.includes('E_MIGRATION_FAILED'));
+        assert.ok(err.message.includes('Disk full'));
+        return true;
+      }
+    );
+
+    assert.equal(snapshotTaken, true, 'onSnapshot callback must have fired before the failure');
+  });
 });

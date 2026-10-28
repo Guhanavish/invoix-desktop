@@ -120,6 +120,55 @@ export default function BillThemeEditor({ theme, meta, onChange }) {
   const [overId, setOverId] = useState(null);
   const [hexDraft, setHexDraft] = useState(null);
   const [tokens, setTokens] = useState(FALLBACK_TOKENS);
+  const [selectedVoucherTypeId, setSelectedVoucherTypeId] = useState('0');
+  const [saveStatus, setSaveStatus] = useState(null);
+
+  const voucherTypes = [
+    { id: '0', name: 'Company Default (All Vouchers)' },
+    { id: '1', name: 'Sales Tax Invoice (SA)' },
+    { id: '6', name: 'Purchase Bill (PU)' },
+    { id: '7', name: 'Debit Note (DN)' },
+    { id: '8', name: 'Credit Note (CR)' },
+    { id: '11', name: 'Delivery Note (DL)' },
+  ];
+
+  const handleVoucherTypeChange = async (typeId) => {
+    setSelectedVoucherTypeId(typeId);
+    if (typeId === '0') {
+      onChange(meta.defaults);
+    } else {
+      try {
+        const res = await window.api?.getPrintTemplateForVoucherType?.(1, Number(typeId));
+        if (res && res.theme) {
+          onChange(res.theme);
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  };
+
+  const handleSaveTypeTemplate = async () => {
+    if (selectedVoucherTypeId === '0') {
+      setSaveStatus('Configured as company default. Press Save Settings to persist.');
+      setTimeout(() => setSaveStatus(null), 3000);
+      return;
+    }
+    try {
+      const typeObj = voucherTypes.find((vt) => vt.id === selectedVoucherTypeId);
+      await window.api?.savePrintTemplateForVoucherType?.({
+        companyId: 1,
+        voucherTypeId: Number(selectedVoucherTypeId),
+        name: typeObj ? typeObj.name : `Template ${selectedVoucherTypeId}`,
+        theme,
+        isDefault: 1,
+      });
+      setSaveStatus(`Saved custom layout template for ${typeObj?.name}!`);
+      setTimeout(() => setSaveStatus(null), 3000);
+    } catch (err) {
+      setSaveStatus('Error saving template: ' + err.message);
+    }
+  };
 
   // Ask the main process for the real tokens whenever the theme changes, so
   // the preview is literally what the PDF and the web paper will render.
@@ -171,6 +220,37 @@ export default function BillThemeEditor({ theme, meta, onChange }) {
         Saved per company — press <b>Save Settings</b> above to keep it. Desktop PDF and web print follow the same style.
       </div>
 
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--paper-2)', padding: '8px 12px', borderRadius: 8, marginBottom: 16, border: '1px solid var(--line)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--stone)' }}>Custom Layout For:</span>
+          <select
+            value={selectedVoucherTypeId}
+            onChange={(e) => handleVoucherTypeChange(e.target.value)}
+            style={{ fontSize: 12, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--line)', background: 'var(--paper)' }}
+          >
+            {voucherTypes.map((vt) => (
+              <option key={vt.id} value={vt.id}>{vt.name}</option>
+            ))}
+          </select>
+        </div>
+        {selectedVoucherTypeId !== '0' && (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            style={{ fontSize: 11, padding: '4px 10px' }}
+            onClick={handleSaveTypeTemplate}
+          >
+            Save Template for This Type
+          </button>
+        )}
+      </div>
+
+      {saveStatus && (
+        <div style={{ padding: '6px 12px', borderRadius: 6, fontSize: 12, background: 'var(--accent-soft)', color: 'var(--accent)', marginBottom: 12 }}>
+          {saveStatus}
+        </div>
+      )}
+
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
         <div style={{ flex: '1 1 240px', minWidth: 220 }}>
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--stone)', marginBottom: 8 }}>Bill order — drag or use arrows</div>
@@ -219,7 +299,7 @@ export default function BillThemeEditor({ theme, meta, onChange }) {
                 style={{
                   width: 34, height: 34, borderRadius: '50%', background: p.value, cursor: 'pointer',
                   border: theme.accent.toLowerCase() === p.value.toLowerCase() ? '3px solid var(--ink)' : '1px solid var(--line-strong)',
-                  display: 'grid', placeItems: 'center', color: '#fff',
+                  display: 'grid', placeItems: 'center', color: 'var(--paper-2, #ffffff)',
                 }}
               >
                 {theme.accent.toLowerCase() === p.value.toLowerCase() && <Check size={14} />}
