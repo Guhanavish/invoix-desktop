@@ -3,47 +3,52 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Package, FileText, FilePlus, BookOpen,
   BarChart3, Settings, Repeat, ShieldCheck, Scale, Building2, Boxes,
-  Globe, Sparkles
+  Globe, Sparkles, Zap, HardDrive, FileSpreadsheet, DollarSign
 } from 'lucide-react';
 import { getActiveBrandIcon, BRAND_ICONS } from '../lib/brandIcons';
 
 const NAV_SECTIONS = [
   {
-    title: 'Workspace',
+    title: 'Overview',
     items: [
       { text: 'Dashboard', icon: LayoutDashboard, path: '/' },
-      { text: 'Invoices', icon: FileText, path: '/invoices' },
-      { text: 'New Invoice', icon: FilePlus, path: '/invoices/new' },
     ],
   },
   {
-    title: 'Books & GST',
+    title: 'Billing',
     items: [
-      { text: 'Accounting', icon: Scale, path: '/accounting' },
+      { text: 'Invoices', icon: FileText, path: '/invoices' },
+      { text: 'New Invoice', icon: FilePlus, path: '/invoices/new' },
+      { text: 'Fast Billing', icon: Zap, path: '/fast-billing' },
+      { text: 'Recurring Invoices', icon: Repeat, path: '/recurring' },
+      { text: 'Approvals', icon: ShieldCheck, path: '/approvals' },
+    ],
+  },
+  {
+    title: 'Customers & Products',
+    items: [
+      { text: 'Customers', icon: Users, path: '/customers' },
+      { text: 'Products', icon: Package, path: '/products' },
       { text: 'Inventory', icon: Boxes, path: '/inventory' },
+    ],
+  },
+  {
+    title: 'Accounts & Reports',
+    items: [
       { text: 'Ledger', icon: BookOpen, path: '/ledger' },
+      { text: 'Collections', icon: DollarSign, path: '/collections' },
+      { text: 'Accounting', icon: Scale, path: '/accounting' },
       { text: 'Tax Units', icon: Building2, path: '/tax-units' },
       { text: 'GST Reports', icon: BarChart3, path: '/gst-reports' },
     ],
   },
   {
-    title: 'Directory',
+    title: 'Settings & Data',
     items: [
-      { text: 'Customers', icon: Users, path: '/customers' },
-      { text: 'Products', icon: Package, path: '/products' },
-    ],
-  },
-  {
-    title: 'Operations',
-    items: [
-      { text: 'Approvals', icon: ShieldCheck, path: '/approvals' },
+      { text: 'Backup Centre', icon: HardDrive, path: '/backup-centre' },
+      { text: 'Import Wizard', icon: FileSpreadsheet, path: '/import' },
       { text: 'Platform & API', icon: Globe, path: '/platform' },
       { text: 'Insights & AI', icon: Sparkles, path: '/insights' },
-    ],
-  },
-  {
-    title: 'System',
-    items: [
       { text: 'Switch Company', icon: Repeat, path: '/switch-company' },
       { text: 'Settings', icon: Settings, path: '/settings' },
     ],

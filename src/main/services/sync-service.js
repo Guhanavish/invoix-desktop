@@ -13,12 +13,19 @@ let mainWindowRef = null;
 const AUTO_SYNC_DEBOUNCE_MS = 4000;
 const PERIODIC_SYNC_MS = 15 * 60 * 1000;
 
+function getUserDataDir() {
+  if (app && typeof app.getPath === 'function') {
+    try { return app.getPath('userData'); } catch (e) {}
+  }
+  return process.env.INVOIX_USER_DATA || path.join(process.cwd(), '.invoix-test-profile');
+}
+
 function getConfigPath() {
-  return path.join(app.getPath('userData'), 'sync-config.json');
+  return path.join(getUserDataDir(), 'sync-config.json');
 }
 
 function getDbPath() {
-  return path.join(app.getPath('userData'), 'einvoice.db');
+  return path.join(getUserDataDir(), 'einvoice.db');
 }
 
 const PRODUCTION_PORTAL = 'https://invoixweb.vercel.app';
@@ -252,199 +259,155 @@ function setMainWindow(win) {
   mainWindowRef = win;
 }
 
-async function googleLogin(remember = true) {
-  const http = require('http');
-  const crypto = require('crypto');
+async function handoffGoogleIdToken(idToken, { remember = true, fetchImpl = fetch } = {}) {
+  if (!idToken) return { success: false, error: 'No ID token provided.' };
   const c = loadConfig();
-  const base = PRODUCTION_PORTAL;
-  c.serverUrl = base;
+  const base = (c.serverUrl || PRODUCTION_PORTAL).replace(/\/+$/, '');
 
-  return new Promise((resolve) => {
-    let settled = false;
-    let localServer = null;
-    let win = null;
-    let timeoutTimer = null;
-    const nonce = crypto.randomBytes(16).toString('hex');
-
-    const done = (result) => {
-      if (settled) return;
-      settled = true;
-      if (timeoutTimer) clearTimeout(timeoutTimer);
-      if (localServer) {
-        try { localServer.close(); } catch (e) {}
-        localServer = null;
-      }
-      if (win && !win.isDestroyed()) {
-        try { win.destroy(); } catch (e) {}
-        win = null;
-      }
-      resolve(result);
-    };
-
-    timeoutTimer = setTimeout(() => {
-      done({ success: false, error: 'Google sign-in timed out. Please try again.' });
-    }, 4 * 60 * 1000);
-
-    const handleCallback = async (token, userRaw, receivedNonce) => {
-      if (receivedNonce && receivedNonce !== nonce) {
-        return { success: false, error: 'Security validation failed' };
-      }
-      if (!token) {
-        return { success: false, error: 'No token received' };
-      }
-      try {
-        const res = await finishGoogleLogin(c, base, token, userRaw, remember);
-        done(res);
-        return { success: true };
-      } catch (err) {
-        const msg = (err && err.message) || 'Failed to finish Google sign-in';
-        done({ success: false, error: msg });
-        return { success: false, error: msg };
-      }
-    };
-
-    // 1. Ephemeral loopback HTTP server
-    localServer = http.createServer((req, res) => {
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-      if (req.method === 'OPTIONS') {
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-
-      const reqUrl = new URL(req.url, 'http://127.0.0.1');
-      if (reqUrl.pathname === '/callback') {
-        if (req.method === 'POST') {
-          let body = '';
-          req.on('data', (chunk) => { body += chunk; });
-          req.on('end', async () => {
-            try {
-              const data = JSON.parse(body || '{}');
-              const result = await handleCallback(data.token, data.user, data.nonce);
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify(result));
-            } catch (e) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: 'Invalid JSON payload' }));
-            }
-          });
-          return;
-        } else if (req.method === 'GET') {
-          const token = reqUrl.searchParams.get('token');
-          const userRaw = reqUrl.searchParams.get('user');
-          const qNonce = reqUrl.searchParams.get('nonce');
-          handleCallback(token, userRaw, qNonce);
-          res.writeHead(200, { 'Content-Type': 'text/html' });
-          res.end('<!DOCTYPE html><html><body style="font-family:system-ui;text-align:center;padding:48px 16px;background:#0b0f19;color:#fff;"><h2>Authentication Successful!</h2><p style="color:#aaa;">You can close this tab and return to Invoix.</p></body></html>');
-          return;
-        }
-      }
-      res.writeHead(404);
-      res.end();
+  try {
+    const res = await fetchImpl(`${base}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id_token: idToken }),
     });
 
-    localServer.on('error', () => {
-      // Loopback port bind error fallback - navigation interceptor handles this
-    });
-
-    localServer.listen(0, '127.0.0.1', () => {
-      const port = localServer.address().port;
-      const targetUrl = `${base}/auth/desktop?port=${port}&nonce=${nonce}`;
-
-      win = new BrowserWindow({
-        width: 480,
-        height: 620,
-        title: 'Invoix — Sign in with Google',
-        parent: mainWindowRef || undefined,
-        modal: Boolean(mainWindowRef),
-        autoHideMenuBar: true,
-        resizable: false,
-        webPreferences: {
-          nodeIntegration: false,
-          contextIsolation: true,
-        },
-      });
-
-      try {
-        win.webContents.setUserAgent(
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
-        );
-      } catch (e) {}
-
-      // Google Identity Services opens its consent flow in a popup. Show as child popup.
-      try {
-        win.webContents.setWindowOpenHandler(() => ({
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            width: 480,
-            height: 620,
-            autoHideMenuBar: true,
-            parent: win,
-            modal: false,
-            show: true,
-            webPreferences: { nodeIntegration: false, contextIsolation: true },
-          },
-        }));
-      } catch (e) {}
-
-      // Navigation interceptor: catches callback redirect before rendering
-      const intercept = (navUrl) => {
-        try {
-          if (!navUrl) return false;
-          if (navUrl.includes('/auth/callback') || navUrl.startsWith('invoix-auth://')) {
-            const parsed = new URL(navUrl.replace('invoix-auth://', 'http://localhost/'));
-            const token = parsed.searchParams.get('token');
-            const userRaw = parsed.searchParams.get('user');
-            const qNonce = parsed.searchParams.get('nonce');
-            if (token) {
-              handleCallback(token, userRaw, qNonce);
-            }
-            return true;
-          }
-        } catch (e) {}
-        return false;
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 409 && data.code === 'NEEDS_USER_ID') {
+      return {
+        success: false,
+        code: 'NEEDS_USER_ID',
+        suggestedUserId: data.suggestedUserId,
+        email: data.email,
+        name: data.name,
+        error: data.error || 'Pick a user id to finish creating your Google account.',
       };
+    }
 
-      win.webContents.on('will-navigate', (e, navUrl) => {
-        if (intercept(navUrl)) e.preventDefault();
-      });
-      win.webContents.on('will-redirect', (e, navUrl) => {
-        if (intercept(navUrl)) e.preventDefault();
-      });
+    if (!res.ok || !data.token) {
+      return {
+        success: false,
+        error: data.error || `Portal authentication failed (HTTP ${res.status}).`,
+      };
+    }
 
-      win.on('closed', () => {
-        if (!settled) {
-          done({ success: false, error: 'Google sign-in was cancelled.' });
-        }
-      });
-
-      win.loadURL(targetUrl).catch(() => {
-        done({ success: false, error: 'Could not open sign-in page. Check your internet connection.' });
-      });
-    });
-  });
+    return await finishGoogleLogin(c, base, data.token, data.user, remember, fetchImpl);
+  } catch (err) {
+    const isConnErr = /fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(err.message || '');
+    return {
+      success: false,
+      error: isConnErr ? 'Could not reach the web portal.' : (err.message || 'Google sign-in handoff failed.'),
+    };
+  }
 }
 
-async function finishGoogleLogin(c, base, token, userJson, remember = true) {
+async function googleLogin(remember = true) {
+  // Always use the system default browser with PKCE loopback.
+  // This allows Google to present the user's existing logged-in accounts
+  // with profile pictures for instant 1-click account selection.
+  try {
+    let cfg = null;
+    try {
+      const driveService = require('./drive/drive-service');
+      if (typeof driveService.oauthConfig === 'function') {
+        cfg = driveService.oauthConfig();
+      }
+    } catch (e) {}
+
+    if (!cfg || !cfg.clientId || !cfg.clientSecret) {
+      const { loadOAuthClientConfig } = require('./drive/oauth');
+      const { app } = require('electron');
+      cfg = loadOAuthClientConfig({
+        moduleDir: path.join(__dirname, 'drive'),
+        resourcesPath: app?.isPackaged ? process.resourcesPath : undefined,
+      });
+    }
+
+    if (!cfg || !cfg.clientId || !cfg.clientSecret) {
+      return {
+        success: false,
+        error: 'Google sign-in credentials are not configured in this build. Please configure oauth-config.json.',
+      };
+    }
+
+    const { authorize } = require('./drive/oauth');
+    const { shell } = require('electron');
+    const tokens = await authorize({
+      config: cfg,
+      openExternal: (url) => shell.openExternal(url),
+    });
+
+    if (tokens && tokens.idToken) {
+      const handoff = await handoffGoogleIdToken(tokens.idToken, { remember });
+      if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+        try {
+          if (typeof mainWindowRef.isMinimized === 'function' && mainWindowRef.isMinimized()) {
+            mainWindowRef.restore();
+          }
+          if (typeof mainWindowRef.show === 'function') mainWindowRef.show();
+          if (typeof mainWindowRef.focus === 'function') mainWindowRef.focus();
+        } catch (e) {}
+      }
+
+      if (handoff.success) return handoff;
+      if (handoff.code === 'NEEDS_USER_ID') {
+        const base = (loadConfig().serverUrl || PRODUCTION_PORTAL).replace(/\/+$/, '');
+        if (shell && typeof shell.openExternal === 'function') {
+          shell.openExternal(`${base}/auth/google-setup`).catch(() => {});
+        }
+        return {
+          success: false,
+          code: 'NEEDS_USER_ID',
+          suggestedUserId: handoff.suggestedUserId,
+          error: 'First time signing in with Google? Complete setup in your browser to choose your User ID.',
+        };
+      }
+      return handoff;
+    }
+    return { success: false, error: 'Google did not return an authorization token.' };
+  } catch (err) {
+    if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+      try {
+        if (typeof mainWindowRef.isMinimized === 'function' && mainWindowRef.isMinimized()) {
+          mainWindowRef.restore();
+        }
+        if (typeof mainWindowRef.show === 'function') mainWindowRef.show();
+        if (typeof mainWindowRef.focus === 'function') mainWindowRef.focus();
+      } catch (e) {}
+    }
+    if (err.message && err.message.includes('cancelled')) {
+      return { success: false, error: 'Google sign-in was cancelled.' };
+    }
+    console.warn('[sync-service] Google OAuth error:', err.message);
+    return { success: false, error: err.message || 'Google sign-in failed. Please try again.' };
+  }
+}
+
+function legacyGooglePopupLogin(remember = true) {
+  // Retired: Embedded BrowserWindow popup login is permanently deprecated in favor of PKCE system browser.
+  return googleLogin(remember);
+}
+
+async function finishGoogleLogin(c, base, token, userJson, remember = true, fetchImpl = fetch) {
   let user = null;
   if (typeof userJson === 'object' && userJson !== null) {
     user = userJson;
   } else {
     try { user = JSON.parse(userJson); } catch (e) {}
   }
-  const uid = user && user.userId ? user.userId : '';
+  let uid = user && user.userId ? user.userId : '';
 
-  // Validate the token against the portal so we store a live session. Only an
-  // auth rejection means the session is bad; a broken cloud backup (5xx) or a
-  // transient network blip must not throw away a token the portal just issued.
+  // Validate the token against the portal so we store a live session.
+  // We probe /api/auth/me (falling back to /api/sync/status).
   let syncWarning = null;
   try {
-    const statusRes = await fetch(`${base}/api/sync/status`, {
+    let statusRes = await fetchImpl(`${base}/api/auth/me`, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (statusRes.status === 404) {
+      statusRes = await fetchImpl(`${base}/api/sync/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
     if (statusRes.status === 401 || statusRes.status === 403) {
       let detail = '';
       try { detail = (await statusRes.text()).slice(0, 200); } catch (e) {}
@@ -454,15 +417,20 @@ async function finishGoogleLogin(c, base, token, userJson, remember = true) {
         error: 'Google sign-in did not produce a working session. Please try again.',
       };
     }
-    if (!statusRes.ok) {
-      let detail = '';
-      try { detail = (await statusRes.text()).slice(0, 200); } catch (e) {}
-      console.error(`[google-auth] signed in, but cloud backup check failed: HTTP ${statusRes.status} ${detail}`);
-      syncWarning = `Signed in. The cloud backup could not be read (HTTP ${statusRes.status}); the next sync will replace it from this device.`;
+    if (statusRes.ok) {
+      try {
+        const body = await statusRes.json();
+        if (body && body.user) {
+          user = { ...(user || {}), ...body.user };
+          if (body.user.userId) uid = body.user.userId;
+        }
+      } catch (e) {}
+    } else {
+      syncWarning = `Signed in. Portal session could not be verified (HTTP ${statusRes.status}).`;
     }
   } catch (e) {
     console.error('[google-auth] session check failed:', e.message || String(e));
-    syncWarning = 'Signed in. The portal could not be reached for a backup check; it will retry on the next sync.';
+    syncWarning = 'Signed in. Portal could not be reached for a session check.';
   }
 
   c.token = token;
@@ -476,8 +444,6 @@ async function finishGoogleLogin(c, base, token, userJson, remember = true) {
   c.rememberMe = remember !== false;
   saveConfig();
   if (!c.rememberMe) {
-    // Memory-only session (remember unchecked): scrub secrets from disk so
-    // the next launch asks for login again. In-memory token keeps this run.
     try {
       const disk = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8'));
       disk.token = '';
@@ -532,6 +498,7 @@ module.exports = {
   queueAutoSync,
   startAutoSync,
   googleLogin,
+  handoffGoogleIdToken,
   signOut,
   loginWithPassword,
   setRemember,

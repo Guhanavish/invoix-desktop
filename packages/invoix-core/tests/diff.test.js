@@ -136,4 +136,49 @@ test('Database Diff Engine Suite (§Phase 5c)', async (t) => {
     assert.strictEqual(diff.summary.tables.op_log, undefined);
     assert.strictEqual(hasChanges(diff), false);
   });
+
+  await t.test('7. normalizes populated records and binary values without global Buffer (browser compatibility)', async () => {
+    const baseDb = await createTestDatabase();
+    const targetDb = await createTestDatabase();
+
+    baseDb.prepare(`
+      CREATE TABLE IF NOT EXISTS test_blob (
+        id INTEGER PRIMARY KEY,
+        label TEXT,
+        data BLOB
+      )
+    `).run();
+
+    targetDb.prepare(`
+      CREATE TABLE IF NOT EXISTS test_blob (
+        id INTEGER PRIMARY KEY,
+        label TEXT,
+        data BLOB
+      )
+    `).run();
+
+    const bytes1 = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+    const bytes2 = new Uint8Array([0xca, 0xfe, 0xba, 0xbe]);
+
+    baseDb.prepare(`INSERT INTO test_blob (id, label, data) VALUES (1, 'firmware', ?)`).run(bytes1);
+    targetDb.prepare(`INSERT INTO test_blob (id, label, data) VALUES (1, 'firmware', ?)`).run(bytes2);
+    targetDb.prepare(`INSERT INTO test_blob (id, label, data) VALUES (2, 'new_blob', ?)`).run(bytes1);
+
+    // Simulate browser runtime where Buffer is undefined
+    const originalBuffer = global.Buffer;
+    try {
+      delete global.Buffer;
+
+      const diff = diffDatabases(baseDb, targetDb);
+      assert.strictEqual(hasChanges(diff), true);
+      assert.strictEqual(diff.summary.tables.test_blob.updated, 1);
+      assert.strictEqual(diff.summary.tables.test_blob.inserted, 1);
+
+      const upd = diff.tables.test_blob.updated[0];
+      assert.deepStrictEqual(upd.changedFields, ['data']);
+      assert.strictEqual(upd.pk.id, 1);
+    } finally {
+      global.Buffer = originalBuffer;
+    }
+  });
 });

@@ -4,6 +4,12 @@ const { app, BrowserWindow, Menu, dialog, crashReporter } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
+if (process.platform === 'win32' && app && typeof app.setAppUserModelId === 'function') {
+  try {
+    app.setAppUserModelId('com.invoix.app');
+  } catch (e) {}
+}
+
 if (process.env.INVOIX_USER_DATA && app?.setPath) {
   try {
     app.setPath('userData', process.env.INVOIX_USER_DATA);
@@ -160,6 +166,43 @@ function recoverRenderer(reason) {
   }
 }
 
+function ensureStartMenuShortcut() {
+  if (process.platform !== 'win32') return;
+  try {
+    const appData = process.env.APPDATA || (app?.getPath ? app.getPath('appData') : null);
+    if (!appData) return;
+    const shortcutDir = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+    const shortcutPath = path.join(shortcutDir, 'Invoix.lnk');
+    const targetPath = process.execPath;
+
+    // Only configure shortcut when running the Invoix executable or packaged app
+    if (!targetPath.toLowerCase().endsWith('invoix.exe') && !app.isPackaged) {
+      return;
+    }
+
+    const rootDir = path.resolve(__dirname, '../../');
+    const iconPath = path.join(rootDir, 'build', 'icon.ico');
+
+    const { exec } = require('child_process');
+    const escapedShortcut = shortcutPath.replace(/'/g, "''");
+    const escapedTarget = targetPath.replace(/'/g, "''");
+    const escapedWorkDir = path.dirname(targetPath).replace(/'/g, "''");
+    const escapedIcon = iconPath.replace(/'/g, "''");
+
+    const psCommand = `$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('${escapedShortcut}'); $s.TargetPath = '${escapedTarget}'; $s.WorkingDirectory = '${escapedWorkDir}'; $s.Description = 'Invoix — Professional GST & Invoice Management'; if (Test-Path '${escapedIcon}') { $s.IconLocation = '${escapedIcon},0' }; $s.Save()`;
+
+    exec(`powershell -NoProfile -NonInteractive -Command "${psCommand}"`, (err) => {
+      if (err) {
+        logger.warn('E_START_MENU_SHORTCUT', `Could not create start menu shortcut: ${err.message}`);
+      } else {
+        logger.info('E_START_MENU_SHORTCUT', `Start menu shortcut verified at ${shortcutPath}`);
+      }
+    });
+  } catch (e) {
+    // Non-fatal
+  }
+}
+
 function createWindow() {
   const currentScheme = getSavedAppIconScheme();
   const iconPath = resolveAppIconPath(currentScheme);
@@ -183,6 +226,17 @@ function createWindow() {
     },
   });
 
+  // Permanently remove native window menu bar on Windows/Linux
+  if (typeof mainWindow.removeMenu === 'function') {
+    mainWindow.removeMenu();
+  }
+  if (typeof mainWindow.setMenuBarVisibility === 'function') {
+    mainWindow.setMenuBarVisibility(false);
+  }
+  if (typeof mainWindow.setAutoHideMenuBar === 'function') {
+    mainWindow.setAutoHideMenuBar(true);
+  }
+
   try {
     if (app.isPackaged) {
       const filePath = path.join(__dirname, '../dist/index.html');
@@ -193,7 +247,13 @@ function createWindow() {
     } else {
       logger.info('E_IPC', 'Loading dev URL: http://localhost:5173');
       mainWindow.loadURL('http://localhost:5173').catch((err) => {
-        logger.error('E_IPC', `loadURL failed: ${err.message}`, { stack: err.stack });
+        logger.warn('E_IPC', `loadURL failed: ${err.message}, falling back to built renderer file`);
+        const fallbackPath = path.join(__dirname, '../dist/index.html');
+        if (fs.existsSync(fallbackPath)) {
+          mainWindow.loadFile(fallbackPath).catch((fErr) => {
+            logger.error('E_IPC', `Fallback loadFile failed: ${fErr.message}`);
+          });
+        }
       });
       mainWindow.webContents.openDevTools();
     }
@@ -203,8 +263,16 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     logger.info('E_IPC', 'ready-to-show event fired');
-    mainWindow.focus();
-    try { mainWindow.webContents.focus(); } catch (e) {}
+    if (typeof mainWindow.isMinimized === 'function' && mainWindow.isMinimized()) {
+      if (typeof mainWindow.restore === 'function') mainWindow.restore();
+    }
+    if (typeof mainWindow.show === 'function') mainWindow.show();
+    if (typeof mainWindow.focus === 'function') mainWindow.focus();
+    try {
+      if (mainWindow.webContents && typeof mainWindow.webContents.focus === 'function') {
+        mainWindow.webContents.focus();
+      }
+    } catch (e) {}
   });
 
   mainWindow.on('close', () => {
@@ -257,6 +325,7 @@ app.whenReady().then(async () => {
   if (process.env.NODE_ENV === 'test') return;
   // No native menu strip — Invoix ships its own chrome in the renderer.
   if (Menu && typeof Menu.setApplicationMenu === 'function') Menu.setApplicationMenu(null);
+  ensureStartMenuShortcut();
   try {
     logger.info('E_IPC', 'App starting...', {
       userData: app.getPath('userData'),

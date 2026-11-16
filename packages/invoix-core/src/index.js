@@ -17,12 +17,16 @@ const rcm = require('./vat/rcm');
 const tds = require('./vat/tds');
 const tcs = require('./vat/tcs');
 const gccVat = require('./vat/gcc-vat');
+const taxRates = require('./accounting/tax-rates');
 
 // Accounting Engine
 const posting = require('./accounting/posting');
 const valuation = require('./accounting/valuation');
 const stock = require('./accounting/stock');
 const billTheme = require('./accounting/bill-theme');
+const preflight = require('./accounting/invoice-preflight');
+const importEngine = require('./accounting/import-engine');
+const recurringEngine = require('./accounting/recurring-engine');
 const costCentres = require('./accounting/cost-centres');
 const paymentLinks = require('./accounting/payment-links');
 const permissions = require('./accounting/permissions');
@@ -129,12 +133,16 @@ module.exports = {
   ...tds,
   ...tcs,
   ...gccVat,
+  ...taxRates,
 
   // Accounting Engine
   ...posting,
   ...valuation,
   ...stock,
   ...billTheme,
+  ...preflight,
+  ...importEngine,
+  ...recurringEngine,
   ...costCentres,
   ...paymentLinks,
   ...permissions,

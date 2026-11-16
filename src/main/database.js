@@ -592,6 +592,30 @@ function pruneSafetyCopies(keep = 3) {
 }
 
 /** Write the current database to a timestamped safety copy before a restore. */
+
+function listSafetyCopies() {
+  try {
+    const dir = getUserDataDir();
+    return fs
+      .readdirSync(dir)
+      .filter((name) => /^pre-restore-.*\.db\.enc$/.test(name))
+      .map((name) => {
+        const file = path.join(dir, name);
+        let mtime = 0;
+        let size = 0;
+        try {
+          const st = fs.statSync(file);
+          mtime = st.mtimeMs;
+          size = st.size;
+        } catch (e) {}
+        return { name, file, mtime, size };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+  } catch (e) {
+    return [];
+  }
+}
+
 function createSafetyCopy() {
   if (!db || !db._db) throw new Error('Database not initialized');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -667,6 +691,7 @@ module.exports = {
   exportPlaintext,
   inspectPlaintextDatabase,
   createSafetyCopy,
+  listSafetyCopies,
   replaceFromPlaintext,
   getDbPath,
   listBackups,

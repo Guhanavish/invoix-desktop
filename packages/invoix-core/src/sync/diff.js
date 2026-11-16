@@ -65,8 +65,23 @@ function queryAll(db, sql, params = []) {
  */
 function normalizeValue(val) {
   if (val === undefined || val === null) return null;
-  if (Buffer.isBuffer(val) || val instanceof Uint8Array) {
-    return Buffer.from(val).toString('hex');
+  const isBuffer = typeof Buffer !== 'undefined' && typeof Buffer.isBuffer === 'function' && Buffer.isBuffer(val);
+  const isUint8 = typeof Uint8Array !== 'undefined' && val instanceof Uint8Array;
+  const isArrayBuffer = typeof ArrayBuffer !== 'undefined' && (val instanceof ArrayBuffer || (typeof ArrayBuffer.isView === 'function' && ArrayBuffer.isView(val)));
+
+  if (isBuffer || isUint8 || isArrayBuffer) {
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      if (isBuffer) return val.toString('hex');
+      return Buffer.from(val.buffer || val, val.byteOffset || 0, val.byteLength || val.length).toString('hex');
+    }
+    const bytes = isUint8
+      ? val
+      : new Uint8Array(val.buffer || val, val.byteOffset || 0, val.byteLength || val.length);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return hex;
   }
   if (typeof val === 'number') {
     // Treat -0 as 0

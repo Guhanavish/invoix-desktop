@@ -1,6 +1,6 @@
 'use strict';
 
-const CURRENT_SCHEMA_VERSION = 2;
+const CURRENT_SCHEMA_VERSION = 3;
 
 /**
  * Checks database schema version.
@@ -148,6 +148,7 @@ function createLegacyTables(db) {
       paid_amount REAL DEFAULT 0,
       notes TEXT DEFAULT '',
       terms TEXT DEFAULT '',
+      submission_id TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now','localtime')),
       FOREIGN KEY (customer_id) REFERENCES customers(id)
     );
@@ -247,6 +248,7 @@ function runMigrations(db, { onSnapshot } = {}) {
 
     // 3. Accounting suite core tables
     createAccountingTables(db);
+    migrateEffectiveTaxRates(db);
 
     // 4. Statutory columns & tables
     migrateStatutoryAndJobs(db);
@@ -286,6 +288,27 @@ function runMigrations(db, { onSnapshot } = {}) {
   }
 }
 
+function migrateEffectiveTaxRates(db) {
+  const rateCols = getTableColumns(db, 'tax_rates');
+  for (const [name, def] of [['company_id', 'INTEGER DEFAULT 1'], ['hsn_sac', "TEXT DEFAULT ''"]]) {
+    if (!rateCols.includes(name)) db.exec(`ALTER TABLE tax_rates ADD COLUMN ${name} ${def}`);
+  }
+  db.exec(`UPDATE tax_rates SET company_id = 1 WHERE company_id IS NULL OR company_id = 0`);
+  db.exec(`UPDATE tax_rates SET hsn_sac = code WHERE hsn_sac IS NULL OR hsn_sac = ''`);
+  db.exec(`UPDATE tax_rates SET effective_to = '' WHERE effective_to IS NULL`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_tax_rates_lookup ON tax_rates(company_id, regime, hsn_sac, effective_from)`);
+  const itemCols = getTableColumns(db, 'invoice_items');
+  for (const [name, def] of [
+    ['tax_rate_id', 'INTEGER'],
+    ['cgst_rate', 'REAL DEFAULT 0'],
+    ['sgst_rate', 'REAL DEFAULT 0'],
+    ['igst_rate', 'REAL DEFAULT 0'],
+    ['cess_rate', 'REAL DEFAULT 0']
+  ]) {
+    if (!itemCols.includes(name)) db.exec(`ALTER TABLE invoice_items ADD COLUMN ${name} ${def}`);
+  }
+}
+
 function migrateLegacyColumns(db) {
   // company columns
   const compCols = getTableColumns(db, 'company');
@@ -319,6 +342,10 @@ function migrateLegacyColumns(db) {
 
   // products columns
   const prodCols = getTableColumns(db, 'products');
+  if (!prodCols.includes('barcode')) {
+    db.exec('ALTER TABLE products ADD COLUMN barcode TEXT DEFAULT ""');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)');
+  }
   if (!prodCols.includes('stock_quantity')) {
     db.exec('ALTER TABLE products ADD COLUMN stock_quantity REAL DEFAULT 0');
   }
@@ -358,12 +385,14 @@ function migrateLegacyColumns(db) {
     ['rcm_cgst', 'REAL DEFAULT 0'],
     ['rcm_sgst', 'REAL DEFAULT 0'],
     ['rcm_igst', 'REAL DEFAULT 0'],
+    ['submission_id', "TEXT DEFAULT ''"],
   ];
   for (const [name, def] of newInvCols) {
     if (!invCols.includes(name)) {
       db.exec(`ALTER TABLE invoices ADD COLUMN ${name} ${def}`);
     }
   }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_invoices_submission_id ON invoices(submission_id)');
 
   // invoice_items columns
   const itemCols = getTableColumns(db, 'invoice_items');
@@ -434,6 +463,8 @@ function createAccountingTables(db) {
       portal_auth_mode TEXT DEFAULT '',
       portal_app_key TEXT DEFAULT '',
       portal_sandbox INTEGER DEFAULT 1,
+      valid_from TEXT DEFAULT '',
+      valid_to TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now','localtime'))
     );
 
@@ -940,6 +971,8 @@ function migrateStatutoryAndJobs(db) {
     ['portal_auth_mode', 'TEXT DEFAULT ""'],
     ['portal_app_key', 'TEXT DEFAULT ""'],
     ['portal_sandbox', 'INTEGER DEFAULT 1'],
+    ['valid_from', 'TEXT DEFAULT ""'],
+    ['valid_to', 'TEXT DEFAULT ""'],
   ];
   for (const [name, def] of newTuCols) {
     if (!tuCols.includes(name)) {
@@ -978,6 +1011,33 @@ function createDifferentiationTables(db) {
       status TEXT DEFAULT 'PENDING',
       created_at TEXT DEFAULT (datetime('now','localtime')),
       resolved_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS recurring_schedules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      customer_id INTEGER,
+      name TEXT NOT NULL,
+      template_json TEXT NOT NULL,
+      frequency TEXT NOT NULL,
+      interval_value INTEGER DEFAULT 1,
+      start_date TEXT NOT NULL,
+      end_date TEXT DEFAULT '',
+      next_occurrence TEXT NOT NULL,
+      is_paused INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (company_id) REFERENCES company(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS recurring_occurrences (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      schedule_id INTEGER NOT NULL,
+      occurrence_key TEXT NOT NULL UNIQUE,
+      occurrence_date TEXT NOT NULL,
+      status TEXT DEFAULT 'drafted',
+      draft_payload TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      FOREIGN KEY (schedule_id) REFERENCES recurring_schedules(id)
     );
   `);
 }

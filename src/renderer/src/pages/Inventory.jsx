@@ -11,6 +11,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Tabs from '../components/Tabs';
 import Modal from '../components/Modal';
 import Toast from '../components/Toast';
@@ -256,6 +257,36 @@ export default function Inventory() {
       />
 
       <Toast message={notification?.msg} type={notification?.type} />
+
+      <FolioStrip
+        items={[
+          {
+            label: 'Batches',
+            value: batches.length,
+            meta: 'Tracked lots on file',
+            icon: Warehouse,
+            accent: true,
+          },
+          {
+            label: 'Products',
+            value: products.length,
+            meta: 'Stocked item master',
+            icon: Boxes,
+          },
+          {
+            label: 'Movements',
+            value: stockLedger.length,
+            meta: 'Stock ledger lines',
+            icon: Layers,
+          },
+          {
+            label: 'Cost centres',
+            value: costCentres.length,
+            meta: 'Allocation dimensions',
+            icon: Coins,
+          },
+        ]}
+      />
 
       <Tabs ariaLabel="Inventory sections" tabs={tabs} value={activeTab} onChange={setActiveTab} />
 

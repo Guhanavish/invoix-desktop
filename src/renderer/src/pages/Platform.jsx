@@ -4,6 +4,7 @@ import {
   ExternalLink, AlertTriangle, CheckCircle, RefreshCw, Plus, Trash2, Clock
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Tabs from '../components/Tabs';
 import Modal from '../components/Modal';
 import Toast from '../components/Toast';
@@ -248,6 +249,36 @@ export default function Platform() {
       />
 
       <Toast message={toast?.msg} type={toast?.isErr ? 'error' : 'success'} />
+
+      <FolioStrip
+        items={[
+          {
+            label: 'Payment links',
+            value: paymentLinks.length,
+            meta: 'Client-facing invoices',
+            icon: Globe,
+            accent: true,
+          },
+          {
+            label: 'API keys',
+            value: apiKeys.length,
+            meta: 'Developer access tokens',
+            icon: Key,
+          },
+          {
+            label: 'Webhooks',
+            value: webhooks.length,
+            meta: 'Outbound event endpoints',
+            icon: Webhook,
+          },
+          {
+            label: 'Alerts sent',
+            value: messageLogs.length,
+            meta: 'Messaging log entries',
+            icon: Bell,
+          },
+        ]}
+      />
 
       <Tabs
         ariaLabel="Platform sections"

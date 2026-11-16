@@ -40,7 +40,15 @@ function createPkcePair() {
   return { verifier, challenge };
 }
 
-function buildAuthUrl({ clientId, redirectUri, codeChallenge, state, loginHint, scopes = DRIVE_SCOPES }) {
+function buildAuthUrl({
+  clientId,
+  redirectUri,
+  codeChallenge,
+  state,
+  loginHint,
+  scopes = DRIVE_SCOPES,
+  prompt = 'select_account consent',
+}) {
   if (!clientId) throw new Error('A Google OAuth client id is required.');
   if (!redirectUri) throw new Error('A loopback redirect URI is required.');
   if (!codeChallenge) throw new Error('A PKCE code challenge is required.');
@@ -52,7 +60,7 @@ function buildAuthUrl({ clientId, redirectUri, codeChallenge, state, loginHint, 
     response_type: 'code',
     scope: scopes.join(' '),
     access_type: 'offline',
-    prompt: 'consent',
+    prompt,
     include_granted_scopes: 'true',
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',

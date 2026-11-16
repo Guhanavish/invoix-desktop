@@ -21,6 +21,8 @@ const SECTION_DEFS = [
 
 const LOCKED_VISIBLE = ['header', 'billTo', 'items', 'totals'];
 const HEADER_STYLES = ['light', 'dark', 'accent'];
+const LOGO_POSITIONS = ['left', 'right', 'center', 'none'];
+const FONT_FAMILIES = ['system', 'serif', 'mono'];
 
 const PRESETS = [
   { name: 'Amber', value: '#b45309' },
@@ -33,11 +35,24 @@ const PRESETS = [
 
 const DEFAULT_ACCENT = '#b45309';
 
+function sanitizeText(str, maxLen = 500) {
+  if (typeof str !== 'string') return '';
+  return str.replace(/<[^>]*>/g, '').slice(0, maxLen);
+}
+
 function defaultTheme() {
   return {
     version: 1,
     accent: DEFAULT_ACCENT,
     headerStyle: 'light',
+    logoPosition: 'left',
+    fontFamily: 'system',
+    showHsn: true,
+    showUnit: true,
+    showDiscount: true,
+    customTerms: '',
+    customNotes: '',
+    signatureLabel: 'Authorised signatory',
     sections: SECTION_DEFS.map((s) => ({ id: s.id, visible: true })),
   };
 }
@@ -84,6 +99,14 @@ function parseTheme(raw) {
   if (!obj || typeof obj !== 'object') return def;
   const accent = isValidHex(obj.accent) ? obj.accent : def.accent;
   const headerStyle = HEADER_STYLES.includes(obj.headerStyle) ? obj.headerStyle : def.headerStyle;
+  const logoPosition = LOGO_POSITIONS.includes(obj.logoPosition) ? obj.logoPosition : def.logoPosition;
+  const fontFamily = FONT_FAMILIES.includes(obj.fontFamily) ? obj.fontFamily : def.fontFamily;
+  const showHsn = obj.showHsn !== false;
+  const showUnit = obj.showUnit !== false;
+  const showDiscount = obj.showDiscount !== false;
+  const customTerms = sanitizeText(obj.customTerms || '', 500);
+  const customNotes = sanitizeText(obj.customNotes || '', 500);
+  const signatureLabel = sanitizeText(obj.signatureLabel || def.signatureLabel, 100) || def.signatureLabel;
   const seen = new Set();
   const sections = [];
   if (Array.isArray(obj.sections)) {
@@ -101,7 +124,20 @@ function parseTheme(raw) {
   for (const s of sections) {
     if (LOCKED_VISIBLE.includes(s.id)) s.visible = true;
   }
-  return { version: 1, accent, headerStyle, sections };
+  return {
+    version: 1,
+    accent,
+    headerStyle,
+    logoPosition,
+    fontFamily,
+    showHsn,
+    showUnit,
+    showDiscount,
+    customTerms,
+    customNotes,
+    signatureLabel,
+    sections,
+  };
 }
 
 function mixWhite(hex, amount) {
@@ -368,6 +404,8 @@ module.exports = {
   SECTION_DEFS,
   LOCKED_VISIBLE,
   HEADER_STYLES,
+  LOGO_POSITIONS,
+  FONT_FAMILIES,
   PRESETS,
   DEFAULT_ACCENT,
   defaultTheme,
@@ -382,4 +420,5 @@ module.exports = {
   saveThemeForVoucherType,
   listPrintTemplates,
   buildVoucherPrintLayout,
+  sanitizeText,
 };

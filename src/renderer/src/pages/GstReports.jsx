@@ -14,6 +14,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Tabs from '../components/Tabs';
 import Toast from '../components/Toast';
 
@@ -273,6 +274,38 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
             </>
           ) : null
         }
+      />
+
+      <FolioStrip
+        items={[
+          {
+            label: 'Return period',
+            value: periodFp || '—',
+            meta: 'MMYYYY filing window',
+            icon: Clock,
+          },
+          {
+            label: 'B2B invoices',
+            value: gstr1?.b2b?.length ?? 0,
+            meta: 'In the GSTR-1 pack',
+            icon: FileCheck,
+            accent: true,
+          },
+          {
+            label: 'Taxable value',
+            value: `₹${formatCurrency(gstr1?.totalTaxable || 0)}`,
+            meta: 'Across reported supplies',
+            icon: BarChart3,
+          },
+          {
+            label: 'Filing state',
+            value: filingPack?.validation
+              ? filingPack.validation.valid ? 'Portal ready' : 'Remediation'
+              : gstr1 ? 'Draft' : 'Not loaded',
+            meta: filingPack?.gstin || (gstr1 ? 'Validate before filing' : 'Load a period to validate'),
+            icon: ShieldAlert,
+          },
+        ]}
       />
 
       <Tabs

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, Pencil, Trash2, Search, Upload, Download, Users } from 'lucide-react';
+import { Plus, Pencil, Trash2, Search, Upload, Download, Users, BadgeCheck, MapPin, Mail } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Modal from '../components/Modal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Toast from '../components/Toast';
@@ -100,6 +101,10 @@ export default function Customers() {
     if (result?.success) showToast(`${result.count} customers exported`);
   };
 
+  const withGstin = customers.filter((customer) => customer.gstin).length;
+  const cities = new Set(customers.map((customer) => customer.city).filter(Boolean)).size;
+  const reachable = customers.filter((customer) => customer.email || customer.phone).length;
+
   return (
     <div className="page">
       <PageHeader
@@ -123,6 +128,36 @@ export default function Customers() {
             </button>
           </>
         }
+      />
+
+      <FolioStrip
+        items={[
+          {
+            label: 'Parties',
+            value: customers.length,
+            meta: search ? 'Filtered view' : 'On the customer master',
+            icon: Users,
+            accent: true,
+          },
+          {
+            label: 'GST registered',
+            value: withGstin,
+            meta: customers.length ? `${Math.round((withGstin / customers.length) * 100)}% carry a GSTIN` : 'No parties yet',
+            icon: BadgeCheck,
+          },
+          {
+            label: 'Cities',
+            value: cities,
+            meta: 'Distinct billing towns',
+            icon: MapPin,
+          },
+          {
+            label: 'Reachable',
+            value: reachable,
+            meta: 'With an email or phone',
+            icon: Mail,
+          },
+        ]}
       />
 
       <div className="toolbar">

@@ -136,4 +136,52 @@ test('Per-Voucher-Type Print Designer Suite (§Wave 3, Item 33)', async (t) => {
     assert.equal(salesLayout.bankDetails.bank_account, '50200012345678');
     assert.equal(salesLayout.bankDetails.bank_ifsc, 'HDFC0000001');
   });
+
+  await t.test('Feature B: Reliable bill theme customization with defaults and sanitization', () => {
+    const { parseTheme, sanitizeText } = require('../src/accounting/bill-theme');
+
+    // 1. Defaults are complete and clean
+    const def = defaultTheme();
+    assert.equal(def.logoPosition, 'left');
+    assert.equal(def.fontFamily, 'system');
+    assert.equal(def.showHsn, true);
+    assert.equal(def.showUnit, true);
+    assert.equal(def.showDiscount, true);
+    assert.equal(def.signatureLabel, 'Authorised signatory');
+
+    // 2. Legacy theme payload without new fields parses cleanly with fallback
+    const legacyParsed = parseTheme(JSON.stringify({
+      version: 1,
+      accent: '#0f766e',
+      headerStyle: 'dark',
+      sections: [{ id: 'header', visible: true }]
+    }));
+    assert.equal(legacyParsed.accent, '#0f766e');
+    assert.equal(legacyParsed.headerStyle, 'dark');
+    assert.equal(legacyParsed.logoPosition, 'left');
+    assert.equal(legacyParsed.showHsn, true);
+    assert.equal(legacyParsed.showDiscount, true);
+    assert.equal(legacyParsed.signatureLabel, 'Authorised signatory');
+
+    // 3. Custom settings with XSS attempt are sanitized
+    const customized = parseTheme({
+      accent: '#4338ca',
+      logoPosition: 'right',
+      fontFamily: 'serif',
+      showHsn: false,
+      showUnit: false,
+      showDiscount: false,
+      customTerms: '<script>alert(1)</script>Strict Payment terms',
+      customNotes: '<b>Thank you</b> for choosing us!',
+      signatureLabel: '<img src=x onerror=alert(1)>Manager Sign',
+    });
+    assert.equal(customized.logoPosition, 'right');
+    assert.equal(customized.fontFamily, 'serif');
+    assert.equal(customized.showHsn, false);
+    assert.equal(customized.showUnit, false);
+    assert.equal(customized.showDiscount, false);
+    assert.equal(customized.customTerms, 'alert(1)Strict Payment terms');
+    assert.equal(customized.customNotes, 'Thank you for choosing us!');
+    assert.equal(customized.signatureLabel, 'Manager Sign');
+  });
 });

@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Eye, Trash2, Search, FileText } from 'lucide-react';
+import { Plus, Eye, Trash2, Search, FileText, IndianRupee, CheckCircle2, AlertTriangle } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Toast from '../components/Toast';
 
@@ -55,6 +56,15 @@ export default function Invoices() {
 
   const hasFilters = search || from || to || typeFilter;
 
+  const today = new Date().toISOString().slice(0, 10);
+  const pressedValue = invoices.reduce((sum, invoice) => sum + Number(invoice.grand_total || 0), 0);
+  const collectedValue = invoices.reduce((sum, invoice) => sum + Number(invoice.paid_amount || 0), 0);
+  const overdueCount = invoices.filter((invoice) => {
+    const due = invoice.due_date ? String(invoice.due_date).slice(0, 10) : '';
+    const outstanding = Number(invoice.grand_total || 0) - Number(invoice.paid_amount || 0);
+    return due && due < today && outstanding > 0.005;
+  }).length;
+
   return (
     <div className="page">
       <PageHeader
@@ -66,6 +76,36 @@ export default function Invoices() {
             <Plus size={14} /> New Invoice
           </button>
         }
+      />
+
+      <FolioStrip
+        items={[
+          {
+            label: 'Vouchers',
+            value: invoices.length,
+            meta: hasFilters ? 'Filtered view' : 'All types on file',
+            icon: FileText,
+          },
+          {
+            label: 'Total invoiced',
+            value: `₹${formatCurrency(pressedValue)}`,
+            meta: 'Gross of tax',
+            icon: IndianRupee,
+            accent: true,
+          },
+          {
+            label: 'Collected',
+            value: `₹${formatCurrency(collectedValue)}`,
+            meta: pressedValue > 0 ? `${Math.round((collectedValue / pressedValue) * 100)}% of total` : 'No receipts yet',
+            icon: CheckCircle2,
+          },
+          {
+            label: 'Overdue',
+            value: overdueCount,
+            meta: overdueCount ? 'Past the due date' : 'Nothing past due',
+            icon: AlertTriangle,
+          },
+        ]}
       />
 
       <div className="toolbar">

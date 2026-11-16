@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Building2, Plus, BadgeCheck, LogIn, UserPlus, LogOut, Loader2, KeyRound, Check, CloudDownload, FileText } from 'lucide-react';
+import { Building2, Plus, BadgeCheck, LogIn, UserPlus, LogOut, Loader2, KeyRound, Check, CloudDownload, FileText, Sun, Moon } from 'lucide-react';
 import DriveRestoreDialog from '../components/DriveRestoreDialog';
 import { getActiveBrandIcon, BRAND_ICONS } from '../lib/brandIcons';
+import { useThemeMode } from '../contexts/ThemeContext';
 
 const gradients = [
   ['var(--accent)', 'var(--accent-dark)'],
@@ -134,6 +135,7 @@ function LoginGate({ initialUser, forceRelogin, onDone }) {
 
 export default function CompanySwitcher() {
   const navigate = useNavigate();
+  const { darkMode, toggleDarkMode } = useThemeMode() || {};
   useEffect(() => {
     document.documentElement.dataset.gate = '1';
     return () => { delete document.documentElement.dataset.gate; };
@@ -325,6 +327,16 @@ export default function CompanySwitcher() {
           </label>
           <button onClick={handleLogout} title="Sign out" className="gate-account-out">
             <LogOut size={12} /> Sign out
+          </button>
+          <button
+            type="button"
+            onClick={toggleDarkMode}
+            title={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="gate-account-out"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+          >
+            {darkMode ? <Sun size={12} /> : <Moon size={12} />}
+            {darkMode ? 'Light' : 'Dark'}
           </button>
         </div>
       </div>

@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldAlert, Sparkles, FileText, ArrowLeftRight, GitMerge,
-  CheckCircle, RefreshCw, Download, Search, Check, HardDrive
+  CheckCircle, RefreshCw, Download, Search, Check, HardDrive,
+  AlertOctagon, Split
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Tabs from '../components/Tabs';
 import Toast from '../components/Toast';
 import EmptyState from '../components/EmptyState';
@@ -282,30 +284,35 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
       <div role="tabpanel" id={`panel-${activeTab}`} aria-labelledby={`tab-${activeTab}`}>
         {activeTab === 'audit' && (
           <div className="stack">
-            <div className="grid-4">
-              <div className="stat-card">
-                <div className="stat-label">Total Risk Flags</div>
-                <div className="stat-value">{anomalies.length}</div>
-                <div className="stat-meta">Active across 6 statutory rules</div>
-              </div>
-              <div className="stat-card stat-card-danger">
-                <div className="stat-label">Critical &amp; High Severity</div>
-                <div className="stat-value">
-                  {anomalies.filter((a) => a.severity === 'CRITICAL' || a.severity === 'HIGH').length}
-                </div>
-                <div className="stat-meta">Requires immediate CA review</div>
-              </div>
-              <div className="stat-card stat-card-warn">
-                <div className="stat-label">Threshold Structuring (A001)</div>
-                <div className="stat-value">{anomalies.filter((a) => a.ruleId === 'A001').length}</div>
-                <div className="stat-meta">Sub-₹2L split transactions</div>
-              </div>
-              <div className="stat-card stat-card-info">
-                <div className="stat-label">Auditor Safety Engine</div>
-                <div className="stat-value">Deterministic</div>
-                <div className="stat-meta">Table-driven ledger rules</div>
-              </div>
-            </div>
+            <FolioStrip
+              items={[
+                {
+                  label: 'Total risk flags',
+                  value: anomalies.length,
+                  meta: 'Across 6 statutory rules',
+                  icon: ShieldAlert,
+                  accent: true,
+                },
+                {
+                  label: 'Critical & high',
+                  value: anomalies.filter((a) => a.severity === 'CRITICAL' || a.severity === 'HIGH').length,
+                  meta: 'Needs CA review',
+                  icon: AlertOctagon,
+                },
+                {
+                  label: 'A001 structuring',
+                  value: anomalies.filter((a) => a.ruleId === 'A001').length,
+                  meta: 'Sub-₹2L split transactions',
+                  icon: Split,
+                },
+                {
+                  label: 'Auditor engine',
+                  value: 'Deterministic',
+                  meta: 'Table-driven ledger rules',
+                  icon: CheckCircle,
+                },
+              ]}
+            />
 
             <div className="toolbar">
               <div className="toolbar-group">

@@ -17,6 +17,14 @@ export function normalizeTheme(raw, meta) {
     version: 1,
     accent: '#b45309',
     headerStyle: 'light',
+    logoPosition: 'left',
+    fontFamily: 'system',
+    showHsn: true,
+    showUnit: true,
+    showDiscount: true,
+    customTerms: '',
+    customNotes: '',
+    signatureLabel: 'Authorised signatory',
     sections: defs.map((d) => ({ id: d.id, visible: true })),
   };
   let obj = null;
@@ -28,6 +36,15 @@ export function normalizeTheme(raw, meta) {
   if (!obj || typeof obj !== 'object') return fallback.sections.length ? fallback : { ...fallback, sections: [] };
   const accent = /^#[0-9a-fA-F]{6}$/.test(obj.accent || '') ? obj.accent : fallback.accent;
   const headerStyle = ['light', 'dark', 'accent'].includes(obj.headerStyle) ? obj.headerStyle : 'light';
+  const logoPosition = ['left', 'right', 'center', 'none'].includes(obj.logoPosition) ? obj.logoPosition : 'left';
+  const fontFamily = ['system', 'serif', 'mono'].includes(obj.fontFamily) ? obj.fontFamily : 'system';
+  const showHsn = obj.showHsn !== false;
+  const showUnit = obj.showUnit !== false;
+  const showDiscount = obj.showDiscount !== false;
+  const customTerms = typeof obj.customTerms === 'string' ? obj.customTerms.slice(0, 500) : '';
+  const customNotes = typeof obj.customNotes === 'string' ? obj.customNotes.slice(0, 500) : '';
+  const signatureLabel = (typeof obj.signatureLabel === 'string' && obj.signatureLabel.trim()) ? obj.signatureLabel.trim().slice(0, 100) : 'Authorised signatory';
+
   const locked = (meta && meta.locked) || [];
   const seen = new Set();
   const sections = [];
@@ -45,7 +62,20 @@ export function normalizeTheme(raw, meta) {
   for (const s of sections) {
     if (locked.includes(s.id)) s.visible = true;
   }
-  return { version: 1, accent, headerStyle, sections };
+  return {
+    version: 1,
+    accent,
+    headerStyle,
+    logoPosition,
+    fontFamily,
+    showHsn,
+    showUnit,
+    showDiscount,
+    customTerms,
+    customNotes,
+    signatureLabel,
+    sections,
+  };
 }
 
 // Preview colors come from the main process (billTheme:tokens), which owns
@@ -94,17 +124,33 @@ function MockPreview({ theme, tokens }) {
     </div>
   );
   const bodies = {
-    header: <>{bar(c.chipBg, c.chipText, 'TAX INVOICE · INV-0001')}{lines(2)}</>,
+    header: (
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        {theme.logoPosition === 'left' && <div style={{ width: 14, height: 14, borderRadius: 3, background: c.chipBg, marginRight: 4 }} />}
+        {bar(c.chipBg, c.chipText, 'TAX INVOICE · INV-0001')}
+        {theme.logoPosition === 'right' && <div style={{ width: 14, height: 14, borderRadius: 3, background: c.chipBg, marginLeft: 4 }} />}
+      </div>
+    ),
     billTo: <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>{lines(2)}{lines(2)}</div>,
     shipping: lines(1),
-    items: <>{bar(c.band, c.bandText, '# · Description · HSN · Qty · Amount')}{lines(2)}</>,
-    totals: <div style={{ borderTop: `2px solid ${c.grandRule}`, paddingTop: 4, textAlign: 'right', fontSize: 10, fontWeight: 700, color: c.title }}>Grand Total: ₹1,180.00</div>,
+    items: <>{bar(c.band, c.bandText, `# · Desc${theme.showHsn !== false ? ' · HSN' : ''} · Qty · Amount`)}{lines(2)}</>,
+    totals: (
+      <div>
+        {theme.showDiscount !== false && <div style={{ fontSize: 8, color: c.warn, textAlign: 'right' }}>Discount: -₹100.00</div>}
+        <div style={{ borderTop: `2px solid ${c.grandRule}`, paddingTop: 4, textAlign: 'right', fontSize: 10, fontWeight: 700, color: c.title }}>Grand Total: ₹1,180.00</div>
+      </div>
+    ),
     words: <div style={{ fontSize: 9, fontStyle: 'italic', color: 'var(--stone)' }}>One thousand one eighty only</div>,
     tax: <>{bar(c.band, c.bandText, 'Tax breakup')}{lines(1)}</>,
     bank: <div style={{ background: c.tint, borderRadius: 4, padding: 4 }}><div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>{lines(1)}{lines(1)}</div></div>,
     declaration: lines(2),
     notes: lines(1),
-    footer: <div style={{ fontSize: 8, textAlign: 'center', color: 'var(--stone-light)' }}>Computer Generated Invoice</div>,
+    footer: (
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 8, color: 'var(--stone-light)' }}>
+        <div>Computer Generated</div>
+        <div style={{ textAlign: 'right', fontWeight: 600 }}>{theme.signatureLabel || 'Authorised signatory'}</div>
+      </div>
+    ),
   };
   return (
     <div aria-hidden="true" style={{ border: '1px solid var(--line-strong)', borderRadius: 10, background: 'var(--paper-2)', padding: 10, maxHeight: 420, overflowY: 'auto' }}>
@@ -341,6 +387,112 @@ export default function BillThemeEditor({ theme, meta, onChange }) {
                 {h === 'light' ? 'Classic' : h === 'dark' ? 'Dark' : 'Color'}
               </button>
             ))}
+          </div>
+
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--stone)', margin: '12px 0 8px' }}>Logo & Font</div>
+          <div style={{ display: 'grid', gap: 10, marginBottom: 12 }}>
+            <div>
+              <div style={{ fontSize: 11, color: 'var(--stone)', marginBottom: 4 }}>Logo Position</div>
+              <div className="seg" role="group" aria-label="Logo position">
+                {[
+                  { id: 'left', label: 'Left' },
+                  { id: 'center', label: 'Center' },
+                  { id: 'right', label: 'Right' },
+                  { id: 'none', label: 'None' },
+                ].map((pos) => (
+                  <button
+                    key={pos.id}
+                    type="button"
+                    aria-selected={(theme.logoPosition || 'left') === pos.id}
+                    onClick={() => onChange({ ...theme, logoPosition: pos.id })}
+                  >
+                    {pos.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 11, color: 'var(--stone)', marginBottom: 4 }}>Font Typography</div>
+              <div className="seg" role="group" aria-label="Font typography">
+                {[
+                  { id: 'system', label: 'Clean' },
+                  { id: 'serif', label: 'Classic' },
+                  { id: 'mono', label: 'Mono' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    aria-selected={(theme.fontFamily || 'system') === f.id}
+                    onClick={() => onChange({ ...theme, fontFamily: f.id })}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--stone)', margin: '12px 0 8px' }}>Columns & Content</div>
+          <div style={{ display: 'grid', gap: 6, marginBottom: 12 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={theme.showHsn !== false}
+                onChange={(e) => onChange({ ...theme, showHsn: e.target.checked })}
+              />
+              <span>Show HSN/SAC Column</span>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={theme.showUnit !== false}
+                onChange={(e) => onChange({ ...theme, showUnit: e.target.checked })}
+              />
+              <span>Show Unit Symbol with Quantity</span>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={theme.showDiscount !== false}
+                onChange={(e) => onChange({ ...theme, showDiscount: e.target.checked })}
+              />
+              <span>Show Discount Row</span>
+            </label>
+          </div>
+
+          <div className="field" style={{ marginBottom: 10 }}>
+            <label style={{ fontSize: 11, color: 'var(--stone)' }}>Signature Label</label>
+            <input
+              className="input"
+              value={theme.signatureLabel || 'Authorised signatory'}
+              onChange={(e) => onChange({ ...theme, signatureLabel: e.target.value.slice(0, 100) })}
+              placeholder="Authorised signatory"
+              style={{ fontSize: 12 }}
+            />
+          </div>
+
+          <div className="field" style={{ marginBottom: 10 }}>
+            <label style={{ fontSize: 11, color: 'var(--stone)' }}>Default Terms & Conditions</label>
+            <textarea
+              className="input"
+              rows={2}
+              value={theme.customTerms || ''}
+              onChange={(e) => onChange({ ...theme, customTerms: e.target.value.slice(0, 500) })}
+              placeholder="e.g. Goods once sold will not be taken back."
+              style={{ fontSize: 12, resize: 'vertical' }}
+            />
+          </div>
+
+          <div className="field" style={{ marginBottom: 12 }}>
+            <label style={{ fontSize: 11, color: 'var(--stone)' }}>Default Notes</label>
+            <input
+              className="input"
+              value={theme.customNotes || ''}
+              onChange={(e) => onChange({ ...theme, customNotes: e.target.value.slice(0, 500) })}
+              placeholder="e.g. Thank you for your business!"
+              style={{ fontSize: 12 }}
+            />
           </div>
 
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--stone)', margin: '12px 0 8px' }}>Preview</div>

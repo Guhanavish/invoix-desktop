@@ -17,11 +17,13 @@ import {
   Trash2,
   Upload,
   Globe,
+  QrCode,
 } from 'lucide-react';
 import Modal from './Modal';
 import ConfirmDialog from './ConfirmDialog';
 import DriveRestoreDialog from './DriveRestoreDialog';
 import ProposalReviewModal from './ProposalReviewModal';
+import { generateQrMatrix, generateQrSvgPath } from '../lib/qrSvg';
 
 function formatDate(value) {
   if (!value) return '';
@@ -110,6 +112,8 @@ export default function DriveBackupCard({ onToast }) {
   const [configError, setConfigError] = useState('');
   const [revealedKey, setRevealedKey] = useState('');
   const [keyBusy, setKeyBusy] = useState('');
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrKey, setQrKey] = useState('');
 
   const toast = (message, severity = 'success') => onToast?.(message, severity);
 
@@ -306,6 +310,22 @@ export default function DriveBackupCard({ onToast }) {
       toast(err.message || 'Could not copy the sync key.', 'error');
     } finally {
       setKeyBusy('');
+    }
+  };
+
+  const handleShowQr = async () => {
+    let key = revealedKey || qrKey;
+    if (!key) {
+      setKeyBusy('qr');
+      try {
+        key = await loadKey();
+      } finally {
+        setKeyBusy('');
+      }
+    }
+    if (key) {
+      setQrKey(key);
+      setQrModalOpen(true);
     }
   };
 
@@ -614,6 +634,17 @@ export default function DriveBackupCard({ onToast }) {
                     title="Copy the sync key"
                   >
                     {keyBusy === 'copy' ? <Loader2 size={13} className="spin" /> : <Copy size={13} />} Copy
+                  </button>
+                )}
+                {hasSyncKey && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={handleShowQr}
+                    disabled={Boolean(keyBusy)}
+                    title="Show sync key QR code"
+                  >
+                    {keyBusy === 'qr' ? <Loader2 size={13} className="spin" /> : <QrCode size={13} />} QR
                   </button>
                 )}
               </div>
@@ -996,6 +1027,73 @@ export default function DriveBackupCard({ onToast }) {
           />
         </div>
         {configError && <div style={{ ...notice('danger'), marginTop: 12, marginBottom: 0 }}><AlertTriangle size={15} /> <span>{configError}</span></div>}
+      </Modal>
+
+      <Modal
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        title="Sync Key QR Code"
+        actions={
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setQrModalOpen(false)}
+          >
+            Done
+          </button>
+        }
+      >
+        <div style={{ textAlign: 'center', padding: '10px 0' }}>
+          {qrKey ? (() => {
+            try {
+              const matrix = generateQrMatrix(qrKey);
+              const { d, sizePx } = generateQrSvgPath(matrix, 3, 210);
+              return (
+                <div
+                  style={{
+                    display: 'inline-block',
+                    padding: 16,
+                    background: '#ffffff',
+                    borderRadius: 12,
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
+                    marginBottom: 16,
+                  }}
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox={`0 0 ${sizePx} ${sizePx}`}
+                    width={sizePx}
+                    height={sizePx}
+                    style={{ display: 'block', shapeRendering: 'crispEdges' }}
+                  >
+                    <rect width={sizePx} height={sizePx} fill="#ffffff" />
+                    <path d={d} fill="#16181d" />
+                  </svg>
+                </div>
+              );
+            } catch (e) {
+              return <div style={notice('danger')}>Could not render QR code: {e.message}</div>;
+            }
+          })() : null}
+          <div style={keyBoxStyle}>
+            <span style={{ ...monoKeyStyle, fontSize: 11, textAlign: 'center' }}>
+              {qrKey}
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={handleCopyKey}
+              disabled={Boolean(keyBusy)}
+              title="Copy key"
+            >
+              <Copy size={13} /> Copy
+            </button>
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--stone)', lineHeight: 1.5, marginTop: 8 }}>
+            Scan with the Invoix Web Portal or a camera on another PC to import your encrypted sync key.
+            Never share this key with anyone outside your accounting team.
+          </div>
+        </div>
       </Modal>
 
       <DriveRestoreDialog

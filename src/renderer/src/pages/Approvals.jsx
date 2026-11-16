@@ -6,6 +6,9 @@ import {
   RefreshCw,
   Clock,
   User,
+  Users,
+  ListChecks,
+  Hourglass,
   Mail,
   Phone,
   Building2,
@@ -13,6 +16,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Toast from '../components/Toast';
 import EmptyState from '../components/EmptyState';
 
@@ -85,6 +89,52 @@ export default function Approvals() {
         }
       />
 
+      {approvals && approvals.length > 0 && (() => {
+        const requesters = new Set(approvals.map((approval) => approval.userId)).size;
+        const fieldCount = approvals.reduce(
+          (sum, approval) => sum + Object.keys(approval.changes || {}).length,
+          0
+        );
+        const oldest = approvals.reduce((min, approval) => {
+          const stamp = new Date(approval.createdAt).getTime();
+          return Number.isFinite(stamp) ? Math.min(min, stamp) : min;
+        }, Infinity);
+        const oldestDays = Number.isFinite(oldest)
+          ? Math.max(0, Math.floor((Date.now() - oldest) / 86400000))
+          : null;
+        return (
+          <FolioStrip
+            items={[
+              {
+                label: 'Pending',
+                value: approvals.length,
+                meta: 'Awaiting review',
+                icon: Clock,
+                accent: true,
+              },
+              {
+                label: 'Requesters',
+                value: requesters,
+                meta: 'Distinct web accounts',
+                icon: Users,
+              },
+              {
+                label: 'Fields changed',
+                value: fieldCount,
+                meta: 'Across all requests',
+                icon: ListChecks,
+              },
+              {
+                label: 'Oldest',
+                value: oldestDays === null ? '—' : `${oldestDays}d`,
+                meta: oldestDays === null ? 'No timestamp' : 'Since submission',
+                icon: Hourglass,
+              },
+            ]}
+          />
+        );
+      })()}
+
       <div className="alert alert-info">
         <ShieldCheck size={16} />
         <div>
@@ -115,7 +165,7 @@ export default function Approvals() {
                   </div>
                   <h3 className="card-title">Profile change request</h3>
                 </div>
-                <span className="badge badge-pending">pending</span>
+                <span className="badge badge-warn">Pending approval</span>
               </div>
               <div className="card-body stack">
                 <div className="stack">

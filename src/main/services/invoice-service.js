@@ -1,4 +1,5 @@
 const { getDatabase, saveDatabase } = require('../database');
+const core = require('../../../packages/invoix-core/src');
 
 function createInvoice(data) {
   const db = getDatabase();
@@ -10,6 +11,17 @@ function createInvoice(data) {
   const nextNum = (company.invoice_last_number || 0) + 1;
   const invoiceNo = invoiceData.invoice_no ||
     `${company.invoice_prefix}${String(nextNum).padStart(4, '0')}`;
+
+  const submissionId = String(invoiceData.submission_id || '').trim();
+  if (submissionId) {
+    const existing = db.prepare(`
+      SELECT i.*, c.name as customer_name, c.gstin as customer_gstin
+      FROM invoices i JOIN customers c ON i.customer_id = c.id WHERE i.submission_id = ?
+    `).get(submissionId);
+    if (existing) {
+      return existing;
+    }
+  }
 
   let subTotal = 0;
   let discountTotal = 0;
@@ -28,39 +40,46 @@ function createInvoice(data) {
     const qty = parseFloat(item.quantity) || 1;
     const rate = parseFloat(item.rate) || 0;
     const discPct = parseFloat(item.discount_percent) || 0;
-    const gstRate = parseFloat(item.gst_rate) || 0;
+    const isInterState = checkInterState(data.place_of_supply, company.state_code);
+    const hasManualOverride = Boolean(item.manual_override || item.rate_source === 'manual');
+    let resolvedTaxRate = null;
+    if (!hasManualOverride && item.hsn_code && invoiceData.invoice_date) {
+      try {
+        resolvedTaxRate = core.resolveTaxRate(db, { companyId, hsnSac: item.hsn_code, date: invoiceData.invoice_date });
+      } catch (e) {
+        resolvedTaxRate = null;
+      }
+    }
+
+    const gstRate = resolvedTaxRate ? Number(resolvedTaxRate.rate) : (parseFloat(item.gst_rate) || 0);
+    const cessRate = resolvedTaxRate ? Number(resolvedTaxRate.cess) : (parseFloat(item.cess_rate ?? item.cess) || 0);
+    const cgstRate = isInterState ? 0 : (resolvedTaxRate ? Number(resolvedTaxRate.cgst) : gstRate / 2);
+    const sgstRate = isInterState ? 0 : (resolvedTaxRate ? Number(resolvedTaxRate.sgst) : gstRate / 2);
+    const igstRate = isInterState ? (resolvedTaxRate ? Number(resolvedTaxRate.igst) : gstRate) : 0;
 
     const lineTotal = qty * rate;
     const discAmt = lineTotal * (discPct / 100);
     const taxableValue = lineTotal - discAmt;
 
-    const isInterState = checkInterState(data.place_of_supply, company.state_code);
-    let cgst = 0, sgst = 0, igst = 0;
-    let rcmCgst = 0, rcmSgst = 0, rcmIgst = 0;
+    const taxCalc = core.calculateLineTax({
+      taxableValue,
+      isInterState,
+      isRcm,
+      gstRate,
+      cgstRate,
+      sgstRate,
+      igstRate,
+      cessRate,
+    });
 
-    if (isRcm) {
-      if (isInterState) {
-        rcmIgst = taxableValue * (gstRate / 100);
-      } else {
-        rcmCgst = taxableValue * (gstRate / 200);
-        rcmSgst = taxableValue * (gstRate / 200);
-      }
-      // Under reverse charge on sales, recipient pays tax directly to govt;
-      // supplier does not collect CGST/SGST/IGST from customer.
-      cgst = 0;
-      sgst = 0;
-      igst = 0;
-    } else {
-      if (isInterState) {
-        igst = taxableValue * (gstRate / 100);
-      } else {
-        cgst = taxableValue * (gstRate / 200);
-        sgst = taxableValue * (gstRate / 200);
-      }
-    }
-
-    const cess = taxableValue * ((parseFloat(item.cess) || 0) / 100);
-    const total = taxableValue + cgst + sgst + igst + cess;
+    const cgst = taxCalc.cgst;
+    const sgst = taxCalc.sgst;
+    const igst = taxCalc.igst;
+    const cess = taxCalc.cess;
+    const total = taxCalc.total;
+    const rcmCgst = taxCalc.rcmCgst;
+    const rcmSgst = taxCalc.rcmSgst;
+    const rcmIgst = taxCalc.rcmIgst;
 
     subTotal += lineTotal;
     discountTotal += discAmt;
@@ -84,6 +103,11 @@ function createInvoice(data) {
       discount_percent: discPct,
       taxable_value: Math.round(taxableValue * 100) / 100,
       gst_rate: gstRate,
+      tax_rate_id: resolvedTaxRate?.id || null,
+      cgst_rate: cgstRate,
+      sgst_rate: sgstRate,
+      igst_rate: igstRate,
+      cess_rate: cessRate,
       cgst: Math.round(cgst * 100) / 100,
       sgst: Math.round(sgst * 100) / 100,
       igst: Math.round(igst * 100) / 100,
@@ -120,8 +144,9 @@ function createInvoice(data) {
         bill_of_lading_no, terms_of_delivery, mode_terms_of_payment,
         other_references, destination,
         due_date,
-        notes, terms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        notes, terms,
+        submission_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       invoiceNo, invoiceData.invoice_date, invoiceData.customer_id,
       companyId, invoiceData.type || 'Sales', invoiceData.place_of_supply || '', invoiceData.supply_type || 'B2B',
@@ -136,7 +161,8 @@ function createInvoice(data) {
       invoiceData.mode_terms_of_payment || '', invoiceData.other_references || '',
       invoiceData.destination || '',
       invoiceData.due_date || '',
-      invoiceData.notes || '', invoiceData.terms || ''
+      invoiceData.notes || '', invoiceData.terms || '',
+      submissionId
     );
 
     const invoiceId = result.lastInsertRowid;
@@ -146,14 +172,14 @@ function createInvoice(data) {
         INSERT INTO invoice_items (
           invoice_id, product_id, description, hsn_code, quantity, unit, rate,
           discount_percent, taxable_value, gst_rate, cgst, sgst, igst,
-          rcm_cgst, rcm_sgst, rcm_igst, cess, total
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          rcm_cgst, rcm_sgst, rcm_igst, cess, total, tax_rate_id, cgst_rate, sgst_rate, igst_rate, cess_rate
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         invoiceId, item.product_id, item.description, item.hsn_code,
         item.quantity, item.unit, item.rate, item.discount_percent,
         item.taxable_value, item.gst_rate, item.cgst, item.sgst,
         item.igst, item.rcm_cgst, item.rcm_sgst, item.rcm_igst,
-        item.cess, item.total
+        item.cess, item.total, item.tax_rate_id, item.cgst_rate, item.sgst_rate, item.igst_rate, item.cess_rate
       );
     }
 

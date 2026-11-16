@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, FileText, Printer, Truck, Loader2 } from 'lucide-react';
+import { ArrowLeft, FileText, Printer, Truck, Loader2, ListOrdered, IndianRupee, CheckCircle2, Scale, Eye } from 'lucide-react';
 import EmptyState from '../components/EmptyState';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Toast from '../components/Toast';
+import InvoicePaper from '../components/InvoicePaper';
 
 const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
 const formatDate = (dateStr) => { if (!dateStr) return ''; const p = dateStr.split('-'); return p.length === 3 ? `${p[2]}-${p[1]}-${p[0]}` : dateStr; };
@@ -16,6 +18,7 @@ export default function InvoiceView() {
   const [toast, setToast] = useState(null);
   const [printing, setPrinting] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [view, setView] = useState('paper'); // 'paper' | 'details'
 
   useEffect(() => {
     let alive = true;
@@ -107,6 +110,24 @@ export default function InvoiceView() {
           }
           actions={
             <>
+              <div style={{ display: 'inline-flex', background: 'var(--paper-2)', padding: 2, borderRadius: 8, border: '1px solid var(--line)' }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${view === 'paper' ? 'btn-primary' : 'btn-ghost'}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => setView('paper')}
+                >
+                  <Eye size={13} /> Paper view
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${view === 'details' ? 'btn-primary' : 'btn-ghost'}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => setView('details')}
+                >
+                  <FileText size={13} /> Details
+                </button>
+              </div>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => navigate('/invoices')}>
                 <ArrowLeft size={16} /> Back
               </button>
@@ -119,9 +140,45 @@ export default function InvoiceView() {
             </>
           }
         />
+
+        <FolioStrip
+          items={[
+            {
+              label: 'Line items',
+              value: (invoice.items || []).length,
+              meta: invoice.supply_type || 'Supply',
+              icon: ListOrdered,
+            },
+            {
+              label: 'Grand total',
+              value: `₹${formatCurrency(invoice.grand_total)}`,
+              meta: 'Inclusive of tax',
+              icon: IndianRupee,
+              accent: true,
+            },
+            {
+              label: 'Paid',
+              value: `₹${formatCurrency(invoice.paid_amount)}`,
+              meta: Number(invoice.grand_total || 0) > 0
+                ? `${Math.round((Number(invoice.paid_amount || 0) / Number(invoice.grand_total || 1)) * 100)}% settled`
+                : 'No amount due',
+              icon: CheckCircle2,
+            },
+            {
+              label: 'Balance',
+              value: `₹${formatCurrency(Number(invoice.grand_total || 0) - Number(invoice.paid_amount || 0))}`,
+              meta: Number(invoice.grand_total || 0) - Number(invoice.paid_amount || 0) > 0.005 ? 'Still receivable' : 'Settled in full',
+              icon: Scale,
+            },
+          ]}
+        />
       </div>
 
-      <div className="card card-pad" style={{ marginBottom: 16 }}>
+      {view === 'paper' ? (
+        <InvoicePaper invoice={invoice} company={company} onPrint={handlePrint} />
+      ) : (
+        <>
+          <div className="card card-pad" style={{ marginBottom: 16 }}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24 }}>
           <div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--stone)', marginBottom: 4 }}>
@@ -312,6 +369,8 @@ export default function InvoiceView() {
           <div style={{ fontSize: 12, color: 'var(--stone-light)', fontStyle: 'italic', marginTop: 8 }}>{invoice.amount_in_words}</div>
         </div>
       </div>
+        </>
+      )}
 
       <Toast message={toast?.message} type={toast?.severity === 'error' ? 'error' : 'success'} />
     </div>

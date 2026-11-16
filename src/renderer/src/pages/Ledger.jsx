@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Wallet, Plus, Search } from 'lucide-react';
+import { Wallet, Plus, Search, Users, ArrowDownLeft, ArrowUpRight, Scale } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Modal from '../components/Modal';
 import Toast from '../components/Toast';
 import EmptyState from '../components/EmptyState';
@@ -110,6 +111,10 @@ export default function Ledger() {
 
   const hasFilters = search || selectedCustomer || fromDate || toDate;
 
+  const totalDebit = balances.reduce((sum, balance) => sum + Number(balance.total_debit || 0), 0);
+  const totalCredit = balances.reduce((sum, balance) => sum + Number(balance.total_credit || 0), 0);
+  const net = totalDebit - totalCredit;
+
   return (
     <div className="page">
       <PageHeader
@@ -121,6 +126,36 @@ export default function Ledger() {
             <Plus size={14} /> Add Entry
           </button>
         }
+      />
+
+      <FolioStrip
+        items={[
+          {
+            label: 'Parties',
+            value: balances.length,
+            meta: 'With ledger movement',
+            icon: Users,
+            accent: true,
+          },
+          {
+            label: 'Total debit',
+            value: `₹${formatCurrency(totalDebit)}`,
+            meta: 'Dr side of the book',
+            icon: ArrowDownLeft,
+          },
+          {
+            label: 'Total credit',
+            value: `₹${formatCurrency(totalCredit)}`,
+            meta: 'Cr side of the book',
+            icon: ArrowUpRight,
+          },
+          {
+            label: 'Net position',
+            value: Math.abs(net) < 0.005 ? 'Balanced' : `${net > 0 ? 'Dr' : 'Cr'} ₹${formatCurrency(Math.abs(net))}`,
+            meta: Math.abs(net) < 0.005 ? 'Both sides agree' : net > 0 ? 'Receivable overall' : 'Payable overall',
+            icon: Scale,
+          },
+        ]}
       />
 
       {balances.length === 0 ? (

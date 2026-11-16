@@ -4,6 +4,7 @@ import {
   Upload, Download, ArrowRightLeft, Printer, Clipboard, Save, Check, Filter, Layers, Clock
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Tabs from '../components/Tabs';
 
 const formatCurrency = (val) =>
@@ -633,6 +634,36 @@ export default function Accounting() {
         icon={BookOpen}
         title="Accounting & Double-Entry Suite"
         subtitle="Voucher entry, post-dated cheques, bank reconciliation, audit trail, chart of accounts, and statutory reports."
+      />
+
+      <FolioStrip
+        items={[
+          {
+            label: 'Voucher types',
+            value: voucherTypes.length,
+            meta: 'Postable document kinds',
+            icon: Layers,
+            accent: true,
+          },
+          {
+            label: 'Ledger accounts',
+            value: chart.ledgers?.length || 0,
+            meta: 'In the chart of accounts',
+            icon: BookOpen,
+          },
+          {
+            label: 'Account groups',
+            value: chart.groups?.length || 0,
+            meta: 'Trial-balance headings',
+            icon: Filter,
+          },
+          {
+            label: 'Bank accounts',
+            value: bankAccounts.length,
+            meta: 'Available for reconciliation',
+            icon: ArrowRightLeft,
+          },
+        ]}
       />
 
       <Tabs

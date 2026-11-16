@@ -93,32 +93,49 @@ function requireConfig(config) {
 function successPage(message) {
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Invoix — Google Drive</title>
+<title>Invoix — Google Authorization</title>
 <style>
   :root { color-scheme: light dark; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center;
     font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-    background: #f8fafc; color: #0f172a; }
-  main { max-width: 420px; padding: 40px 28px; text-align: center; }
-  .badge { width: 56px; height: 56px; border-radius: 50%; background: #d1fae5;
-    color: #047857; display: grid; place-items: center; margin: 0 auto 18px;
-    font-size: 28px; font-weight: 700; }
-  h1 { font-size: 20px; margin: 0 0 8px; }
-  p { margin: 0; color: #475569; line-height: 1.55; font-size: 14px; }
-  @media (prefers-color-scheme: dark) {
-    body { background: #0f172a; color: #f1f5f9; }
-    p { color: #94a3b8; }
-    .badge { background: #06382a; color: #34d399; }
-  }
-</style></head>
-<body><main><div class="badge">✓</div><h1>${message.title}</h1><p>${message.body}</p></main></body></html>`;
+    background: #0e0f12; color: #f8fafc; }
+  main { max-width: 440px; padding: 48px 32px; text-align: center; background: #16181d;
+    border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 16px; box-shadow: 0 20px 40px rgba(0,0,0,0.4); }
+  .logo { width: 44px; height: 44px; border-radius: 11px; background: linear-gradient(135deg, #f59e0b, #d97706);
+    display: inline-grid; place-items: center; margin-bottom: 20px; box-shadow: 0 8px 24px rgba(245, 158, 11, 0.35); }
+  .badge { width: 56px; height: 56px; border-radius: 50%; background: #10291f;
+    color: #34d399; display: grid; place-items: center; margin: 0 auto 18px;
+    font-size: 26px; font-weight: 700; border: 1.5px solid rgba(52, 211, 153, 0.3); }
+  h1 { font-size: 21px; font-weight: 700; margin: 0 0 10px; color: #fff; letter-spacing: -0.02em; }
+  p { margin: 0 0 16px; color: #94a3b8; line-height: 1.6; font-size: 14px; }
+  .sub { font-size: 12px; color: #64748b; font-family: monospace; }
+</style>
+<script>
+  setTimeout(() => {
+    try { window.close(); } catch(e) {}
+  }, 2200);
+</script>
+</head>
+<body>
+  <main>
+    <div class="logo">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+        <polyline points="14 2 14 8 20 8"></polyline>
+      </svg>
+    </div>
+    <div class="badge">✓</div>
+    <h1>${message.title}</h1>
+    <p>${message.body}</p>
+    <div class="sub">You may now close this browser tab and return to Invoix.</div>
+  </main>
+</body></html>`;
 }
 
 function errorPage(message) {
-  return successPage({ title: 'Connection cancelled', body: message }).replace(
-    '<div class="badge">✓</div>',
-    '<div class="badge" style="background:#fee2e2;color:#b91c1c">!</div>'
-  );
+  return successPage({ title: 'Connection cancelled', body: message })
+    .replace('<div class="badge">✓</div>', '<div class="badge" style="background:#3a1414;color:#f87171;border-color:rgba(248,113,113,0.3)">!</div>')
+    .replace('<h1>Connection cancelled</h1>', '<h1 style="color:#fca5a5">Connection cancelled</h1>');
 }
 
 function listenOnPort(server, port) {

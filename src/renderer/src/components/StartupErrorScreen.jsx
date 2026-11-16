@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { AlertTriangle, RefreshCw, FileText, Download, ShieldAlert, ArrowLeft } from 'lucide-react';
+import { getActiveBrandIcon } from '../lib/brandIcons';
 
 export default function StartupErrorScreen({ error, onDismissReadOnly }) {
   const [backups, setBackups] = useState([]);
@@ -58,8 +59,6 @@ export default function StartupErrorScreen({ error, onDismissReadOnly }) {
       if (res?.success) {
         setExportedPath(res.filePath);
         setMessage(`Diagnostics export saved to: ${res.filePath}`);
-      } else {
-        setMessage('Export cancelled or failed.');
       }
     } catch (err) {
       setMessage(`Export failed: ${err.message}`);
@@ -75,8 +74,8 @@ export default function StartupErrorScreen({ error, onDismissReadOnly }) {
       left: 0,
       right: 0,
       bottom: 0,
-      backgroundColor: 'var(--paper, #fdfbf7)',
-      color: 'var(--ink, #1c1917)',
+      backgroundColor: 'var(--paper)',
+      color: 'var(--ink)',
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
@@ -87,19 +86,32 @@ export default function StartupErrorScreen({ error, onDismissReadOnly }) {
       <div style={{
         maxWidth: 640,
         width: '100%',
-        backgroundColor: 'var(--paper-2, #ffffff)',
-        border: '1px solid var(--line-strong, #e7e5e4)',
+        backgroundColor: 'var(--paper-2)',
+        border: '1px solid var(--line-strong)',
         borderRadius: 16,
         padding: 32,
         boxShadow: '0 20px 40px rgba(0, 0, 0, 0.08)'
       }}>
+        {/* Brand Header */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20, paddingBottom: 16, borderBottom: '1px solid var(--line)' }}>
+          <img
+            src={getActiveBrandIcon()}
+            alt="Invoix"
+            style={{ width: 34, height: 34, borderRadius: 8, objectFit: 'contain' }}
+          />
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-display, serif)', color: 'var(--ink)' }}>Invoix</div>
+            <div style={{ fontSize: 12, color: 'var(--stone)' }}>Ledger · Billing · GST</div>
+          </div>
+        </div>
+
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 16 }}>
           <div style={{
             width: 44,
             height: 44,
             borderRadius: 12,
-            backgroundColor: 'var(--danger-soft, rgba(220, 38, 38, 0.12))',
-            color: 'var(--danger, #dc2626)',
+            backgroundColor: 'var(--danger-soft)',
+            color: 'var(--danger)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center'
@@ -107,22 +119,22 @@ export default function StartupErrorScreen({ error, onDismissReadOnly }) {
             <AlertTriangle size={24} />
           </div>
           <div>
-            <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0, color: 'var(--danger, #dc2626)' }}>
+            <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0, color: 'var(--danger)' }}>
               Database Startup Error
             </h1>
-            <div style={{ fontSize: 13, fontFamily: 'monospace', color: 'var(--stone, #78716c)' }}>
+            <div style={{ fontSize: 13, fontFamily: 'monospace', color: 'var(--stone)' }}>
               Error Code: <b>{error?.code || 'E_DB_CORRUPT'}</b>
             </div>
           </div>
         </div>
 
         <div style={{
-          backgroundColor: 'var(--danger-soft, rgba(220, 38, 38, 0.08))',
-          border: '1px solid var(--danger, rgba(220, 38, 38, 0.25))',
+          backgroundColor: 'var(--danger-soft)',
+          border: '1px solid var(--danger-border, var(--danger))',
           borderRadius: 8,
           padding: 14,
           fontSize: 14,
-          color: 'var(--danger, #dc2626)',
+          color: 'var(--danger)',
           lineHeight: 1.5,
           marginBottom: 20
         }}>
@@ -133,7 +145,7 @@ export default function StartupErrorScreen({ error, onDismissReadOnly }) {
           <div style={{
             fontSize: 12,
             fontFamily: 'monospace',
-            backgroundColor: 'var(--paper-3, #f5f5f4)',
+            backgroundColor: 'var(--paper-3)',
             padding: 10,
             borderRadius: 6,
             marginBottom: 20,
@@ -144,7 +156,7 @@ export default function StartupErrorScreen({ error, onDismissReadOnly }) {
           </div>
         )}
 
-        <div style={{ fontSize: 13, color: 'var(--stone, #78716c)', marginBottom: 20 }}>
+        <div style={{ fontSize: 13, color: 'var(--stone)', marginBottom: 20 }}>
           Your data has been preserved. You can restore from an automatic backup generation, open in read-only mode to view cached records, or export a redacted diagnostic bundle for support.
         </div>
 
@@ -152,8 +164,8 @@ export default function StartupErrorScreen({ error, onDismissReadOnly }) {
           <div style={{
             padding: 10,
             borderRadius: 6,
-            backgroundColor: message.includes('failed') ? 'var(--danger-soft, rgba(220, 38, 38, 0.08))' : 'var(--success-soft, rgba(5, 150, 105, 0.08))',
-            color: message.includes('failed') ? 'var(--danger, #dc2626)' : 'var(--success, #059669)',
+            backgroundColor: message.includes('failed') ? 'var(--danger-soft)' : 'var(--success-soft)',
+            color: message.includes('failed') ? 'var(--danger)' : 'var(--success)',
             fontSize: 13,
             marginBottom: 16
           }}>

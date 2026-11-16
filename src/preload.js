@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Products
   getProducts: (search) => ipcRenderer.invoke('products:getAll', search),
   getProduct: (id) => ipcRenderer.invoke('products:get', id),
+  getProductByBarcode: (barcode) => ipcRenderer.invoke('products:byBarcode', barcode),
   createProduct: (data) => ipcRenderer.invoke('products:create', data),
   updateProduct: (id, data) => ipcRenderer.invoke('products:update', id, data),
   deleteProduct: (id) => ipcRenderer.invoke('products:delete', id),
@@ -37,6 +38,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   updateInvoicePayment: (id, paidAmount) => ipcRenderer.invoke('invoices:updatePayment', id, paidAmount),
   deleteInvoice: (id) => ipcRenderer.invoke('invoices:delete', id),
   getNextInvoiceNo: (companyId) => ipcRenderer.invoke('invoices:nextNo', companyId),
+  getInvoiceDraft: (companyId, options) => ipcRenderer.invoke('invoices:getDraft', companyId, options),
+  saveInvoiceDraft: (companyId, data, options) => ipcRenderer.invoke('invoices:saveDraft', { companyId, data, options }),
+  clearInvoiceDraft: (companyId, options) => ipcRenderer.invoke('invoices:clearDraft', companyId, options),
 
   // Reports
   getDashboardData: (companyId) => ipcRenderer.invoke('reports:dashboard', companyId),
@@ -80,6 +84,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   exportCustomers: () => ipcRenderer.invoke('export:customers'),
   importProducts: () => ipcRenderer.invoke('import:products'),
   exportProducts: () => ipcRenderer.invoke('export:products'),
+  importSelectAndParseFile: () => ipcRenderer.invoke('import:selectAndParseFile'),
+  importExecuteBatch: (data) => ipcRenderer.invoke('import:executeBatch', data),
+
+  // Recurring invoices (§Feature H)
+  recurringListSchedules: (params) => ipcRenderer.invoke('recurring:listSchedules', params),
+  recurringCreateSchedule: (data) => ipcRenderer.invoke('recurring:createSchedule', data),
+  recurringUpdateSchedule: (id, data) => ipcRenderer.invoke('recurring:updateSchedule', id, data),
+  recurringPauseResume: (id, isPaused) => ipcRenderer.invoke('recurring:pauseResume', id, isPaused),
+  recurringDeleteSchedule: (id) => ipcRenderer.invoke('recurring:deleteSchedule', id),
+  recurringListOccurrences: (params) => ipcRenderer.invoke('recurring:listOccurrences', params),
+  recurringGenerateDrafts: (params) => ipcRenderer.invoke('recurring:generateDrafts', params),
+  recurringUpdateOccurrenceStatus: (id, status) => ipcRenderer.invoke('recurring:updateOccurrenceStatus', id, status),
+
+  // Collections Workspace (§Feature J)
+  collectionsGetWorkspace: (params) => ipcRenderer.invoke('collections:getWorkspace', params),
+  collectionsGetCustomerStatement: (params) => ipcRenderer.invoke('collections:getCustomerStatement', params),
 
   // Portal auth gate (login once, powers sync + updates + web connections)
   authLogin: (data) => ipcRenderer.invoke('auth:login', data),
@@ -97,6 +117,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   driveList: () => ipcRenderer.invoke('drive:list'),
   driveBackup: () => ipcRenderer.invoke('drive:backup'),
   driveRestore: (data) => ipcRenderer.invoke('drive:restore', data || {}),
+  drivePreviewRestore: (data) => ipcRenderer.invoke('drive:previewRestore', data || {}),
+  driveListSafetyCopies: () => ipcRenderer.invoke('drive:listSafetyCopies'),
   driveListProposals: () => ipcRenderer.invoke('drive:listProposals'),
   driveFetchProposal: (data) => ipcRenderer.invoke('drive:fetchProposal', data || {}),
   driveAcceptProposal: (data) => ipcRenderer.invoke('drive:acceptProposal', data || {}),
@@ -217,6 +239,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   recordAudit: (data) => ipcRenderer.invoke('audit:record', data || {}),
 
   listTaxUnits: (companyId) => ipcRenderer.invoke('taxUnits:list', { companyId }),
+  listTaxRates: (companyId) => ipcRenderer.invoke('taxRates:list', { companyId }),
+  resolveTaxRate: (data) => ipcRenderer.invoke('taxRates:resolve', data || {}),
+  createTaxRate: (data) => ipcRenderer.invoke('taxRates:create', data || {}),
+  closeTaxRate: (data) => ipcRenderer.invoke('taxRates:close', data || {}),
+  deleteTaxRate: (id, companyId) => ipcRenderer.invoke('taxRates:delete', { id, companyId }),
   createTaxUnit: (data) => ipcRenderer.invoke('taxUnits:create', data || {}),
   updateTaxUnit: (data) => ipcRenderer.invoke('taxUnits:update', data || {}),
   deleteTaxUnit: (id) => ipcRenderer.invoke('taxUnits:delete', { id }),

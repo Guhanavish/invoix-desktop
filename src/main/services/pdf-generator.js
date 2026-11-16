@@ -186,13 +186,21 @@ function generateInvoice(invoiceId) {
   // toggle them. Data-driven conditionals (shipping, tax, notes) stay
   // inside their block; theme visibility is applied at assembly below.
   // (docDefinition is assembled after the last section.)
+  const showLogo = logoBase64 && theme.logoPosition !== 'none';
+  const logoLeft = showLogo && (theme.logoPosition === 'left' || !theme.logoPosition);
+  const logoRight = showLogo && theme.logoPosition === 'right';
+  const logoCenter = showLogo && theme.logoPosition === 'center';
+
   const secHeader = [
+      ...(logoCenter ? [
+        { image: logoBase64, width: 80, height: 80, alignment: 'center', margin: [0, 0, 0, 8] },
+      ] : []),
       {
         columns: [
           {
             width: '*',
             stack: [
-              ...(logoBase64 ? [
+              ...(logoLeft ? [
                 { image: logoBase64, width: 80, height: 80, alignment: 'left', margin: [0, 0, 0, 4] },
               ] : []),
               { text: supplier.name, style: 'companyName' },
@@ -208,6 +216,9 @@ function generateInvoice(invoiceId) {
           {
             width: 'auto',
             stack: [
+              ...(logoRight ? [
+                { image: logoBase64, width: 80, height: 80, alignment: 'right', margin: [0, 0, 0, 4] },
+              ] : []),
               { text: docTitle, style: 'titlePill' },
               { text: '', margin: [0, 4] },
               { text: `Invoice No: ${invoice.invoice_no}`, style: 'invoiceNo' },
@@ -316,30 +327,46 @@ function generateInvoice(invoiceId) {
       ] : []),
   ];
 
+  const hasHsn = theme.showHsn !== false;
+  const hasUnit = theme.showUnit !== false;
+
+  const tableHeaderRow = [
+    { text: 'Sl No', style: 'tableHeaderText' },
+    { text: 'Description of Goods', style: 'tableHeaderText' },
+    ...(hasHsn ? [{ text: 'HSN/SAC', style: 'tableHeaderText', alignment: 'center' }] : []),
+    { text: 'Qty', style: 'tableHeaderText', alignment: 'right' },
+    { text: 'Rate', style: 'tableHeaderText', alignment: 'right' },
+    ...(hasUnit ? [{ text: 'Per', style: 'tableHeaderText', alignment: 'center' }] : []),
+    { text: 'Taxable Value', style: 'tableHeaderText', alignment: 'right' },
+    { text: 'Amount', style: 'tableHeaderText', alignment: 'right' },
+  ];
+
+  const tableWidths = [
+    20,
+    '*',
+    ...(hasHsn ? [50] : []),
+    40,
+    40,
+    ...(hasUnit ? [40] : []),
+    55,
+    55,
+  ];
+
   const secItems = [
       {
         style: 'itemsTable',
         table: {
           headerRows: 1,
-          widths: [20, '*', 50, 40, 40, 40, 55, 55],
+          widths: tableWidths,
           body: [
-            [
-              { text: 'Sl No', style: 'tableHeaderText' },
-              { text: 'Description of Goods', style: 'tableHeaderText' },
-              { text: 'HSN/SAC', style: 'tableHeaderText', alignment: 'center' },
-              { text: 'Qty', style: 'tableHeaderText', alignment: 'right' },
-              { text: 'Rate', style: 'tableHeaderText', alignment: 'right' },
-              { text: 'Per', style: 'tableHeaderText', alignment: 'center' },
-              { text: 'Taxable Value', style: 'tableHeaderText', alignment: 'right' },
-              { text: 'Amount', style: 'tableHeaderText', alignment: 'right' },
-            ],
+            tableHeaderRow,
             ...items.map((item, idx) => [
               { text: String(idx + 1), style: 'cellText', alignment: 'center' },
               { text: item.description, style: 'cellText' },
-              { text: item.hsn_code || '-', style: 'cellText', alignment: 'center' },
+              ...(hasHsn ? [{ text: item.hsn_code || '-', style: 'cellText', alignment: 'center' }] : []),
               { text: formatNum(item.quantity), style: 'cellText', alignment: 'right' },
               { text: formatNum(item.rate), style: 'cellText', alignment: 'right' },
-              { text: item.unit || 'Nos', style: 'cellText', alignment: 'center' },
+              ...(hasUnit ? [{ text: item.unit || 'Nos', style: 'cellText', alignment: 'center' }] : []),
               { text: formatNum(item.taxable_value), style: 'cellText', alignment: 'right' },
               { text: formatNum(item.total), style: 'cellText', alignment: 'right' },
             ]),
@@ -359,7 +386,7 @@ function generateInvoice(invoiceId) {
               { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 230, y2: 0, lineWidth: 0.5, lineColor: '#aaaaaa' }] },
               { columns: [{ width: '*', text: 'Total Quantity:', style: 'totalLabel' }, { width: 'auto', text: `${formatNum(totalQty)}`, style: 'totalValue' }] },
               { columns: [{ width: '*', text: 'Total Amount:', style: 'totalLabel' }, { width: 'auto', text: `${formatNum(invoice.sub_total)}`, style: 'totalValue' }] },
-              ...(invoice.discount_total > 0 ? [
+              ...(theme.showDiscount !== false && invoice.discount_total > 0 ? [
                 { columns: [{ width: '*', text: 'Discount:', style: 'totalLabel' }, { width: 'auto', text: `(${formatNum(invoice.discount_total)})`, style: 'totalValue', color: tc.warn }] },
               ] : []),
               { columns: [{ width: '*', text: 'Taxable Value:', style: 'totalLabel' }, { width: 'auto', text: formatNum(invoice.sub_total - invoice.discount_total), style: 'totalValue' }] },
@@ -475,25 +502,41 @@ function generateInvoice(invoiceId) {
 
   ];
 
+  const termsText = invoice.terms || theme.customTerms || '';
   const secDeclaration = [
       {
         stack: [
           { text: 'Declaration', style: 'sectionTitle', margin: [0, 0, 0, 2] },
-          { text: `We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.${invoice.terms ? ` ${invoice.terms}` : ''}`, style: 'notesText' },
+          { text: `We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.${termsText ? ` ${termsText}` : ''}`, style: 'notesText' },
         ],
         margin: [0, 0, 0, 6],
       },
-
   ];
 
+  const noteContent = invoice.notes || theme.customNotes;
   const secNotes = [
-      invoice.notes ? [
+      noteContent ? [
         { text: 'Notes:', style: 'sectionTitle', margin: [0, 4, 0, 2] },
-        { text: invoice.notes, style: 'notesText' },
+        { text: noteContent, style: 'notesText' },
       ] : [],
   ];
 
   const secFooter = [
+      {
+        columns: [
+          { text: termsText, style: 'notesText', width: '*' },
+          {
+            width: 'auto',
+            stack: [
+              { text: `for ${supplier.name}`, style: 'companyDetail', alignment: 'right' },
+              { text: '', margin: [0, 10] },
+              { text: theme.signatureLabel || 'Authorised signatory', style: 'companyDetail', bold: true, alignment: 'right' },
+            ],
+            alignment: 'right',
+          },
+        ],
+        margin: [0, 6, 0, 6],
+      },
       { text: `SUBJECT TO ${company.jurisdiction_text || (supplier.address ? supplier.address.split(',').pop().trim().toUpperCase() : '')} JURISDICTION`, style: 'jurisdiction', margin: [0, 2, 0, 0] },
       { text: 'This is a Computer Generated Invoice', style: 'computerGen', margin: [0, 4, 0, 0] },
   ];

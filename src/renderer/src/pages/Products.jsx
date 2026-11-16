@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, Pencil, Trash2, Search, Upload, Download, Package } from 'lucide-react';
+import { Plus, Pencil, Trash2, Search, Upload, Download, Package, Boxes, Wrench, IndianRupee } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import FolioStrip from '../components/FolioStrip';
 import Modal from '../components/Modal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Toast from '../components/Toast';
@@ -83,6 +84,13 @@ export default function Products() {
     if (result?.success) showToast(`${result.count} products exported`);
   };
 
+  const goods = products.filter((product) => !product.is_service).length;
+  const services = products.length - goods;
+  const catalogueValue = products.reduce(
+    (sum, product) => sum + Number(product.price || 0) * Number(product.stock_quantity || 0),
+    0
+  );
+
   return (
     <div className="page">
       <PageHeader
@@ -106,6 +114,36 @@ export default function Products() {
             </button>
           </>
         }
+      />
+
+      <FolioStrip
+        items={[
+          {
+            label: 'Catalogue',
+            value: products.length,
+            meta: search ? 'Filtered view' : 'Items on the master',
+            icon: Package,
+            accent: true,
+          },
+          {
+            label: 'Goods',
+            value: goods,
+            meta: 'Stocked lines',
+            icon: Boxes,
+          },
+          {
+            label: 'Services',
+            value: services,
+            meta: 'No stock movement',
+            icon: Wrench,
+          },
+          {
+            label: 'Stock value',
+            value: `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(catalogueValue)}`,
+            meta: 'Price × on-hand quantity',
+            icon: IndianRupee,
+          },
+        ]}
       />
 
       <div className="toolbar">

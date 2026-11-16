@@ -4,8 +4,10 @@
   "description": "Professional GST billing desktop app: tax invoices, PDFs, ledger, and seamless web sync",
   "main": "src/main/main.js",
   "scripts": {
-    "test": "npm run test:core && npm run test:rules && npm run test:golden && npm run test:migrate && npm run test:schema && npm run test:determinism && npm run test:compliance && npm run test:perf && npm run test:startup && npm run test:durability && npm run test:extended && npm run test:drive && npm run check:core-parity",
+    "test": "npm run test:core && npm run test:rules && npm run test:golden && npm run test:migrate && npm run test:schema && npm run test:determinism && npm run test:compliance && npm run test:perf && npm run test:startup && npm run test:durability && npm run test:extended && npm run test:drive && npm run test:tax-rates && npm run test:features && npm run check:core-parity",
+    "test:features": "node --test tests/draft-recovery.test.js tests/quick-add.test.js tests/bill-theme.test.js tests/fast-billing.test.js tests/preflight.test.js tests/backup-centre.test.js tests/import-wizard.test.js tests/recurring.test.js tests/tax-unit-validity.test.js tests/collections.test.js",
     "test:core": "node --test packages/invoix-core/tests/core.test.js",
+    "test:tax-rates": "node --test packages/invoix-core/tests/tax-rates.test.js tests/tax-rate-invoice.test.js tests/line-tax-resolution.test.js",
     "test:rules": "node scripts/validate-rules.js",
     "test:golden": "node --test packages/invoix-core/tests/golden.test.js",
     "test:migrate": "node --test packages/invoix-core/tests/migration.test.js",
@@ -28,7 +30,7 @@
     "test:startup": "node --test packages/invoix-core/tests/startup-smoke.test.js",
     "test:durability": "node --test packages/invoix-core/tests/durability.test.js",
     "test:extended": "node --test packages/invoix-core/tests/anomalies.test.js packages/invoix-core/tests/audit.test.js packages/invoix-core/tests/bank-recon.test.js packages/invoix-core/tests/commands.test.js packages/invoix-core/tests/counter-pwa.test.js packages/invoix-core/tests/diagnostics.test.js packages/invoix-core/tests/doc-intelligence.test.js packages/invoix-core/tests/encryption.test.js packages/invoix-core/tests/extensions.test.js packages/invoix-core/tests/logger.test.js packages/invoix-core/tests/nl-reporting.test.js packages/invoix-core/tests/pdc.test.js packages/invoix-core/tests/posting-matrix.test.js packages/invoix-core/tests/search.test.js packages/invoix-core/tests/settlement.test.js packages/invoix-core/tests/sync-conflict.test.js packages/invoix-core/tests/sync-health.test.js packages/invoix-core/tests/tally-client.test.js packages/invoix-core/tests/tax-unit.test.js packages/invoix-core/tests/update-signing.test.js packages/invoix-core/tests/voucher-template.test.js",
-    "test:drive": "node --test tests/drive-envelope.test.js tests/drive-logic.test.js tests/drive-sync-key.test.js tests/drive-proposal.test.js",
+    "test:drive": "node --test tests/drive-envelope.test.js tests/drive-logic.test.js tests/drive-sync-key.test.js tests/drive-proposal.test.js tests/sync-service-auth.test.js",
     "test:compliance": "node --test packages/invoix-core/tests/gstr1-portal.test.js packages/invoix-core/tests/gstr2a-match.test.js packages/invoix-core/tests/ewaybill.test.js packages/invoix-core/tests/tds.test.js packages/invoix-core/tests/rcm.test.js packages/invoix-core/tests/stock.test.js packages/invoix-core/tests/valuation.test.js packages/invoix-core/tests/bill-theme.test.js packages/invoix-core/tests/cost-centres.test.js packages/invoix-core/tests/payment-link.test.js packages/invoix-core/tests/permissions.test.js packages/invoix-core/tests/api-webhooks.test.js packages/invoix-core/tests/messaging.test.js packages/invoix-core/tests/notifications.test.js"
   },
   "dependencies": {
@@ -82,6 +84,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "perMachine": false,
       "shortcutName": "Invoix"
     }
   },

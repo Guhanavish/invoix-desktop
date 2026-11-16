@@ -1,6 +1,7 @@
 const { ipcMain, dialog } = require('electron');
 const { getDatabase, saveDatabase } = require('./database');
 const invoiceService = require('./services/invoice-service');
+const draftService = require('./services/draft-service');
 const pdfGenerator = require('./services/pdf-generator');
 const backupService = require('./services/backup-service');
 const syncService = require('./services/sync-service');
@@ -59,6 +60,8 @@ function registerIpcHandlers() {
   registerWorkQueueHandlers();
   registerPlatformHandlers();
   registerDifferentiationHandlers();
+  registerRecurringHandlers();
+  registerCollectionsHandlers();
 }
 
 function registerLedgerHandlers() {
@@ -307,6 +310,109 @@ function registerImportExportHandlers() {
     XLSX.writeFile(wb, result.filePath);
     return { success: true, count: products.length };
   });
+
+  ipcMain.handle('import:selectAndParseFile', async () => {
+    const result = await dialog.showOpenDialog({
+      title: 'Select Spreadsheet to Import',
+      properties: ['openFile'],
+      filters: [{ name: 'Spreadsheet', extensions: ['xlsx', 'xls', 'csv'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true };
+    const filePath = result.filePaths[0];
+    const wb = XLSX.readFile(filePath);
+    const sheetName = wb.SheetNames[0];
+    const rawRows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' });
+    const headers = rawRows.length > 0 ? Object.keys(rawRows[0]) : [];
+    return {
+      success: true,
+      fileName: path.basename(filePath),
+      headers,
+      rows: rawRows.slice(0, 5000),
+    };
+  });
+
+  ipcMain.handle('import:executeBatch', async (_, { entityType, planned = [] }) => {
+    const db = getDatabase();
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    const errors = [];
+
+    for (const item of planned) {
+      if (item.action === 'skip') {
+        skipped++;
+        continue;
+      }
+      try {
+        if (entityType === 'customers') {
+          const d = item.data;
+          if (item.action === 'update' && item.existing?.id) {
+            db.prepare(`
+              UPDATE customers SET
+                name = ?, gstin = ?, address = ?, city = ?, state = ?, state_code = ?,
+                pincode = ?, phone = ?, email = ?, bank_name = ?, bank_account = ?, bank_ifsc = ?
+              WHERE id = ?
+            `).run(
+              d.name, d.gstin || '', d.address || '', d.city || '', d.state || '', Number(d.state_code) || 0,
+              d.pincode || '', d.phone || '', d.email || '', d.bank_name || '', d.bank_account || '', d.bank_ifsc || '',
+              item.existing.id
+            );
+            updated++;
+          } else {
+            db.prepare(`
+              INSERT INTO customers (name, gstin, address, city, state, state_code, pincode, phone, email, bank_name, bank_account, bank_ifsc)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+              d.name, d.gstin || '', d.address || '', d.city || '', d.state || '', Number(d.state_code) || 0,
+              d.pincode || '', d.phone || '', d.email || '', d.bank_name || '', d.bank_account || '', d.bank_ifsc || ''
+            );
+            created++;
+          }
+        } else if (entityType === 'products') {
+          const d = item.data;
+          if (item.action === 'update' && item.existing?.id) {
+            db.prepare(`
+              UPDATE products SET
+                name = ?, description = ?, hsn_code = ?, barcode = ?, unit = ?, price = ?,
+                gst_rate = ?, cess = ?, stock_quantity = ?
+              WHERE id = ?
+            `).run(
+              d.name, d.description || '', d.hsn_code || '', d.barcode || '', d.unit || 'Nos',
+              Number(d.price) || 0, Number(d.gst_rate) || 0, Number(d.cess) || 0, Number(d.stock_quantity) || 0,
+              item.existing.id
+            );
+            updated++;
+          } else {
+            db.prepare(`
+              INSERT INTO products (name, description, hsn_code, barcode, unit, price, gst_rate, cess, is_service, stock_quantity)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+              d.name, d.description || '', d.hsn_code || '', d.barcode || '', d.unit || 'Nos',
+              Number(d.price) || 0, Number(d.gst_rate) || 0, Number(d.cess) || 0, 0, Number(d.stock_quantity) || 0
+            );
+            created++;
+          }
+        }
+      } catch (err) {
+        errors.push({
+          rowNumber: item.rowNumber,
+          identifier: item.data?.name || `Row ${item.rowNumber}`,
+          message: err.message,
+        });
+      }
+    }
+
+    saveDatabase();
+    return {
+      success: errors.length === 0,
+      created,
+      updated,
+      skipped,
+      failed: errors.length,
+      errors,
+    };
+  });
+
 }
 
 function registerSyncHandlers() {
@@ -349,6 +455,12 @@ function registerSyncHandlers() {
     const result = await syncService.googleLogin(!data || data.remember !== false);
     console.log('[auth-google] result:', JSON.stringify(result));
     return result;
+  });
+
+  ipcMain.handle('auth:googleIdToken', async (_, data) => {
+    return syncService.handoffGoogleIdToken(data && data.idToken, {
+      remember: !data || data.remember !== false,
+    });
   });
 
   ipcMain.handle('auth:signup', async (_, data) => {
@@ -432,6 +544,8 @@ function registerDriveHandlers() {
     return driveService.backupNow({ reason: 'manual' });
   });
   ipcMain.handle('drive:restore', async (_, data) => driveService.restore(data || {}));
+  ipcMain.handle('drive:previewRestore', async (_, data) => driveService.previewRestore(data || {}));
+  ipcMain.handle('drive:listSafetyCopies', () => database.listSafetyCopies());
   ipcMain.handle('drive:listProposals', async () => driveService.listProposals());
   ipcMain.handle('drive:fetchProposal', async (_, data) => driveService.fetchProposal(data || {}));
   ipcMain.handle('drive:acceptProposal', async (_, data) => driveService.acceptProposal(data || {}));
@@ -588,6 +702,12 @@ function registerProductHandlers() {
     return db.prepare('SELECT * FROM products ORDER BY name').all();
   });
 
+  ipcMain.handle('products:byBarcode', (_, barcode) => {
+    const db = getDatabase();
+    if (!barcode) return null;
+    return db.prepare('SELECT * FROM products WHERE barcode = ? LIMIT 1').get(barcode) || null;
+  });
+
   ipcMain.handle('products:get', (_, id) => {
     const db = getDatabase();
     return db.prepare('SELECT * FROM products WHERE id = ?').get(id);
@@ -596,9 +716,9 @@ function registerProductHandlers() {
   ipcMain.handle('products:create', (_, data) => {
     const db = getDatabase();
     const result = db.prepare(
-      `INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(data.name, data.description, data.hsn_code, data.unit, data.price, data.gst_rate, data.cess, data.is_service ? 1 : 0, data.stock_quantity || 0);
+      `INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity, barcode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(data.name, data.description, data.hsn_code, data.unit, data.price, data.gst_rate, data.cess, data.is_service ? 1 : 0, data.stock_quantity || 0, data.barcode || '');
     saveDatabase();
     return db.prepare('SELECT * FROM products WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -606,8 +726,8 @@ function registerProductHandlers() {
   ipcMain.handle('products:update', (_, id, data) => {
     const db = getDatabase();
     db.prepare(
-      `UPDATE products SET name=?, description=?, hsn_code=?, unit=?, price=?, gst_rate=?, cess=?, is_service=?, stock_quantity=? WHERE id=?`
-    ).run(data.name, data.description, data.hsn_code, data.unit, data.price, data.gst_rate, data.cess, data.is_service ? 1 : 0, data.stock_quantity || 0, id);
+      `UPDATE products SET name=?, description=?, hsn_code=?, unit=?, price=?, gst_rate=?, cess=?, is_service=?, stock_quantity=?, barcode=? WHERE id=?`
+    ).run(data.name, data.description, data.hsn_code, data.unit, data.price, data.gst_rate, data.cess, data.is_service ? 1 : 0, data.stock_quantity || 0, data.barcode || '', id);
     saveDatabase();
     return db.prepare('SELECT * FROM products WHERE id = ?').get(id);
   });
@@ -702,6 +822,18 @@ function registerInvoiceHandlers() {
     db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
     saveDatabase();
     return { success: true };
+  });
+
+  ipcMain.handle('invoices:getDraft', (_, companyId, options) => {
+    return draftService.getDraft(companyId, options);
+  });
+
+  ipcMain.handle('invoices:saveDraft', (_, { companyId, data, options }) => {
+    return draftService.saveDraft(companyId, data, options);
+  });
+
+  ipcMain.handle('invoices:clearDraft', (_, companyId, options) => {
+    return draftService.clearDraft(companyId, options);
   });
 
   ipcMain.handle('invoices:nextNo', (_, companyId) => {
@@ -1419,6 +1551,24 @@ function registerAccountingHandlers() {
   });
 
   // Tax Units & Multi-GSTIN
+  ipcMain.handle('taxRates:list', (_, { companyId = 1 } = {}) => core.listTaxRates(getDatabase(), companyId));
+  ipcMain.handle('taxRates:resolve', (_, { companyId = 1, hsnSac = '', date = '' } = {}) => core.resolveTaxRate(getDatabase(), { companyId, hsnSac, date }));
+  ipcMain.handle('taxRates:create', (_, data = {}) => {
+    const result = core.createTaxRate(getDatabase(), data, { autoClosePrevious: Boolean(data && data.autoClosePrevious) });
+    saveDatabase();
+    return result;
+  });
+  ipcMain.handle('taxRates:close', (_, data = {}) => {
+    const result = core.closeTaxRate(getDatabase(), data);
+    saveDatabase();
+    return result;
+  });
+  ipcMain.handle('taxRates:delete', (_, { id, companyId = 1 } = {}) => {
+    const result = core.deleteTaxRate(getDatabase(), id, companyId);
+    saveDatabase();
+    return result;
+  });
+
   ipcMain.handle('taxUnits:list', (_, { companyId = 1 } = {}) => {
     const db = getDatabase();
     return db.prepare('SELECT * FROM tax_units WHERE company_id = ? ORDER BY id ASC').all(companyId);
@@ -1428,8 +1578,8 @@ function registerAccountingHandlers() {
     db.prepare(`
       INSERT INTO tax_units (
         company_id, name, gstin, pan, state_code, address, is_default, is_active,
-        portal_base_url, portal_auth_mode, portal_app_key, portal_sandbox
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+        portal_base_url, portal_auth_mode, portal_app_key, portal_sandbox, valid_from, valid_to
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
     `).run(
       companyId,
       data.name,
@@ -1441,7 +1591,9 @@ function registerAccountingHandlers() {
       data.portal_base_url || '',
       data.portal_auth_mode || '',
       data.portal_app_key || '',
-      data.portal_sandbox !== undefined ? (data.portal_sandbox ? 1 : 0) : 1
+      data.portal_sandbox !== undefined ? (data.portal_sandbox ? 1 : 0) : 1,
+      data.valid_from || '',
+      data.valid_to || ''
     );
     saveDatabase();
     const id = db.prepare('SELECT last_insert_rowid() AS id').get()?.id || 0;
@@ -1451,7 +1603,7 @@ function registerAccountingHandlers() {
     const db = getDatabase();
     db.prepare(`
       UPDATE tax_units
-      SET name = ?, gstin = ?, pan = ?, state_code = ?, address = ?, is_default = ?
+      SET name = ?, gstin = ?, pan = ?, state_code = ?, address = ?, is_default = ?, valid_from = ?, valid_to = ?
       WHERE id = ?
     `).run(
       data.name,
@@ -1460,6 +1612,8 @@ function registerAccountingHandlers() {
       Number(data.state_code || 27),
       data.address || '',
       data.is_default ? 1 : 0,
+      data.valid_from !== undefined ? data.valid_from : '',
+      data.valid_to !== undefined ? data.valid_to : '',
       id
     );
     saveDatabase();
@@ -1846,6 +2000,260 @@ function registerDifferentiationHandlers() {
     const res = core.resolveConflict(db, conflictId, { resolution, mergedData });
     saveDatabase();
     return res;
+  });
+}
+
+function registerRecurringHandlers() {
+  ipcMain.handle('recurring:listSchedules', (_, { companyId = 1 } = {}) => {
+    const db = getDatabase();
+    return db.prepare(`
+      SELECT rs.*, c.name as customer_name
+      FROM recurring_schedules rs
+      LEFT JOIN customers c ON rs.customer_id = c.id
+      WHERE rs.company_id = ?
+      ORDER BY rs.id DESC
+    `).all(companyId);
+  });
+
+  ipcMain.handle('recurring:createSchedule', (_, data) => {
+    const db = getDatabase();
+    const cid = data.company_id || 1;
+    const templateJson = typeof data.template === 'string'
+      ? data.template
+      : JSON.stringify(data.template || {});
+    const result = db.prepare(`
+      INSERT INTO recurring_schedules (
+        company_id, customer_id, name, template_json, frequency,
+        interval_value, start_date, end_date, next_occurrence, is_paused
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      cid,
+      data.customer_id || null,
+      data.name || 'Recurring Schedule',
+      templateJson,
+      data.frequency || 'monthly',
+      data.interval_value || 1,
+      data.start_date,
+      data.end_date || '',
+      data.next_occurrence || data.start_date,
+      data.is_paused ? 1 : 0
+    );
+    saveDatabase();
+    return db.prepare('SELECT * FROM recurring_schedules WHERE id = ?').get(result.lastInsertRowid);
+  });
+
+  ipcMain.handle('recurring:updateSchedule', (_, id, data) => {
+    const db = getDatabase();
+    const existing = db.prepare('SELECT * FROM recurring_schedules WHERE id = ?').get(id);
+    if (!existing) throw new Error('Recurring schedule not found');
+    const templateJson = data.template
+      ? (typeof data.template === 'string' ? data.template : JSON.stringify(data.template))
+      : existing.template_json;
+
+    db.prepare(`
+      UPDATE recurring_schedules
+      SET name = ?, customer_id = ?, template_json = ?, frequency = ?,
+          interval_value = ?, start_date = ?, end_date = ?, next_occurrence = ?, is_paused = ?
+      WHERE id = ?
+    `).run(
+      data.name !== undefined ? data.name : existing.name,
+      data.customer_id !== undefined ? data.customer_id : existing.customer_id,
+      templateJson,
+      data.frequency !== undefined ? data.frequency : existing.frequency,
+      data.interval_value !== undefined ? data.interval_value : existing.interval_value,
+      data.start_date !== undefined ? data.start_date : existing.start_date,
+      data.end_date !== undefined ? data.end_date : existing.end_date,
+      data.next_occurrence !== undefined ? data.next_occurrence : existing.next_occurrence,
+      data.is_paused !== undefined ? (data.is_paused ? 1 : 0) : existing.is_paused,
+      id
+    );
+    saveDatabase();
+    return db.prepare('SELECT * FROM recurring_schedules WHERE id = ?').get(id);
+  });
+
+  ipcMain.handle('recurring:pauseResume', (_, id, isPaused) => {
+    const db = getDatabase();
+    db.prepare('UPDATE recurring_schedules SET is_paused = ? WHERE id = ?').run(isPaused ? 1 : 0, id);
+    saveDatabase();
+    return { success: true, is_paused: isPaused ? 1 : 0 };
+  });
+
+  ipcMain.handle('recurring:deleteSchedule', (_, id) => {
+    const db = getDatabase();
+    db.prepare('DELETE FROM recurring_occurrences WHERE schedule_id = ?').run(id);
+    db.prepare('DELETE FROM recurring_schedules WHERE id = ?').run(id);
+    saveDatabase();
+    return { success: true };
+  });
+
+  ipcMain.handle('recurring:listOccurrences', (_, { scheduleId, status } = {}) => {
+    const db = getDatabase();
+    let sql = `SELECT ro.*, rs.name as schedule_name
+               FROM recurring_occurrences ro
+               JOIN recurring_schedules rs ON ro.schedule_id = rs.id
+               WHERE 1=1`;
+    const params = [];
+    if (scheduleId) { sql += ' AND ro.schedule_id = ?'; params.push(scheduleId); }
+    if (status) { sql += ' AND ro.status = ?'; params.push(status); }
+    sql += ' ORDER BY ro.occurrence_date DESC, ro.id DESC';
+    return db.prepare(sql).all(...params);
+  });
+
+  ipcMain.handle('recurring:generateDrafts', (_, { companyId = 1, asOfDate } = {}) => {
+    const db = getDatabase();
+    const dateToCheck = asOfDate || new Date().toISOString().slice(0, 10);
+    const schedules = db.prepare('SELECT * FROM recurring_schedules WHERE company_id = ? AND is_paused = 0').all(companyId);
+    const generated = [];
+
+    for (const sched of schedules) {
+      const existingRows = db.prepare('SELECT occurrence_key FROM recurring_occurrences WHERE schedule_id = ?').all(sched.id);
+      const existingKeys = new Set(existingRows.map(r => r.occurrence_key));
+      const pending = core.findPendingOccurrences({
+        schedule: sched,
+        asOfDate: dateToCheck,
+        existingKeys
+      });
+
+      let latestDate = sched.next_occurrence;
+      for (const occ of pending) {
+        const payload = core.generateDraftPayload({
+          schedule: sched,
+          occurrenceDate: occ.occurrenceDate,
+          occurrenceKey: occ.occurrenceKey
+        });
+
+        db.prepare(`
+          INSERT OR IGNORE INTO recurring_occurrences (schedule_id, occurrence_key, occurrence_date, status, draft_payload)
+          VALUES (?, ?, ?, 'drafted', ?)
+        `).run(sched.id, occ.occurrenceKey, occ.occurrenceDate, JSON.stringify(payload));
+
+        generated.push({
+          scheduleId: sched.id,
+          scheduleName: sched.name,
+          occurrenceKey: occ.occurrenceKey,
+          occurrenceDate: occ.occurrenceDate,
+          draftPayload: payload
+        });
+
+        const targetDay = parseInt(String(sched.start_date).slice(8, 10), 10);
+        latestDate = core.computeNextOccurrence(occ.occurrenceDate, sched.frequency, sched.interval_value || 1, targetDay);
+      }
+
+      if (pending.length > 0) {
+        db.prepare('UPDATE recurring_schedules SET next_occurrence = ? WHERE id = ?').run(latestDate, sched.id);
+      }
+    }
+
+    if (generated.length > 0) {
+      saveDatabase();
+    }
+    return { success: true, count: generated.length, generated };
+  });
+
+  ipcMain.handle('recurring:updateOccurrenceStatus', (_, id, status) => {
+    const db = getDatabase();
+    db.prepare('UPDATE recurring_occurrences SET status = ? WHERE id = ?').run(status, id);
+    saveDatabase();
+    return { success: true };
+  });
+}
+
+function registerCollectionsHandlers() {
+  ipcMain.handle('collections:getWorkspace', (_, { companyId = 1, asOfDate } = {}) => {
+    const db = getDatabase();
+    const today = asOfDate || new Date().toISOString().slice(0, 10);
+    const todayMs = new Date(today).getTime();
+
+    // Re-use core reportEngine to guarantee exact formula parity
+    let reportData = { total_outstanding: 0, buckets: { '0-30': 0, '31-60': 0, '61-90': 0, '90+': 0 }, parties: [] };
+    try {
+      const rep = core.reportEngine.generateOutstanding(db, { companyId, kind: 'RECEIVABLE', asOnDate: today });
+      if (rep && rep.data) reportData = rep.data;
+    } catch (_) {
+      // Fallback
+    }
+
+    // Detailed open invoices for customer drilldown
+    const openInvoices = db.prepare(`
+      SELECT i.id, i.invoice_no, i.invoice_date, i.due_date, i.customer_id,
+             c.name as customer_name, c.phone as customer_phone, c.email as customer_email,
+             COALESCE(i.grand_total, 0) as grand_total,
+             COALESCE(i.paid_amount, 0) as paid_amount,
+             ROUND(COALESCE(i.grand_total, 0) - COALESCE(i.paid_amount, 0), 2) as balance
+      FROM invoices i
+      JOIN customers c ON i.customer_id = c.id
+      WHERE i.company_id = ?
+        AND i.type = 'Sales'
+        AND COALESCE(i.is_cancelled, 0) = 0
+        AND (COALESCE(i.grand_total, 0) - COALESCE(i.paid_amount, 0)) > 0.005
+      ORDER BY i.due_date ASC, i.invoice_date ASC
+    `).all(companyId);
+
+    const invoicesWithAging = openInvoices.map((inv) => {
+      const dueDateStr = inv.due_date || inv.invoice_date || today;
+      const dueMs = new Date(dueDateStr).getTime();
+      const diffDays = Math.max(0, Math.floor((todayMs - dueMs) / (1000 * 60 * 60 * 24)));
+      let bucket = '0-30';
+      if (diffDays > 90) bucket = '90+';
+      else if (diffDays > 60) bucket = '61-90';
+      else if (diffDays > 30) bucket = '31-60';
+
+      return {
+        ...inv,
+        days_overdue: diffDays,
+        bucket,
+        is_overdue: diffDays > 0,
+      };
+    });
+
+    const company = db.prepare('SELECT * FROM company WHERE id = ?').get(companyId) || {};
+
+    return {
+      success: true,
+      asOfDate: today,
+      summary: reportData,
+      invoices: invoicesWithAging,
+      company,
+    };
+  });
+
+  ipcMain.handle('collections:getCustomerStatement', (_, { companyId = 1, customerId, from = '', to = '' } = {}) => {
+    const db = getDatabase();
+    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId);
+    if (!customer) throw new Error('Customer not found');
+
+    let query = `
+      SELECT l.* FROM ledger_entries l
+      WHERE l.company_id = ? AND l.customer_id = ?
+    `;
+    const params = [companyId, customerId];
+    if (from) { query += ' AND l.entry_date >= ?'; params.push(from); }
+    if (to) { query += ' AND l.entry_date <= ?'; params.push(to); }
+    query += ' ORDER BY l.entry_date ASC, l.id ASC';
+
+    const entries = db.prepare(query).all(...params);
+
+    const openInvoices = db.prepare(`
+      SELECT i.id, i.invoice_no, i.invoice_date, i.due_date,
+             COALESCE(i.grand_total, 0) as grand_total,
+             COALESCE(i.paid_amount, 0) as paid_amount,
+             ROUND(COALESCE(i.grand_total, 0) - COALESCE(i.paid_amount, 0), 2) as balance
+      FROM invoices i
+      WHERE i.company_id = ? AND i.customer_id = ?
+        AND i.type = 'Sales' AND COALESCE(i.is_cancelled, 0) = 0
+        AND (COALESCE(i.grand_total, 0) - COALESCE(i.paid_amount, 0)) > 0.005
+      ORDER BY i.invoice_date ASC
+    `).all(companyId, customerId);
+
+    const company = db.prepare('SELECT * FROM company WHERE id = ?').get(companyId) || {};
+
+    return {
+      success: true,
+      customer,
+      company,
+      entries,
+      openInvoices,
+    };
   });
 }
 

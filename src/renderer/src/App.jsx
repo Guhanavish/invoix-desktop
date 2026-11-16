@@ -19,6 +19,11 @@ import Settings from './pages/Settings';
 import Inventory from './pages/Inventory';
 import Platform from './pages/Platform';
 import Insights from './pages/Insights';
+import FastBilling from './pages/FastBilling';
+import BackupCentre from './pages/BackupCentre';
+import ImportWizard from './pages/ImportWizard';
+import RecurringInvoices from './pages/RecurringInvoices';
+import Collections from './pages/Collections';
 import CompanySwitcher from './pages/CompanySwitcher';
 import { AlertCircle, CheckCircle, Trash2 } from 'lucide-react';
 
@@ -186,6 +191,7 @@ export default function App() {
           <Route path="products" element={<Products />} />
           <Route path="invoices" element={<Invoices />} />
           <Route path="invoices/new" element={<NewInvoice />} />
+          <Route path="fast-billing" element={<FastBilling />} />
           <Route path="invoices/:id" element={<InvoiceView />} />
           <Route path="ledger" element={<Ledger />} />
           <Route path="accounting" element={<Accounting />} />
@@ -193,6 +199,10 @@ export default function App() {
           <Route path="tax-units" element={<TaxUnits />} />
           <Route path="gst-reports" element={<GstReports />} />
           <Route path="approvals" element={<Approvals />} />
+          <Route path="backup-centre" element={<BackupCentre />} />
+          <Route path="import" element={<ImportWizard />} />
+          <Route path="recurring" element={<RecurringInvoices />} />
+          <Route path="collections" element={<Collections />} />
           <Route path="settings" element={<Settings />} />
           <Route path="platform" element={<Platform />} />
           <Route path="insights" element={<Insights />} />

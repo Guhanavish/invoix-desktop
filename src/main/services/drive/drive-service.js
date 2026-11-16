@@ -711,6 +711,15 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
 
   notify();
 
+  if (tokens && tokens.idToken) {
+    try {
+      const syncService = require('../sync-service');
+      syncService.handoffGoogleIdToken(tokens.idToken, { remember: true }).catch((err) => {
+        console.warn('[drive-service] Background portal auth handoff notice:', err.message || err);
+      });
+    } catch (e) {}
+  }
+
   const remote = {
     exists: Boolean(newest),
     count: snapshots.length,
@@ -1385,6 +1394,109 @@ async function restore({ fileId, passphrase } = {}) {
   }
 }
 
+
+async function previewRestore({ fileId, passphrase } = {}) {
+  if (!fileId) {
+    return { success: false, code: 'E_DRIVE_NOT_FOUND', error: 'Choose a backup to preview.' };
+  }
+
+  try {
+    const state = requireConnected();
+    const folderId = await folderIdFor(state);
+    const files = await getClient().listSnapshots(folderId);
+    const snapshot = files.find((file) => file.id === fileId);
+    if (!snapshot) {
+      return { success: false, code: 'E_DRIVE_NOT_FOUND', error: 'That backup is no longer in Google Drive.' };
+    }
+
+    const envelope = await getClient().downloadSnapshot(fileId);
+    const parsed = parseEnvelope(envelope);
+    let opened;
+    if (parsed.version === 2) {
+      const key = localSyncKey();
+      if (!key) {
+        return {
+          success: false,
+          code: 'E_SYNC_KEY_REQUIRED',
+          error: 'This PC does not have the sync key for that backup.',
+        };
+      }
+      opened = await openBackup({ envelope, key });
+    } else {
+      if (!passphrase) {
+        return {
+          success: false,
+          code: 'E_BACKUP_PASSPHRASE',
+          error: 'This is an older backup. Enter the passphrase it was created with.',
+        };
+      }
+      opened = await openBackup({ envelope, passphrase });
+    }
+
+    const { plaintext, header } = opened;
+    const currentSchema = CURRENT_SCHEMA_VERSION;
+    if (header.schemaVersion && Number(header.schemaVersion) > currentSchema) {
+      return {
+        success: false,
+        code: 'E_BACKUP_NEWER',
+        error: 'This backup was created by a newer version of Invoix. Update the app first.',
+      };
+    }
+
+    const inspected = database.inspectPlaintextDatabase(plaintext);
+    if (!inspected.integrityOk) {
+      return {
+        success: false,
+        code: 'E_BACKUP_CORRUPT',
+        error: 'The backup failed its integrity check.',
+      };
+    }
+
+    const counts = { companyCount: 0, voucherCount: 0, customerCount: 0, productCount: 0 };
+    try {
+      const SQL = await getSqlModule();
+      const testDb = new SQL.Database(plaintext);
+      try {
+        const getCount = (tbl) => {
+          try {
+            const r = testDb.exec('SELECT count(*) FROM ' + tbl);
+            return r[0]?.values[0][0] || 0;
+          } catch (_) {
+            return 0;
+          }
+        };
+        counts.companyCount = getCount('companies');
+        counts.voucherCount = getCount('vouchers');
+        counts.customerCount = getCount('customers');
+        counts.productCount = getCount('products');
+      } finally {
+        testDb.close();
+      }
+    } catch (_) {}
+
+    return {
+      success: true,
+      preview: {
+        fileId,
+        fileName: snapshot.name,
+        size: snapshot.size,
+        createdAt: snapshot.createdTime,
+        version: parsed.version,
+        schemaVersion: inspected.schemaVersion || header.schemaVersion || CURRENT_SCHEMA_VERSION,
+        integrityOk: inspected.integrityOk,
+        counts,
+      },
+    };
+  } catch (err) {
+    logger.warn('previewRestore error', { error: err.message, fileId });
+    return {
+      success: false,
+      code: err.code || 'E_RESTORE_PREVIEW_FAILED',
+      error: friendlyDriveError(err) || err.message,
+    };
+  }
+}
+
 let sqlModuleCache = null;
 async function getSqlModule() {
   if (!sqlModuleCache) {
@@ -1645,6 +1757,8 @@ module.exports = {
   SAFETY_NET_MS,
   QUIT_FLUSH_MS,
   isConfigured,
+  isConfiguredForTokenExchange,
+  oauthConfig,
   getStatus,
   getBackupHealth,
   connect,
@@ -1656,6 +1770,7 @@ module.exports = {
   rejectProposal,
   backupNow,
   restore,
+  previewRestore,
   setAutoBackup,
   setRequireSyncKeyOnLaunch,
   getSyncKey,
