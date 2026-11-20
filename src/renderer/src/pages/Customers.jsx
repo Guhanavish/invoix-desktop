@@ -106,11 +106,10 @@ export default function Customers() {
   const reachable = customers.filter((customer) => customer.email || customer.phone).length;
 
   return (
-    <div className="page">
+    <div className="page register-page">
       <PageHeader
         icon={Users}
         title="Customers"
-        subtitle="Customer master with GSTIN, billing address, contact details, and import/export."
         actions={
           <>
             <button type="button" className="btn btn-ghost btn-sm" onClick={handleImport}>
@@ -129,6 +128,56 @@ export default function Customers() {
           </>
         }
       />
+
+      <section className="card register-panel" aria-labelledby="customers-register-title">
+        <h2 className="register-title" id="customers-register-title">Customer directory</h2>
+      <div className="toolbar">
+        <div className="search-wrap">
+          <Search size={15} />
+          <input
+            className="input"
+            placeholder="Search customers..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search customers"
+          />
+        </div>
+        <span className="toolbar-meta">{customers.length} {customers.length === 1 ? 'customer' : 'customers'}</span>
+      </div>
+
+        {customers.length === 0 ? <p className="register-empty">No customers found.</p> :
+          <ul className="directory-rows">
+            {customers.map(customer => (
+              <li className="directory-row" key={customer.id}>
+                <div className="directory-identity">
+                  <strong>{customer.name}</strong>
+                  <div className="directory-details"><span>{[customer.city, customer.state].filter(Boolean).join(', ') || 'No billing location'}</span>
+                  {customer.phone && <span>{customer.phone}</span>}
+                  {customer.gstin && <span className="mono">{customer.gstin}</span>}</div>
+                </div>
+
+                <div className="directory-actions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleEdit(customer)}
+                        aria-label={`Edit ${customer.name}`}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm text-danger"
+                        onClick={() => setDeleteTarget(customer)}
+                        aria-label={`Delete ${customer.name}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                </div>
+              </li>
+            ))}
+          </ul>}
+      </section>
 
       <FolioStrip
         items={[
@@ -160,73 +209,6 @@ export default function Customers() {
         ]}
       />
 
-      <div className="toolbar">
-        <div className="search-wrap">
-          <Search size={15} />
-          <input
-            className="input"
-            placeholder="Search customers..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search customers"
-          />
-        </div>
-        <span className="toolbar-meta">{customers.length} {customers.length === 1 ? 'customer' : 'customers'}</span>
-      </div>
-
-      <div className="table-card">
-        <div className="table-wrap">
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>GSTIN</th>
-                <th>Phone</th>
-                <th>City</th>
-                <th>State</th>
-                <th className="num">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {customers.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="tbl-empty">No customers found. Add a customer or import a list to get started.</td>
-                </tr>
-              ) : (
-                customers.map((customer) => (
-                  <tr key={customer.id}>
-                    <td className="strong">{customer.name}</td>
-                    <td>
-                      {customer.gstin ? <span className="badge badge-neutral mono">{customer.gstin}</span> : '—'}
-                    </td>
-                    <td>{customer.phone || '—'}</td>
-                    <td>{customer.city || '—'}</td>
-                    <td>{customer.state || '—'}</td>
-                    <td className="num">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => handleEdit(customer)}
-                        aria-label={`Edit ${customer.name}`}
-                      >
-                        <Pencil size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm text-danger"
-                        onClick={() => setDeleteTarget(customer)}
-                        aria-label={`Delete ${customer.name}`}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
 
       <Modal
         open={dialogOpen}

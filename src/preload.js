@@ -3,8 +3,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('electronAPI', {
   // App
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
-  getAppIcon: () => ipcRenderer.invoke('app:getAppIcon'),
-  setAppIcon: (scheme) => ipcRenderer.invoke('app:setAppIcon', scheme),
 
   // Company
   getCompany: (id) => ipcRenderer.invoke('company:get', id),
@@ -34,6 +32,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Invoices
   getInvoices: (filters) => ipcRenderer.invoke('invoices:getAll', filters),
   getInvoice: (id) => ipcRenderer.invoke('invoices:get', id),
+  quoteCounterSale: (data) => ipcRenderer.invoke('invoices:quoteCounterSale', data),
   createInvoice: (data) => ipcRenderer.invoke('invoices:create', data),
   updateInvoicePayment: (id, paidAmount) => ipcRenderer.invoke('invoices:updatePayment', id, paidAmount),
   deleteInvoice: (id) => ipcRenderer.invoke('invoices:delete', id),

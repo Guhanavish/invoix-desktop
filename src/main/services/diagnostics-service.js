@@ -51,7 +51,7 @@ function collectDiagnostics({ companyId = 1, redact = true } = {}) {
 
   const rawData = {
     timestamp: new Date().toISOString(),
-    appVersion: app?.getVersion ? app.getVersion() : '1.1.1',
+    appVersion: app?.getVersion?.() || require('../../../package.json').version,
     electronVersion: process.versions.electron || 'unknown',
     chromeVersion: process.versions.chrome || 'unknown',
     nodeVersion: process.versions.node || process.version,

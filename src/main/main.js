@@ -50,91 +50,6 @@ let globalStartupState = {
   premigrationSnapshotExists: false
 };
 
-const ICON_SCHEMES = {
-  'blue-gradient': 'icon-blue-gradient',
-  'dark-blue': 'icon-dark-blue',
-  'navy': 'icon-navy',
-  'light': 'icon-light',
-  'monochrome': 'icon-monochrome'
-};
-
-function getPrefsPath() {
-  const dir = app?.getPath ? app.getPath('userData') : (process.env.INVOIX_USER_DATA || process.cwd());
-  return path.join(dir, 'app-preferences.json');
-}
-
-function getSavedAppIconScheme() {
-  try {
-    const p = getPrefsPath();
-    if (fs.existsSync(p)) {
-      const data = JSON.parse(fs.readFileSync(p, 'utf8'));
-      if (data.taskbarIcon && ICON_SCHEMES[data.taskbarIcon]) {
-        return data.taskbarIcon;
-      }
-    }
-  } catch (e) {}
-  return 'blue-gradient';
-}
-
-function saveAppIconScheme(scheme) {
-  try {
-    const p = getPrefsPath();
-    let data = {};
-    if (fs.existsSync(p)) {
-      try { data = JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) {}
-    }
-    data.taskbarIcon = scheme;
-    fs.writeFileSync(p, JSON.stringify(data, null, 2), 'utf8');
-  } catch (e) {}
-}
-
-function resolveAppIconPath(scheme) {
-  const baseName = ICON_SCHEMES[scheme] || 'icon-blue-gradient';
-  const rootDir = path.resolve(__dirname, '../../');
-  const icoPath = path.join(rootDir, 'resources', 'icons', `${baseName}.ico`);
-  const pngPath = path.join(rootDir, 'resources', 'icons', `${baseName}.png`);
-
-  if (process.platform === 'win32' && fs.existsSync(icoPath)) {
-    return icoPath;
-  }
-  if (fs.existsSync(pngPath)) {
-    return pngPath;
-  }
-  const fallbackIco = path.join(rootDir, 'build', 'icon.ico');
-  if (fs.existsSync(fallbackIco)) return fallbackIco;
-  return pngPath;
-}
-
-function setAppIcon(scheme) {
-  if (!ICON_SCHEMES[scheme]) return false;
-  saveAppIconScheme(scheme);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      const { nativeImage } = require('electron');
-      const iconPath = resolveAppIconPath(scheme);
-      if (fs.existsSync(iconPath)) {
-        const img = nativeImage.createFromPath(iconPath);
-        if (!img.isEmpty()) {
-          mainWindow.setIcon(img);
-        }
-      }
-    } catch (e) {
-      logger.error('E_IPC', `Failed updating window icon: ${e.message}`);
-    }
-  }
-  return true;
-}
-
-function getAvailableAppIcons() {
-  return [
-    { id: 'blue-gradient', name: 'Electric Blue', description: 'Vibrant blue gradient with white emblem' },
-    { id: 'dark-blue', name: 'Dark Slate', description: 'Dark charcoal with glowing electric-blue emblem' },
-    { id: 'navy', name: 'Midnight Navy', description: 'Deep royal navy with crisp white emblem' },
-    { id: 'light', name: 'Minimal Light', description: 'Clean light squircle with dark obsidian emblem' },
-    { id: 'monochrome', name: 'Pitch Black', description: 'Pitch black squircle with pure white emblem' },
-  ];
-}
-
 function recoverRenderer(reason) {
   if (!mainWindow || (typeof mainWindow.isDestroyed === 'function' && mainWindow.isDestroyed())) return;
   try {
@@ -204,8 +119,7 @@ function ensureStartMenuShortcut() {
 }
 
 function createWindow() {
-  const currentScheme = getSavedAppIconScheme();
-  const iconPath = resolveAppIconPath(currentScheme);
+  const iconPath = path.join(__dirname, '../../build/icon.ico');
 
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -420,9 +334,5 @@ app.on('before-quit', (event) => {
 module.exports = {
   createWindow,
   recoverRenderer,
-  getStartupState,
-  getSavedAppIconScheme,
-  setAppIcon,
-  getAvailableAppIcons,
-  resolveAppIconPath
+  getStartupState
 };

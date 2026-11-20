@@ -17,6 +17,7 @@ import Modal from '../components/Modal';
 import Toast from '../components/Toast';
 
 export default function Inventory() {
+  const companyId = Number(localStorage.getItem('activeCompanyId')) || 1;
   const [activeTab, setActiveTab] = useState('batches');
   const [loading, setLoading] = useState(false);
   const [notification, setNotification] = useState(null);
@@ -39,7 +40,7 @@ export default function Inventory() {
 
   // Stock Journal Form
   const [sjItem, setSjItem] = useState('');
-  const [sjGodown, setSjGodown] = useState('1');
+  const [sjGodown, setSjGodown] = useState('');
   const [sjBatch, setSjBatch] = useState('0');
   const [sjBookQty, setSjBookQty] = useState(0);
   const [sjPhysicalQty, setSjPhysicalQty] = useState('');
@@ -74,30 +75,31 @@ export default function Inventory() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const prods = (await window.api?.getProducts?.()) || [];
+      const prods = (await window.electronAPI?.getProducts?.()) || [];
       setProducts(prods);
 
-      const gds = (await window.api?.listGodowns?.(1)) || [];
+      const gds = (await window.electronAPI?.listGodowns?.(companyId)) || [];
       setGodowns(gds);
+      setSjGodown(current => gds.some(g => String(g.id) === current) ? current : String(gds[0]?.id ?? ''));
 
-      const bts = (await window.api?.listBatches?.(1, selectedProduct || null)) || [];
+      const bts = (await window.electronAPI?.listBatches?.(companyId, selectedProduct || null)) || [];
       setBatches(bts);
 
-      const sl = (await window.api?.getStockLedger?.({
-        companyId: 1,
+      const sl = (await window.electronAPI?.getStockLedger?.({
+        companyId,
         itemId: selectedProduct ? Number(selectedProduct) : null,
         godownId: selectedGodown ? Number(selectedGodown) : null,
         limit: 100,
       })) || [];
       setStockLedger(sl);
 
-      const ccs = (await window.api?.listCostCentres?.(1)) || [];
+      const ccs = (await window.electronAPI?.listCostCentres?.(companyId)) || [];
       setCostCentres(ccs);
 
-      const caps = (await window.api?.listCapitalLedgers?.(1)) || [];
+      const caps = (await window.electronAPI?.listCapitalLedgers?.(companyId)) || [];
       setCapitalLedgers(caps);
 
-      const comp = (await window.api?.getCompany?.(1)) || {};
+      const comp = (await window.electronAPI?.getCompany?.(companyId)) || {};
       setCompanySettings({
         valuation_method: comp.valuation_method || 'FIFO',
         allow_negative_stock: comp.allow_negative_stock ? 1 : 0,
@@ -121,8 +123,8 @@ export default function Inventory() {
       return;
     }
     try {
-      await window.api?.createBatch?.({
-        companyId: 1,
+      await window.electronAPI.createBatch({
+        companyId,
         itemId: Number(newBatchItem),
         batchNo: newBatchNo,
         manufacturingDate: newBatchMfg,
@@ -145,19 +147,19 @@ export default function Inventory() {
 
   const handlePostStockJournal = async (e) => {
     e.preventDefault();
-    if (!sjItem || sjPhysicalQty === '') {
-      showToast('Product and Physical Qty are required', 'error');
+    if (!sjItem || !sjGodown || sjPhysicalQty === '') {
+      showToast('Product, location and physical quantity are required', 'error');
       return;
     }
     try {
-      const res = await window.api?.postStockJournal?.({
-        companyId: 1,
+      const res = await window.electronAPI.postStockJournal({
+        companyId,
         voucherDate: new Date().toISOString().slice(0, 10),
         narration: sjNarration,
         adjustments: [
           {
             itemId: Number(sjItem),
-            godownId: Number(sjGodown || 1),
+            godownId: Number(sjGodown),
             batchId: Number(sjBatch || 0),
             physicalQty: Number(sjPhysicalQty),
             bookQty: Number(sjBookQty),
@@ -180,8 +182,8 @@ export default function Inventory() {
       return;
     }
     try {
-      await window.api?.createCostCentre?.({
-        companyId: 1,
+      await window.electronAPI.createCostCentre({
+        companyId,
         name: newCcName,
         code: newCcCode,
       });
@@ -202,8 +204,8 @@ export default function Inventory() {
       return;
     }
     try {
-      await window.api?.createCapitalLedger?.({
-        companyId: 1,
+      await window.electronAPI.createCapitalLedger({
+        companyId,
         partnerName: newCapPartner,
         profitSharingRatio: Number(newCapRatio || 0),
         openingCapital: Number(newCapOpening || 0),
@@ -219,8 +221,8 @@ export default function Inventory() {
 
   const handleUpdateValuationPolicy = async (newMethod, newAllowNegative) => {
     try {
-      await window.api?.updateCompanyValuationPolicy?.({
-        companyId: 1,
+      await window.electronAPI.updateCompanyValuationPolicy({
+        companyId,
         valuationMethod: newMethod,
         allowNegativeStock: newAllowNegative,
       });

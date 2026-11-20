@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Eye, Trash2, Search, FileText, IndianRupee, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Plus, Trash2, Search, FileText, IndianRupee, CheckCircle2, AlertTriangle } from 'lucide-react';
+import InvoiceStatus from '../components/InvoiceStatus';
 import PageHeader from '../components/PageHeader';
 import FolioStrip from '../components/FolioStrip';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -66,11 +67,10 @@ export default function Invoices() {
   }).length;
 
   return (
-    <div className="page">
+    <div className="page register-page">
       <PageHeader
         icon={FileText}
-        title="Invoices"
-        subtitle="Sales and purchase vouchers with e-invoice registration state and statutory status."
+        title={<>Invoice <em>register</em></>}
         actions={
           <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('/invoices/new')}>
             <Plus size={14} /> New Invoice
@@ -78,36 +78,8 @@ export default function Invoices() {
         }
       />
 
-      <FolioStrip
-        items={[
-          {
-            label: 'Vouchers',
-            value: invoices.length,
-            meta: hasFilters ? 'Filtered view' : 'All types on file',
-            icon: FileText,
-          },
-          {
-            label: 'Total invoiced',
-            value: `₹${formatCurrency(pressedValue)}`,
-            meta: 'Gross of tax',
-            icon: IndianRupee,
-            accent: true,
-          },
-          {
-            label: 'Collected',
-            value: `₹${formatCurrency(collectedValue)}`,
-            meta: pressedValue > 0 ? `${Math.round((collectedValue / pressedValue) * 100)}% of total` : 'No receipts yet',
-            icon: CheckCircle2,
-          },
-          {
-            label: 'Overdue',
-            value: overdueCount,
-            meta: overdueCount ? 'Past the due date' : 'Nothing past due',
-            icon: AlertTriangle,
-          },
-        ]}
-      />
-
+      <section className="card register-panel" aria-labelledby="invoices-register-title">
+        <h2 className="register-title" id="invoices-register-title">All invoices</h2>
       <div className="toolbar">
         <div className="filter-grid">
           <div className="search-wrap">
@@ -156,16 +128,13 @@ export default function Invoices() {
         <span className="toolbar-meta">{invoices.length} {invoices.length === 1 ? 'invoice' : 'invoices'}</span>
       </div>
 
-      <div className="table-card">
         <div className="table-wrap">
           <table className="tbl">
             <thead>
               <tr>
-                <th>Type</th>
-                <th>Invoice #</th>
-                <th>Date</th>
+                <th>Invoice</th>
                 <th>Customer</th>
-                <th>Statutory Status</th>
+                <th>Status</th>
                 <th className="num">Amount</th>
                 <th className="num">Actions</th>
               </tr>
@@ -173,7 +142,7 @@ export default function Invoices() {
             <tbody>
               {invoices.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="tbl-empty">
+                  <td colSpan={5} className="tbl-empty">
                     No invoices found{hasFilters ? ' for the current filters' : ''}.
                   </td>
                 </tr>
@@ -181,14 +150,13 @@ export default function Invoices() {
                 invoices.map((invoice) => (
                   <tr key={invoice.id}>
                     <td>
-                      <span className={`badge ${invoice.type === 'Purchase' ? 'badge-warn' : 'badge-success'}`}>
-                        {invoice.type || 'Sales'}
-                      </span>
+                      <button type="button" className="atelier-invoice-link mono strong" onClick={() => navigate(`/invoices/${invoice.id}`)}>{invoice.invoice_no}</button>
+                      <small className="record-detail">{formatDate(invoice.invoice_date)} · {invoice.type || 'Sales'}</small>
                     </td>
-                    <td className="mono strong">{invoice.invoice_no}</td>
-                    <td className="mono">{formatDate(invoice.invoice_date)}</td>
                     <td>{invoice.customer_name}</td>
-                    <td>
+                    <td className="register-status">
+                      <InvoiceStatus invoice={invoice} />
+                      <div className="register-statutory">
                       {invoice.einvoice_status === 'REGISTERED' || (invoice.irn && invoice.einvoice_status !== 'FAILED') ? (
                         <span className="badge badge-success" title={`IRN: ${invoice.einvoice_irn || invoice.irn}`}>
                           Registered (IRN)
@@ -202,17 +170,10 @@ export default function Invoices() {
                       ) : (
                         <span className="badge badge-info">Not registered</span>
                       )}
+                      </div>
                     </td>
-                    <td className="num mono strong">{formatCurrency(invoice.grand_total)}</td>
+                    <td className="num mono strong">₹{formatCurrency(invoice.grand_total)}</td>
                     <td className="num">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => navigate(`/invoices/${invoice.id}`)}
-                        aria-label={`View invoice ${invoice.invoice_no}`}
-                      >
-                        <Eye size={14} />
-                      </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm text-danger"
@@ -228,7 +189,38 @@ export default function Invoices() {
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
+
+      <FolioStrip
+        items={[
+          {
+            label: 'Vouchers',
+            value: invoices.length,
+            meta: hasFilters ? 'Filtered view' : 'All types on file',
+            icon: FileText,
+          },
+          {
+            label: 'Total invoiced',
+            value: `₹${formatCurrency(pressedValue)}`,
+            meta: 'Gross of tax',
+            icon: IndianRupee,
+            accent: true,
+          },
+          {
+            label: 'Collected',
+            value: `₹${formatCurrency(collectedValue)}`,
+            meta: pressedValue > 0 ? `${Math.round((collectedValue / pressedValue) * 100)}% of total` : 'No receipts yet',
+            icon: CheckCircle2,
+          },
+          {
+            label: 'Overdue',
+            value: overdueCount,
+            meta: overdueCount ? 'Past the due date' : 'Nothing past due',
+            icon: AlertTriangle,
+          },
+        ]}
+      />
+
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

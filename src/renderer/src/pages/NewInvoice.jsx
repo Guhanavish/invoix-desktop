@@ -1,3 +1,4 @@
+import { getCurrentDraftUserId } from '../lib/draftUser';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -21,6 +22,7 @@ import {
   Building2,
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import InvoiceLookup from '../components/InvoiceLookup';
 import FolioStrip from '../components/FolioStrip';
 import Toast from '../components/Toast';
 import InvoicePreflightModal from '../components/InvoicePreflightModal';
@@ -99,261 +101,6 @@ function formatNum(val) {
   }).format(val || 0);
 }
 
-function CustomerSearchSelect({ customers, value, onSelect, onAddNew, searchInputRef }) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState(value?.name || '');
-  const ref = useRef(null);
-
-  useEffect(() => {
-    setQuery(value?.name || '');
-  }, [value]);
-
-  useEffect(() => {
-    const handler = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
-
-  const filtered = customers
-    .filter((c) => {
-      const q = query.toLowerCase();
-      return (c.name || '').toLowerCase().includes(q) || (c.gstin || '').toLowerCase().includes(q);
-    })
-    .slice(0, 10);
-
-  return (
-    <div ref={ref} style={{ position: 'relative' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <input
-          ref={searchInputRef}
-          className="input"
-          style={{ width: '100%' }}
-          placeholder="Search party by name or GSTIN..."
-          value={query}
-          onFocus={() => setOpen(true)}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setOpen(true);
-            if (!e.target.value) onSelect(null);
-          }}
-        />
-        {value && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            style={{ padding: '4px 6px' }}
-            title="Clear customer"
-            onClick={() => {
-              setQuery('');
-              onSelect(null);
-            }}
-          >
-            <X size={14} color="var(--stone)" />
-          </button>
-        )}
-      </div>
-      {open && (
-        <div
-          style={{
-            position: 'absolute',
-            top: '100%',
-            left: 0,
-            right: 0,
-            background: 'var(--paper)',
-            border: '1px solid var(--line-strong)',
-            borderRadius: 8,
-            zIndex: 100,
-            maxHeight: 220,
-            overflow: 'auto',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
-            marginTop: 4,
-          }}
-        >
-          {filtered.length > 0 ? (
-            filtered.map((c) => (
-              <div
-                key={c.id}
-                style={{
-                  padding: '8px 12px',
-                  cursor: 'pointer',
-                  fontSize: 13,
-                  borderBottom: '1px solid var(--line-faint)',
-                }}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  onSelect(c);
-                  setQuery(c.name);
-                  setOpen(false);
-                }}
-              >
-                <div style={{ fontWeight: 600 }}>{c.name}</div>
-                <div style={{ fontSize: 11, color: 'var(--stone-light)' }}>
-                  {c.gstin ? `GSTIN: ${c.gstin} · ` : ''}{c.city ? `${c.city}, ` : ''}{c.state || ''}
-                </div>
-              </div>
-            ))
-          ) : (
-            <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--stone)' }}>
-              No matching parties found.
-            </div>
-          )}
-          <div
-            style={{
-              padding: '8px 12px',
-              cursor: 'pointer',
-              fontSize: 12,
-              fontWeight: 600,
-              color: 'var(--accent)',
-              borderTop: '1px solid var(--line)',
-              background: 'var(--paper-2, #fafafa)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-            }}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              onAddNew(query);
-              setOpen(false);
-            }}
-          >
-            <Plus size={13} />
-            {query.trim() ? `Add new customer "${query}"...` : 'Add new customer...'}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ProductSearch({ products, value, onSelect, onClear, onChange, onAddNew }) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState(value || '');
-  const ref = useRef(null);
-  const filtered = products
-    .filter((p) => p.name.toLowerCase().includes(query.toLowerCase()))
-    .slice(0, 10);
-
-  useEffect(() => {
-    setQuery(value || '');
-  }, [value]);
-
-  useEffect(() => {
-    const handler = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
-
-  return (
-    <div ref={ref} style={{ position: 'relative', minWidth: 200 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-        <input
-          className="input"
-          style={{ fontSize: 12, padding: '6px 8px' }}
-          placeholder="Type to search..."
-          value={query}
-          onFocus={() => setOpen(true)}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            if (!value) onChange(e.target.value);
-          }}
-        />
-        {value && (
-          <button
-            type="button"
-            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2 }}
-            onClick={onClear}
-            title="Clear product"
-          >
-            <X size={14} color="var(--stone)" />
-          </button>
-        )}
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          style={{ padding: '3px 6px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 2 }}
-          title="Add product / service"
-          onClick={() => onAddNew?.(query)}
-        >
-          <Plus size={12} /> Add
-        </button>
-      </div>
-      {open && (
-        <div
-          style={{
-            position: 'absolute',
-            top: '100%',
-            left: 0,
-            right: 0,
-            background: 'var(--paper)',
-            border: '1px solid var(--line-strong)',
-            borderRadius: 8,
-            zIndex: 100,
-            maxHeight: 220,
-            overflow: 'auto',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
-            marginTop: 4,
-          }}
-        >
-          {filtered.length > 0 ? (
-            filtered.map((p) => (
-              <div
-                key={p.id}
-                style={{
-                  padding: '8px 10px',
-                  cursor: 'pointer',
-                  fontSize: 13,
-                  borderBottom: '1px solid var(--line-faint)',
-                }}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  onSelect(p);
-                  setQuery(p.name);
-                  setOpen(false);
-                }}
-              >
-                <div style={{ fontWeight: 600 }}>{p.name}</div>
-                <div style={{ fontSize: 11, color: 'var(--stone-light)' }}>
-                  ₹{p.price} | {p.gst_rate}% GST {p.hsn_code ? `· HSN: ${p.hsn_code}` : ''}
-                </div>
-              </div>
-            ))
-          ) : (
-            <div style={{ padding: '8px 10px', fontSize: 12, color: 'var(--stone)' }}>
-              No matching products found.
-            </div>
-          )}
-          <div
-            style={{
-              padding: '8px 10px',
-              cursor: 'pointer',
-              fontSize: 12,
-              fontWeight: 600,
-              color: 'var(--accent)',
-              borderTop: '1px solid var(--line)',
-              background: 'var(--paper-2, #fafafa)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-            }}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              onAddNew?.(query);
-              setOpen(false);
-            }}
-          >
-            <Plus size={13} />
-            {query.trim() ? `Add new product "${query}"...` : 'Add new product/service...'}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function DiscardDraftConfirmModal({ isOpen, onClose, onConfirm }) {
   if (!isOpen) return null;
   return (
@@ -391,8 +138,8 @@ function DiscardDraftConfirmModal({ isOpen, onClose, onConfirm }) {
             width: 44,
             height: 44,
             borderRadius: 22,
-            background: '#fee2e2',
-            color: '#dc2626',
+            background: 'var(--danger-soft)',
+            color: 'var(--danger)',
             display: 'grid',
             placeItems: 'center',
             margin: '0 auto 14px',
@@ -420,6 +167,7 @@ function DiscardDraftConfirmModal({ isOpen, onClose, onConfirm }) {
 }
 
 const emptyShipping = {
+  due_date: '',
   delivery_note_ref: '',
   buyers_order_no: '',
   dispatch_doc_no: '',
@@ -481,18 +229,7 @@ export default function NewInvoice() {
 
   const [activeModalState, setActiveModalState] = useState(null);
 
-  const currentUserId = (() => {
-    try {
-      const raw = localStorage.getItem('eip_user');
-      if (raw) {
-        const u = JSON.parse(raw);
-        if (u?.userId || u?.id || u?.email) return String(u.userId || u.id || u.email);
-      }
-      const uid = localStorage.getItem('activeUserId') || localStorage.getItem('userId');
-      if (uid) return String(uid);
-    } catch {}
-    return '1';
-  })();
+  const currentUserId = getCurrentDraftUserId();
 
   // Focus and resolution refs
   const lineSeqRef = useRef(new Map());
@@ -565,6 +302,7 @@ export default function NewInvoice() {
       if (inv.is_reverse_charge) return false;
     }
     if (ship) {
+      if (ship.due_date) return false;
       if ((ship.delivery_note_ref || '').trim()) return false;
       if ((ship.buyers_order_no || '').trim()) return false;
       if ((ship.dispatch_doc_no || '').trim()) return false;
@@ -688,7 +426,7 @@ export default function NewInvoice() {
             if (draft.invoice.terms) setTerms(draft.invoice.terms);
             if (draft.invoice.tax_unit_id) setTaxUnitId(draft.invoice.tax_unit_id);
           }
-          if (draft.shipping) setShipping((prev) => ({ ...prev, ...draft.shipping }));
+          setShipping({ ...emptyShipping, due_date: draft.invoice?.due_date || '', ...draft.shipping });
           if (draft.active_sections?.show_shipping) setShowShipping(true);
           if (Array.isArray(draft.items) && draft.items.length > 0) {
             setItems(draft.items.map((it) => createInvoiceLine(it)));
@@ -1140,6 +878,7 @@ export default function NewInvoice() {
               gst_rate: Number(res.rate.rate),
               cess: Number(res.rate.cess || 0),
               tax_rate_id: res.rate.id,
+              resolved_rates: { cgst: res.rate.cgst, sgst: res.rate.sgst, igst: res.rate.igst },
               rate_source: 'master',
               resolved_effective_from: res.rate.effective_from || '',
               lookup_error: null,
@@ -1289,26 +1028,20 @@ export default function NewInvoice() {
       const c = parseFloat(item.cess) || 0;
 
       const taxable = Math.round((q * r - (q * r * d) / 100) * 100) / 100;
-      const isInter =
-        placeOfSupply && company?.state_code
-          ? String(placeOfSupply).padStart(2, '0') !== String(company.state_code).padStart(2, '0')
-          : false;
+      const isInter = !placeOfSupply || !company?.state_code || Number(placeOfSupply) !== Number(company.state_code);
 
       let cgst = 0;
       let sgst = 0;
       let igst = 0;
       let cess = Math.round(((taxable * c) / 100) * 100) / 100;
 
-      if (isInter) {
-        igst = Math.round(((taxable * g) / 100) * 100) / 100;
-      } else {
-        cgst = Math.round(((taxable * (g / 2)) / 100) * 100) / 100;
-        sgst = Math.round(((taxable * (g / 2)) / 100) * 100) / 100;
+      const master = item.rate_source === 'master' ? item.resolved_rates : null;
+      if (!isReverseCharge && isInter) igst = Math.round(taxable * (master?.igst ?? g)) / 100;
+      if (!isReverseCharge && !isInter) {
+        cgst = Math.round(taxable * (master?.cgst ?? g / 2)) / 100;
+        sgst = Math.round(taxable * (master?.sgst ?? g / 2)) / 100;
       }
-
-      const total = isReverseCharge
-        ? taxable
-        : Math.round((taxable + cgst + sgst + igst + cess) * 100) / 100;
+      const total = Math.round((taxable + cgst + sgst + igst + cess) * 100) / 100;
 
       return { taxable, cgst, sgst, igst, cess, total, isInter };
     },
@@ -1490,8 +1223,8 @@ export default function NewInvoice() {
                   fontSize: 12,
                   padding: '2px 8px',
                   borderRadius: 12,
-                  background: 'var(--accent-faint, #fef3c7)',
-                  color: 'var(--accent-dark, #92400e)',
+                  background: 'var(--accent-soft)',
+                  color: 'var(--accent-dark)',
                   fontWeight: 500,
                   display: 'flex',
                   alignItems: 'center',
@@ -1507,12 +1240,12 @@ export default function NewInvoice() {
               </span>
             )}
             {saveStatus === 'saved' && (
-              <span style={{ fontSize: 12, color: '#059669', display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ fontSize: 12, color: 'var(--success)', display: 'flex', alignItems: 'center', gap: 4 }}>
                 <Check size={12} /> Saved locally
               </span>
             )}
             {saveStatus === 'error' && (
-              <span style={{ fontSize: 12, color: '#dc2626', display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ fontSize: 12, color: 'var(--danger)', display: 'flex', alignItems: 'center', gap: 4 }}>
                 <AlertCircle size={12} /> Couldn’t save —{' '}
                 <button
                   type="button"
@@ -1526,7 +1259,7 @@ export default function NewInvoice() {
           </div>
         }
         actions={
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div className="invoice-actions">
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -1563,8 +1296,8 @@ export default function NewInvoice() {
           style={{
             padding: '12px 18px',
             marginBottom: 16,
-            background: '#fee2e2',
-            borderColor: '#f87171',
+            background: 'var(--danger-soft)',
+            borderColor: 'var(--danger)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
@@ -1572,8 +1305,8 @@ export default function NewInvoice() {
           }}
         >
           <div>
-            <span style={{ fontWeight: 600, color: '#991b1b' }}>Unreadable draft file detected:</span>{' '}
-            <span style={{ fontSize: 13, color: '#b91c1c' }}>
+            <span style={{ fontWeight: 600, color: 'var(--danger)' }}>Unreadable draft file detected:</span>{' '}
+            <span style={{ fontSize: 13, color: 'var(--danger)' }}>
               {draftCorruptError}. The draft file has been preserved on disk and not overwritten.
             </span>
           </div>
@@ -1611,7 +1344,7 @@ export default function NewInvoice() {
           {
             label: 'Tax',
             value: `₹${formatNum(totals.cgstTotal + totals.sgstTotal + totals.igstTotal + totals.cessTotal)}`,
-            meta: totals.igstTotal > 0 ? 'IGST · inter-state' : 'CGST + SGST · intra-state',
+            meta: 'Tax on line items',
             icon: Landmark,
           },
           {
@@ -1625,32 +1358,26 @@ export default function NewInvoice() {
       />
 
       {/* Invoice Details Card */}
-      <div className="card card-pad" style={{ marginBottom: 16 }}>
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))',
-            gap: 12,
-          }}
-        >
+      <div className="card card-pad">
+        <div className="invoice-details-grid">
           <div className="field">
-            <label>Type</label>
-            <select className="select" value={type} onChange={(e) => setType(e.target.value)}>
+            <label htmlFor="invoice-type">Type</label>
+            <select id="invoice-type" className="select" value={type} onChange={(e) => setType(e.target.value)}>
               <option value="Sales">Sales</option>
               <option value="Purchase">Purchase</option>
             </select>
           </div>
           <div className="field">
-            <label>Invoice Number</label>
-            <input
+            <label htmlFor="invoice-number">Invoice Number</label>
+            <input data-field="invoice_no" id="invoice-number"
               className="input mono"
               value={invoiceNo}
               onChange={(e) => setInvoiceNo(e.target.value)}
             />
           </div>
           <div className="field">
-            <label>Invoice Date</label>
-            <input
+            <label htmlFor="invoice-date">Invoice Date</label>
+            <input data-field="invoice_date" id="invoice-date"
               className="input mono"
               type="date"
               value={invoiceDate}
@@ -1659,15 +1386,14 @@ export default function NewInvoice() {
           </div>
 
           {/* Customer Selection & Quick-Add */}
-          <div className="field" style={{ gridColumn: 'span 2' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <label style={{ margin: 0 }}>
-                {type === 'Sales' ? 'Bill To (Buyer)' : 'Bill To (Supplier/Vendor)'}
+          <div className="field">
+            <div className="invoice-field-head">
+              <label htmlFor="invoice-party">
+                {type === 'Sales' ? 'Bill to (buyer)' : 'Bill to (supplier)'}
               </label>
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ fontSize: 11, padding: '2px 8px', display: 'flex', alignItems: 'center', gap: 4 }}
+                className="btn btn-ghost btn-sm"
                 onClick={() => {
                   setCustomerModalInitialName('');
                   setCustomerModalOpen(true);
@@ -1677,10 +1403,13 @@ export default function NewInvoice() {
                 <Plus size={12} /> Add customer
               </button>
             </div>
-            <CustomerSearchSelect
+            <InvoiceLookup
+              kind="customer" field="customer"
+              records={customers}
               searchInputRef={customerInputRef}
-              customers={customers}
-              value={customer}
+              value={customer?.name || ''}
+              selected={Boolean(customer)}
+              onClear={() => setCustomer(null)}
               onSelect={(c) => {
                 setCustomer(c);
                 if (c?.state_code) setPlaceOfSupply(c.state_code);
@@ -1694,15 +1423,15 @@ export default function NewInvoice() {
           </div>
 
           <div className="field">
-            <label>Place of Supply</label>
-            <select
+            <label htmlFor="invoice-supply">Place of Supply</label>
+            <select id="invoice-supply"
               className="select"
-              value={placeOfSupply}
+              value={placeOfSupply ? String(placeOfSupply).padStart(2, '0') : ''}
               onChange={(e) => setPlaceOfSupply(e.target.value)}
             >
               <option value="">Select state...</option>
               {states.map((s) => (
-                <option key={s.code} value={s.code}>
+                <option key={s.code} value={String(s.code).padStart(2, '0')}>
                   {String(s.code).padStart(2, '0')} — {s.name}
                 </option>
               ))}
@@ -1711,21 +1440,20 @@ export default function NewInvoice() {
 
           {/* Tax Unit Selection & Quick Add */}
           <div className="field">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <label style={{ margin: 0 }}>Branch / Tax Unit</label>
+            <div className="invoice-field-head">
+              <label htmlFor="invoice-unit">Branch / tax unit</label>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                style={{ fontSize: 11, padding: '1px 6px', color: 'var(--accent)' }}
                 onClick={() => {
                   setTaxUnitModalOpen(true);
                   setActiveModalState({ type: 'tax_unit', formData: {}, isExpanded: false });
                 }}
               >
-                + Add unit
+                <Plus size={12} /> Add unit
               </button>
             </div>
-            <select
+            <select data-field="tax_unit" id="invoice-unit"
               className="select"
               value={taxUnitId || ''}
               onChange={(e) => setTaxUnitId(e.target.value ? Number(e.target.value) : null)}
@@ -1738,11 +1466,29 @@ export default function NewInvoice() {
               ))}
             </select>
           </div>
+          <div className="field">
+            <label htmlFor="supply-type">Supply type</label>
+            <select id="supply-type" className="select" data-field="customer_gstin" value={supplyType} onChange={e => setSupplyType(e.target.value)}>
+              <option value="B2B">Business (B2B)</option>
+              <option value="B2C">Consumer (B2C)</option>
+              {supplyType && !['B2B', 'B2C'].includes(supplyType) && <option value={supplyType}>{supplyType}</option>}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="invoice-due">Payment due date</label>
+            <input className="input" id="invoice-due" data-field="due_date" type="date" value={shipping.due_date || ''}
+              onChange={e => setShipping({ ...shipping, due_date: e.target.value })} />
+          </div>
+          <div className="field">
+            <label htmlFor="invoice-vehicle">Vehicle number</label>
+            <input className="input" id="invoice-vehicle" data-field="vehicle_no" placeholder="Optional" value={vehicleNo}
+              onChange={e => setVehicleNo(e.target.value)} />
+          </div>
         </div>
       </div>
 
       {/* Invoice Items Table Card */}
-      <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <div className="card card-pad">
         <div
           style={{
             display: 'flex',
@@ -1752,7 +1498,7 @@ export default function NewInvoice() {
           }}
         >
           <h2 className="card-title">Invoice Items</h2>
-          <button className="btn btn-ghost btn-sm" onClick={addItem}>
+          <button type="button" data-field="items" className="btn btn-ghost btn-sm" onClick={addItem}>
             <Plus size={14} /> Add Item
           </button>
         </div>
@@ -1782,14 +1528,14 @@ export default function NewInvoice() {
                   <tr key={item.id}>
                     <td>{idx + 1}</td>
                     <td>
-                      <ProductSearch
-                        products={products}
-                        value={item.product_id ? item.description : ''}
+                      <InvoiceLookup
+                        kind="product" field={`item_${item.id}_description`}
+                        records={products}
+                        value={item.description || ''}
+                        selected={Boolean(item.product_id)}
                         onSelect={(p) => selectProduct(item.id, p)}
                         onClear={() => clearProduct(item.id)}
-                        onChange={(v) => {
-                          if (!item.product_id) updateItem(item.id, 'description', v);
-                        }}
+                        onEdit={description => updateItem(item.id, 'description', description)}
                         onAddNew={(searchQuery) => {
                           setProductModalLineId(item.id);
                           setProductModalInitial({
@@ -1812,6 +1558,7 @@ export default function NewInvoice() {
                         className="input mono"
                         style={{ fontSize: 12, padding: '5px 6px', width: 75 }}
                         placeholder="HSN/SAC"
+                        data-field={`item_${item.id}_hsn`}
                         value={item.hsn_code}
                         onChange={(e) => handleHsnChange(item.id, e.target.value)}
                       />
@@ -1821,6 +1568,7 @@ export default function NewInvoice() {
                         className="input mono"
                         type="number"
                         style={{ fontSize: 12, padding: '5px 6px', width: 60 }}
+                        data-field={`item_${item.id}_quantity`}
                         value={item.quantity}
                         min={0}
                         step={0.01}
@@ -1840,6 +1588,7 @@ export default function NewInvoice() {
                         className="input mono"
                         type="number"
                         style={{ fontSize: 12, padding: '5px 6px', width: 70 }}
+                        data-field={`item_${item.id}_rate`}
                         value={item.rate}
                         min={0}
                         step={0.01}
@@ -1851,6 +1600,7 @@ export default function NewInvoice() {
                         className="input mono"
                         type="number"
                         style={{ fontSize: 12, padding: '5px 6px', width: 55 }}
+                        data-field={`item_${item.id}_discount`}
                         value={item.discount_percent}
                         min={0}
                         step={0.01}
@@ -1918,7 +1668,7 @@ export default function NewInvoice() {
                         {item.rate_source === 'unresolved' && (
                           <span
                             className="badge badge-warning"
-                            style={{ fontSize: 9, padding: '1px 4px', whiteSpace: 'nowrap', background: '#fef3c7', color: '#92400e' }}
+                            style={{ fontSize: 9, padding: '1px 4px', whiteSpace: 'nowrap', background: 'var(--accent-soft)', color: 'var(--warn-ink)' }}
                             title={item.lookup_error || 'No matching master rate found'}
                           >
                             Needs Rate
@@ -1966,17 +1716,9 @@ export default function NewInvoice() {
       </div>
 
       {/* Shipping Details Collapsible */}
-      <div className="card card-pad" style={{ marginBottom: 16 }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            cursor: 'pointer',
-            marginBottom: showShipping ? 12 : 0,
-          }}
-          onClick={() => setShowShipping(!showShipping)}
-        >
+      <div className="card card-pad">
+        <button type="button" className="invoice-disclosure" aria-expanded={showShipping}
+          onClick={() => setShowShipping(!showShipping)}>
           <Truck size={16} color="var(--stone)" />
           <span className="card-title">Shipping Details</span>
           {showShipping ? (
@@ -1984,19 +1726,12 @@ export default function NewInvoice() {
           ) : (
             <ChevronDown size={16} color="var(--stone)" />
           )}
-        </div>
+        </button>
         {showShipping && (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, 1fr)',
-              gap: 12,
-              marginTop: 12,
-            }}
-          >
+          <div className="invoice-shipping-grid">
             <div className="field">
-              <label>Delivery Note Ref</label>
-              <input
+              <label htmlFor="invoice-delivery-note-ref">Delivery Note Ref</label>
+              <input id="invoice-delivery-note-ref"
                 className="input"
                 value={shipping.delivery_note_ref}
                 onChange={(e) =>
@@ -2005,8 +1740,8 @@ export default function NewInvoice() {
               />
             </div>
             <div className="field">
-              <label>Buyer's Order No</label>
-              <input
+              <label htmlFor="invoice-buyer-s-order-no">Buyer's Order No</label>
+              <input id="invoice-buyer-s-order-no"
                 className="input"
                 value={shipping.buyers_order_no}
                 onChange={(e) =>
@@ -2015,8 +1750,8 @@ export default function NewInvoice() {
               />
             </div>
             <div className="field">
-              <label>Dispatch Doc No</label>
-              <input
+              <label htmlFor="invoice-dispatch-doc-no">Dispatch Doc No</label>
+              <input id="invoice-dispatch-doc-no"
                 className="input"
                 value={shipping.dispatch_doc_no}
                 onChange={(e) =>
@@ -2025,8 +1760,8 @@ export default function NewInvoice() {
               />
             </div>
             <div className="field">
-              <label>Dispatched Through</label>
-              <input
+              <label htmlFor="invoice-dispatched-through">Dispatched Through</label>
+              <input id="invoice-dispatched-through"
                 className="input"
                 value={shipping.dispatched_through}
                 onChange={(e) =>
@@ -2035,8 +1770,8 @@ export default function NewInvoice() {
               />
             </div>
             <div className="field">
-              <label>Bill of Lading / LR-RR No</label>
-              <input
+              <label htmlFor="invoice-bill-of-lading-lr-rr-no">Bill of Lading / LR-RR No</label>
+              <input id="invoice-bill-of-lading-lr-rr-no"
                 className="input"
                 value={shipping.bill_of_lading_no}
                 onChange={(e) =>
@@ -2045,8 +1780,8 @@ export default function NewInvoice() {
               />
             </div>
             <div className="field">
-              <label>Terms of Delivery</label>
-              <input
+              <label htmlFor="invoice-terms-of-delivery">Terms of Delivery</label>
+              <input id="invoice-terms-of-delivery"
                 className="input"
                 value={shipping.terms_of_delivery}
                 onChange={(e) =>
@@ -2055,8 +1790,8 @@ export default function NewInvoice() {
               />
             </div>
             <div className="field">
-              <label>Mode / Terms of Payment</label>
-              <input
+              <label htmlFor="invoice-mode-terms-of-payment">Mode / Terms of Payment</label>
+              <input id="invoice-mode-terms-of-payment"
                 className="input"
                 value={shipping.mode_terms_of_payment}
                 onChange={(e) =>
@@ -2065,8 +1800,8 @@ export default function NewInvoice() {
               />
             </div>
             <div className="field">
-              <label>Other References</label>
-              <input
+              <label htmlFor="invoice-other-references">Other References</label>
+              <input id="invoice-other-references"
                 className="input"
                 value={shipping.other_references}
                 onChange={(e) =>
@@ -2075,8 +1810,8 @@ export default function NewInvoice() {
               />
             </div>
             <div className="field">
-              <label>Destination</label>
-              <input
+              <label htmlFor="invoice-destination">Destination</label>
+              <input id="invoice-destination"
                 className="input"
                 value={shipping.destination}
                 onChange={(e) => setShipping({ ...shipping, destination: e.target.value })}
@@ -2087,14 +1822,14 @@ export default function NewInvoice() {
       </div>
 
       {/* Additional Notes & Summary */}
-      <div style={{ display: 'grid', gridTemplateColumns: '7fr 5fr', gap: 16 }}>
+      <div className="invoice-notes-grid">
         <div className="card card-pad">
           <h2 className="card-title" style={{ marginBottom: 12 }}>
             Additional
           </h2>
           <div className="field">
-            <label>Notes</label>
-            <textarea
+            <label htmlFor="invoice-notes">Notes</label>
+            <textarea id="invoice-notes"
               className="textarea"
               rows={3}
               value={notes}
@@ -2102,8 +1837,8 @@ export default function NewInvoice() {
             />
           </div>
           <div className="field">
-            <label>Terms & Conditions</label>
-            <textarea
+            <label htmlFor="invoice-terms-conditions">Terms & Conditions</label>
+            <textarea id="invoice-terms-conditions"
               className="textarea"
               rows={3}
               value={terms}

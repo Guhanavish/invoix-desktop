@@ -168,8 +168,8 @@ export default function ImportWizard() {
                 width: 28,
                 height: 28,
                 borderRadius: '50%',
-                background: step === s.num ? 'var(--accent)' : step > s.num ? 'var(--ok, #047857)' : 'var(--paper-2)',
-                color: step >= s.num ? '#fff' : 'var(--stone)',
+                background: step === s.num ? 'var(--accent)' : step > s.num ? 'var(--success)' : 'var(--paper-2)',
+                color: step >= s.num ? 'var(--on-accent)' : 'var(--stone)',
                 display: 'grid',
                 placeItems: 'center',
                 fontWeight: 700,
@@ -199,7 +199,7 @@ export default function ImportWizard() {
                 padding: 16,
                 borderRadius: 8,
                 border: entityType === 'customers' ? '2px solid var(--accent)' : '1px solid var(--line)',
-                background: entityType === 'customers' ? 'var(--accent-faint, #fef3c7)' : 'var(--paper)',
+                background: entityType === 'customers' ? 'var(--accent-soft)' : 'var(--paper)',
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
@@ -219,7 +219,7 @@ export default function ImportWizard() {
                 padding: 16,
                 borderRadius: 8,
                 border: entityType === 'products' ? '2px solid var(--accent)' : '1px solid var(--line)',
-                background: entityType === 'products' ? 'var(--accent-faint, #fef3c7)' : 'var(--paper)',
+                background: entityType === 'products' ? 'var(--accent-soft)' : 'var(--paper)',
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
@@ -237,7 +237,7 @@ export default function ImportWizard() {
           <div
             onClick={handleSelectFile}
             style={{
-              border: '2px dashed var(--line-strong, #ccc)',
+              border: '2px dashed var(--line-strong)',
               borderRadius: 8,
               padding: 40,
               textAlign: 'center',
@@ -375,7 +375,7 @@ export default function ImportWizard() {
 
           {/* Error Banner */}
           {plan.errorCount > 0 && (
-            <div style={{ background: 'var(--danger-soft, #fee2e2)', border: '1px solid var(--danger, #ef4444)', padding: '12px 16px', borderRadius: 6, marginBottom: 20, fontSize: 13, color: 'var(--danger-dark, #991b1b)' }}>
+            <div style={{ background: 'var(--danger-soft)', border: '1px solid var(--danger)', padding: '12px 16px', borderRadius: 6, marginBottom: 20, fontSize: 13, color: 'var(--danger)' }}>
               <div style={{ fontWeight: 700, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <AlertCircle size={15} /> {plan.errorCount} row(s) failed validation and will be skipped:
               </div>
@@ -463,7 +463,7 @@ export default function ImportWizard() {
       {/* Step 4: Results Summary */}
       {step === 4 && resultSummary && (
         <div className="card" style={{ padding: 32, textAlign: 'center' }}>
-          <CheckCircle2 size={48} color="var(--ok, #047857)" style={{ margin: '0 auto 12px' }} />
+          <CheckCircle2 size={48} color="var(--success)" style={{ margin: '0 auto 12px' }} />
           <h3 style={{ fontSize: 20, fontWeight: 700, margin: '0 0 6px', fontFamily: 'var(--font-display)' }}>
             Import Finished
           </h3>
@@ -473,7 +473,7 @@ export default function ImportWizard() {
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, maxWidth: 640, margin: '0 auto 28px' }}>
             <div style={{ padding: 12, background: 'var(--paper-2)', borderRadius: 8 }}>
-              <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--ok, #047857)' }}>{resultSummary.created}</div>
+              <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--success)' }}>{resultSummary.created}</div>
               <div style={{ fontSize: 11, color: 'var(--stone)' }}>Created</div>
             </div>
             <div style={{ padding: 12, background: 'var(--paper-2)', borderRadius: 8 }}>

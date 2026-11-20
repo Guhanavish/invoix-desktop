@@ -203,7 +203,7 @@ export default function TaxUnitQuickAddModal({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            background: 'var(--paper-2, #f9fafb)',
+            background: 'var(--paper-2)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -230,10 +230,10 @@ export default function TaxUnitQuickAddModal({
                 padding: '8px 12px',
                 marginBottom: 12,
                 borderRadius: 'var(--radius-sm, 4px)',
-                background: '#fee2e2',
-                color: '#b91c1c',
+                background: 'var(--danger-soft)',
+                color: 'var(--danger)',
                 fontSize: 13,
-                border: '1px solid #f87171',
+                border: '1px solid var(--danger)',
               }}
             >
               {errorMessage}
@@ -246,17 +246,17 @@ export default function TaxUnitQuickAddModal({
                 padding: '10px 12px',
                 marginBottom: 14,
                 borderRadius: 'var(--radius-sm, 4px)',
-                background: '#fef3c7',
-                color: '#92400e',
+                background: 'var(--accent-soft)',
+                color: 'var(--warn-ink)',
                 fontSize: 13,
-                border: '1px solid #f59e0b',
+                border: '1px solid var(--accent)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 6,
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-                <AlertTriangle size={15} color="#b45309" />
+                <AlertTriangle size={15} color="var(--warn-ink)" />
                 <span>Existing tax unit detected</span>
               </div>
               <div>
@@ -400,7 +400,7 @@ export default function TaxUnitQuickAddModal({
           style={{
             padding: '12px 18px',
             borderTop: '1px solid var(--line)',
-            background: 'var(--paper-2, #f9fafb)',
+            background: 'var(--paper-2)',
             display: 'flex',
             justifyContent: 'flex-end',
             gap: 10,
@@ -447,7 +447,7 @@ export default function TaxUnitQuickAddModal({
               zIndex: 10,
             }}
           >
-            <AlertTriangle size={32} color="#b45309" style={{ marginBottom: 10 }} />
+            <AlertTriangle size={32} color="var(--warn-ink)" style={{ marginBottom: 10 }} />
             <h4 style={{ margin: '0 0 6px 0', fontSize: 15, fontWeight: 600, color: 'var(--ink)' }}>
               Discard unsaved unit details?
             </h4>

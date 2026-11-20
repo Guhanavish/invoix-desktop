@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Building2, Plus, BadgeCheck, LogIn, UserPlus, LogOut, Loader2, KeyRound, Check, CloudDownload, FileText, Sun, Moon } from 'lucide-react';
 import DriveRestoreDialog from '../components/DriveRestoreDialog';
-import { getActiveBrandIcon, BRAND_ICONS } from '../lib/brandIcons';
+import { brandIcon } from '../lib/brandIcons';
 import { useThemeMode } from '../contexts/ThemeContext';
 
 const gradients = [
@@ -225,7 +225,7 @@ export default function CompanySwitcher() {
         <div className="gate-brand">
           <div className="gate-brand-lockup">
             <span className="gate-brand-mark" style={{ background: 'transparent', padding: 0 }}>
-              <img src={getActiveBrandIcon()} alt="Invoix" style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'contain' }} />
+              <img src={brandIcon} alt="Invoix" style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'contain' }} />
             </span>
             <div>
               <div className="gate-brand-name">Invoix</div>
@@ -352,36 +352,36 @@ export default function CompanySwitcher() {
           const g = gradients[i % gradients.length];
           const isSelected = selectedId === c.id;
           return (
-            <div key={c.id} onClick={() => handleSelect(c.id)} className="card spot pressable gate-company" style={{
+            <button type="button" key={c.id} onClick={() => handleSelect(c.id)} className="card spot pressable gate-company" style={{
               borderTop: `3px solid ${g[0]}`,
-              outline: isSelected ? '2px solid var(--accent)' : 'none',
+              outline: isSelected ? '2px solid var(--accent)' : undefined,
               boxShadow: isSelected ? '0 16px 48px rgba(245,158,11,0.25)' : undefined,
             }}>
               <span className="gate-company-index">{String(i + 1).padStart(2, '0')}</span>
-              {isSelected && <div className="gate-company-check" aria-hidden="true"><Check size={14} /></div>}
-              <div className="gate-company-name">
+              {isSelected && <span className="gate-company-check" aria-hidden="true"><Check size={14} /></span>}
+              <span className="gate-company-name">
                 <BadgeCheck size={22} style={{ opacity: 0.9, color: 'var(--accent-dark)' }} />
                 <span>{c.name}</span>
-              </div>
-              {c.gstin && <div className="gate-company-gstin">GSTIN: {c.gstin}</div>}
-              {c.city && <div className="gate-company-city">{c.city}{c.state ? `, ${c.state}` : ''}</div>}
-            </div>
+              </span>
+              {c.gstin && <span className="gate-company-gstin">GSTIN: {c.gstin}</span>}
+              {c.city && <span className="gate-company-city">{c.city}{c.state ? `, ${c.state}` : ''}</span>}
+            </button>
           );
         })}
 
-        <div onClick={handleAdd} className="gate-tile">
-          <div style={{ textAlign: 'center' }}>
+        <button type="button" onClick={handleAdd} className="gate-tile">
+          <span style={{ textAlign: 'center' }}>
             <Plus size={34} style={{ marginBottom: 4 }} />
-            <div className="gate-tile-label">Add company</div>
-          </div>
-        </div>
+            <span className="gate-tile-label">Add company</span>
+          </span>
+        </button>
 
-        <div onClick={() => setRestoreOpen(true)} className="gate-tile">
-          <div style={{ textAlign: 'center' }}>
+        <button type="button" onClick={() => setRestoreOpen(true)} className="gate-tile">
+          <span style={{ textAlign: 'center' }}>
             <CloudDownload size={32} style={{ marginBottom: 6, opacity: 0.85 }} />
-            <div className="gate-tile-label">Restore from Drive</div>
-          </div>
-        </div>
+            <span className="gate-tile-label">Restore from Drive</span>
+          </span>
+        </button>
       </div>
 
       {companies.length === 0 && (

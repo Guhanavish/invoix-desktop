@@ -16,8 +16,9 @@ const path = require('path');
 const { execSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
-const WEB_DOWNLOADS = 'G:\\Business - Integrated\\server\\downloads';
-const WEB_VERSION_FILE = 'G:\\Business - Integrated\\server\\version.json';
+const WEB_DIR = path.join(ROOT, '..', 'web');
+const WEB_DOWNLOADS = path.join(WEB_DIR, 'server', 'downloads');
+const WEB_VERSION_FILE = path.join(WEB_DIR, 'server', 'version.json');
 
 function sh(cmd, opts) {
   console.log('\n$ ' + cmd);
@@ -47,40 +48,47 @@ function main() {
   // 3. versioned zip from the same tree
   sh(`"${process.execPath}" scripts/make-zip.js`);
 
-  // 4. NSIS installer (reads version from package.json)
-  sh('npx electron-builder --win nsis');
+  // 4. MSI installer (reads version from package.json)
+  sh('npx electron-builder --win msi');
 
   const zipName = `Invoix-v${version}.zip`;
-  const exeName = `Invoix Setup ${version}.exe`;
+  const msiName = `Invoix ${version}.msi`;
   const zipSrc = path.join(ROOT, 'dist', zipName);
-  const exeSrc = path.join(ROOT, 'dist-installer', exeName);
+  const msiSrc = path.join(ROOT, 'dist-installer', msiName);
+  const vDir = path.join(ROOT, 'dist', `v${version}`);
 
   // 5+6. HARD GATE: both must exist — never ship one without the other
   const missing = [];
   if (!fs.existsSync(zipSrc)) missing.push(zipSrc);
-  if (!fs.existsSync(exeSrc)) missing.push(exeSrc);
+  if (!fs.existsSync(msiSrc)) missing.push(msiSrc);
   if (missing.length) {
     console.error('RELEASE FAILED — missing artifact(s):\n  ' + missing.join('\n  '));
     process.exit(1);
   }
 
+  // Also stage in dist/v<version>
+  fs.mkdirSync(vDir, { recursive: true });
+  fs.copyFileSync(zipSrc, path.join(vDir, zipName));
+  fs.copyFileSync(msiSrc, path.join(vDir, msiName));
+
   fs.mkdirSync(WEB_DOWNLOADS, { recursive: true });
   fs.copyFileSync(zipSrc, path.join(WEB_DOWNLOADS, zipName));
-  fs.copyFileSync(exeSrc, path.join(WEB_DOWNLOADS, exeName));
+  fs.copyFileSync(msiSrc, path.join(WEB_DOWNLOADS, msiName));
 
   const payload = {
     version,
     notes: opts.notes || '',
     mandatory: !!opts.mandatory,
     publishedAt: new Date().toISOString(),
+    msi: { name: msiName, size: fs.statSync(msiSrc).size, url: `/api/download/installer/${encodeURIComponent(msiName)}` },
     zip: { name: zipName, size: fs.statSync(zipSrc).size, url: `/api/download/installer/${encodeURIComponent(zipName)}` },
-    exe: { name: exeName, size: fs.statSync(exeSrc).size, url: `/api/download/installer/${encodeURIComponent(exeName)}` },
   };
   fs.writeFileSync(WEB_VERSION_FILE, JSON.stringify(payload, null, 2));
 
   console.log('\nRelease v' + version + ' built + staged:');
   console.log('  ' + zipSrc + ` (${(payload.zip.size / 1048576).toFixed(1)} MB)`);
-  console.log('  ' + exeSrc + ` (${(payload.exe.size / 1048576).toFixed(1)} MB)`);
+  console.log('  ' + msiSrc + ` (${(payload.msi.size / 1048576).toFixed(1)} MB)`);
+  console.log('  staged in ' + vDir);
   console.log('  copied to ' + WEB_DOWNLOADS + ' + server/version.json written');
   console.log('\nNext: cd "G:\\Business - Integrated" && node scripts/publish-update.js --notes "..."');
 }

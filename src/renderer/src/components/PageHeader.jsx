@@ -1,18 +1,12 @@
 import React from 'react';
 
-/**
- * Shared editorial page header — the same grammar as the Dashboard and
- * Settings heroes: mono eyebrow, display title, hairline rule, actions right.
- * `kicker` lets a page name its own folio section; `icon` is rendered as a
- * small glyph inside the eyebrow rather than a coloured tile.
- */
 export default function PageHeader({
   icon: Icon,
   title,
   subtitle,
   actions,
   badge,
-  kicker = 'Company folio',
+  kicker,
   breadcrumbs,
 }) {
   return (
@@ -32,11 +26,9 @@ export default function PageHeader({
             ))}
           </nav>
         )}
-        <span className="page-eyebrow">
-          {Icon ? <Icon size={13} strokeWidth={2} aria-hidden="true" /> : null}
-          <span>{kicker}</span>
-        </span>
+        {kicker && <p className="page-eyebrow">{kicker}</p>}
         <div className="page-title-row">
+          {Icon && <Icon className="page-title-icon" size={21} aria-hidden="true" />}
           <h1 className="page-title">{title}</h1>
           {badge}
         </div>

@@ -107,3 +107,37 @@ test('Feature C & D: Fast Billing Mode & Thermal Receipt Logic (Desktop)', async
   assert.equal(invoiceData.items.length, 2);
   assert.equal(invoiceData.items[0].quantity, 2);
 });
+
+test('counter checkout uses the quoted price and posts a walk-in payment once', async (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const os = require('node:os');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'invoix-counter-test-'));
+  process.env.INVOIX_USER_DATA = profile;
+  process.env.INVOIX_DB_KEY = 'counter-test-only';
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const { initDatabase, getDatabase } = require('../src/main/database');
+  const { createInvoice, quoteCounterSale } = require('../src/main/services/invoice-service');
+  await initDatabase();
+  const db = getDatabase();
+  const company = db.prepare("INSERT INTO company (name, state_code, invoice_prefix) VALUES ('Counter Test', 27, 'CT-')").run().lastInsertRowid;
+  const sale = {
+    company_id: company, invoice_date: '2026-11-19', type: 'Sales', place_of_supply: '27',
+    submission_id: 'one-counter-checkout', items: [{ description: 'Test item', quantity: 1, rate: 100, gst_rate: 18 }],
+    counter_sale: { mode: 'Cash', discount: 8, expectedTotal: 110, tendered: 100 },
+  };
+  const quoted = quoteCounterSale(sale);
+  assert.deepEqual([quoted.cgstTotal, quoted.sgstTotal, quoted.grandTotal], [9, 9, 110]);
+  assert.throws(() => createInvoice(sale), /Cash tendered/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM invoices WHERE company_id = ?').get(company).n, 0);
+  sale.counter_sale.tendered = 120;
+  const saved = createInvoice(sale);
+  assert.equal(createInvoice(sale).id, saved.id);
+  assert.equal(saved.invoice_no, 'CT-0001');
+  assert.equal(saved.customer_name, 'Counter Customer');
+  assert.equal(saved.discount_total, 8);
+  assert.equal(saved.grand_total, 110);
+  assert.equal(saved.paid_amount, 110);
+  const entries = db.prepare('SELECT debit, credit, balance FROM ledger_entries WHERE company_id = ? ORDER BY id').all(company);
+  assert.deepEqual(entries.map(e => [e.debit, e.credit, e.balance]), [[110, 0, 110], [0, 110, 0]]);
+});

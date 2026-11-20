@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { AlertTriangle, RefreshCw, FileText, Download, ShieldAlert, ArrowLeft } from 'lucide-react';
-import { getActiveBrandIcon } from '../lib/brandIcons';
+import { brandIcon } from '../lib/brandIcons';
 
 export default function StartupErrorScreen({ error, onDismissReadOnly }) {
   const [backups, setBackups] = useState([]);
@@ -95,7 +95,7 @@ export default function StartupErrorScreen({ error, onDismissReadOnly }) {
         {/* Brand Header */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20, paddingBottom: 16, borderBottom: '1px solid var(--line)' }}>
           <img
-            src={getActiveBrandIcon()}
+            src={brandIcon}
             alt="Invoix"
             style={{ width: 34, height: 34, borderRadius: 8, objectFit: 'contain' }}
           />

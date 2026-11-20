@@ -3,21 +3,30 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Package, FileText, FilePlus, BookOpen,
   BarChart3, Settings, Repeat, ShieldCheck, Scale, Building2, Boxes,
-  Globe, Sparkles, Zap, HardDrive, FileSpreadsheet, DollarSign
+  Globe, Sparkles, Zap, HardDrive, FileSpreadsheet, DollarSign, Sun, ChevronDown
 } from 'lucide-react';
-import { getActiveBrandIcon, BRAND_ICONS } from '../lib/brandIcons';
+import { brandIcon } from '../lib/brandIcons';
+import { version as packagedVersion } from '../../../../package.json';
 
 const NAV_SECTIONS = [
   {
-    title: 'Overview',
+    title: 'Workspace',
     items: [
       { text: 'Dashboard', icon: LayoutDashboard, path: '/' },
+      { text: 'Invoices', icon: FileText, path: '/invoices' },
+      { text: 'Collections', icon: DollarSign, path: '/collections' },
+    ],
+  },
+  {
+    title: 'Directory',
+    items: [
+      { text: 'Customers', icon: Users, path: '/customers' },
+      { text: 'Products', icon: Package, path: '/products' },
     ],
   },
   {
     title: 'Billing',
     items: [
-      { text: 'Invoices', icon: FileText, path: '/invoices' },
       { text: 'New Invoice', icon: FilePlus, path: '/invoices/new' },
       { text: 'Fast Billing', icon: Zap, path: '/fast-billing' },
       { text: 'Recurring Invoices', icon: Repeat, path: '/recurring' },
@@ -25,18 +34,10 @@ const NAV_SECTIONS = [
     ],
   },
   {
-    title: 'Customers & Products',
-    items: [
-      { text: 'Customers', icon: Users, path: '/customers' },
-      { text: 'Products', icon: Package, path: '/products' },
-      { text: 'Inventory', icon: Boxes, path: '/inventory' },
-    ],
-  },
-  {
     title: 'Accounts & Reports',
     items: [
       { text: 'Ledger', icon: BookOpen, path: '/ledger' },
-      { text: 'Collections', icon: DollarSign, path: '/collections' },
+      { text: 'Inventory', icon: Boxes, path: '/inventory' },
       { text: 'Accounting', icon: Scale, path: '/accounting' },
       { text: 'Tax Units', icon: Building2, path: '/tax-units' },
       { text: 'GST Reports', icon: BarChart3, path: '/gst-reports' },
@@ -55,96 +56,74 @@ const NAV_SECTIONS = [
   },
 ];
 
-const drawerWidth = 240;
+function isCurrent(path, pathname) {
+  return path === '/invoices'
+    ? pathname === path || (/^\/invoices\/[^/]+$/.test(pathname) && pathname !== '/invoices/new')
+    : pathname === path;
+}
 
-export default function Sidebar({ open, onToggle }) {
+export function workspacePageName(pathname) {
+  if (pathname.startsWith('/invoices/') && pathname !== '/invoices/new') return 'Invoice details';
+  return NAV_SECTIONS.flatMap(section => section.items).find(item => item.path === pathname)?.text || '';
+}
+
+export default function Sidebar({ open, onToggle, ambient, onAmbientToggle }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [appVersion, setAppVersion] = React.useState('');
-  const [activeScheme, setActiveScheme] = React.useState(() => localStorage.getItem('invoixAppIcon') || 'blue-gradient');
+  const activeGroup = NAV_SECTIONS.slice(2).find(section =>
+    section.items.some(item => isCurrent(item.path, location.pathname)))?.title;
+  const [openGroup, setOpenGroup] = React.useState(activeGroup);
+  React.useEffect(() => { setOpenGroup(activeGroup); }, [location.pathname, activeGroup]);
 
   React.useEffect(() => {
     window.electronAPI?.getAppVersion?.().then((v) => setAppVersion(String(v || ''))).catch(() => {});
-    window.electronAPI?.getAppIcon?.().then((res) => {
-      if (res?.current) {
-        setActiveScheme(res.current);
-        localStorage.setItem('invoixAppIcon', res.current);
-      }
-    }).catch(() => {});
-
-    const onIconChanged = (e) => {
-      const next = e?.detail || localStorage.getItem('invoixAppIcon') || 'blue-gradient';
-      setActiveScheme(next);
-    };
-    window.addEventListener('invoix-icon-changed', onIconChanged);
-    return () => window.removeEventListener('invoix-icon-changed', onIconChanged);
   }, []);
 
-  // Navigate at most once per click — rapid taps (touchscreens) must not stack
-  // multiple navigate() calls, which rendered doubled/ghost rows in the sidebar.
-  const lastNav = React.useRef(0);
   const go = (path) => {
-    const now = Date.now();
-    if (location.pathname === path || now - lastNav.current < 300) return;
-    lastNav.current = now;
-    navigate(path);
-  };
-
-  const isActive = (path) => {
-    // '/invoices' highlights the list AND a detail view (/invoices/:id),
-    // but never '/invoices/new' — that row has its own nav item.
-    if (path === '/invoices') {
-      return location.pathname === '/invoices' || (/^\/invoices\/[^/]+$/.test(location.pathname) && location.pathname !== '/invoices/new');
-    }
-    return location.pathname === path;
+    if (location.pathname !== path) navigate(path);
+    if (window.matchMedia('(max-width: 760px)').matches) onToggle();
   };
 
   if (!open) return null;
 
-  const currentIcon = BRAND_ICONS[activeScheme] || getActiveBrandIcon();
-
   return (
-    <aside className="sidebar" style={{ width: drawerWidth }}>
-      <div className="sidebar-brand">
-        <div className="sidebar-brand-mark" style={{ background: 'transparent', padding: 0 }}>
-          <img src={currentIcon} alt="Invoix" style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'contain' }} />
-        </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="sidebar-brand-name">Invoix</div>
-          <div className="sidebar-brand-sub">Private ledger</div>
-        </div>
-      </div>
-      <div className="sidebar-divider" />
-      <nav className="sidebar-nav">
-        {NAV_SECTIONS.map((sec, secIdx) => (
-          <React.Fragment key={sec.title}>
-            {secIdx > 0 && <div className="nav-section">{sec.title}</div>}
-            {sec.items.map((item) => {
-              const Icon = item.icon;
-              const active = isActive(item.path);
-              return (
-                <button
-                  key={item.text}
-                  type="button"
-                  onClick={() => go(item.path)}
-                  className={`nav-item ${active ? 'active' : ''}`}
-                  aria-current={active ? 'page' : undefined}
-                >
-                  <Icon size={16} />
-                  {item.text}
-                </button>
-              );
-            })}
-          </React.Fragment>
-        ))}
+    <aside id="workspace-sidebar" className="sidebar">
+      <button type="button" className="sidebar-brand" onClick={() => go('/')} aria-label="Invoix dashboard">
+        <img className="sidebar-logo" src={brandIcon} alt="" width={31} height={31} />
+        <span className="sidebar-brand-name">Invoix</span>
+      </button>
+      <nav className="sidebar-nav" aria-label="Workspace">
+        {NAV_SECTIONS.map((section, index) => {
+          const alwaysOpen = index < 2;
+          const expanded = alwaysOpen || openGroup === section.title;
+          const groupId = 'sidebar-group-' + index;
+          return <div className="sidebar-group" key={section.title}>
+            {alwaysOpen ? <div className="nav-section">{section.title}</div> :
+              <button type="button" className="sidebar-disclosure" aria-expanded={expanded} aria-controls={groupId}
+                onClick={() => setOpenGroup(expanded ? undefined : section.title)}>
+                {section.title}<ChevronDown size={14} aria-hidden="true" />
+              </button>}
+            <div id={groupId} hidden={!expanded}>
+              {section.items.map(({ text, icon: Icon, path }) => {
+                const active = isCurrent(path, location.pathname);
+                return <button key={path} type="button" onClick={() => go(path)}
+                  className={`nav-item ${active ? 'active' : ''}`} aria-current={active ? 'page' : undefined}>
+                  <Icon size={16} aria-hidden="true" />{text}
+                </button>;
+              })}
+            </div>
+          </div>;
+        })}
       </nav>
       <div className="sidebar-foot">
+        <button type="button" className="atelier-ambient" onClick={onAmbientToggle} aria-pressed={ambient}><Sun size={16} />Ambient light<span className="atelier-switch" /></button>
         <div className="sidebar-status-row">
           <span className="live-dot" title="Offline-first SQLite ledger" />
           <span>Local & Encrypted</span>
         </div>
         <div className="sidebar-ver-row">
-          <span>v{appVersion || '1.1.1'}</span>
+          <span>v{appVersion || packagedVersion}</span>
           <span className="sidebar-ver-sep">·</span>
           <kbd className="sidebar-kbd" title="Global search shortcut">Ctrl+K</kbd>
         </div>

@@ -92,11 +92,10 @@ export default function Products() {
   );
 
   return (
-    <div className="page">
+    <div className="page register-page">
       <PageHeader
         icon={Package}
-        title="Products & Services"
-        subtitle="Goods and services with HSN/SAC, GST rate, cess, unit, pricing, and stock."
+        title={<>Product <em>catalogue</em></>}
         actions={
           <>
             <button type="button" className="btn btn-ghost btn-sm" onClick={handleImport}>
@@ -115,6 +114,59 @@ export default function Products() {
           </>
         }
       />
+
+      <section className="card register-panel" aria-labelledby="products-register-title">
+        <h2 className="register-title" id="products-register-title">Products & services</h2>
+      <div className="toolbar">
+        <div className="search-wrap">
+          <Search size={15} />
+          <input
+            className="input"
+            placeholder="Search products..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search products"
+          />
+        </div>
+        <span className="toolbar-meta">{products.length} {products.length === 1 ? 'item' : 'items'}</span>
+      </div>
+
+        {products.length === 0 ? <p className="register-empty">No products found.</p> :
+          <ul className="directory-rows">
+            {products.map(product => (
+              <li className="directory-row" key={product.id}>
+                <div className="directory-identity">
+                  <strong>{product.name}</strong>
+                  <div className="directory-details"><span>{product.is_service ? 'Service' : 'Goods'}</span>
+                  {product.hsn_code && <span>HSN/SAC {product.hsn_code}</span>}
+                  <span>GST {product.gst_rate}%</span></div>
+                </div>
+                <div className="directory-price">
+                  <strong>₹{Number(product.price).toFixed(2)}</strong>
+                  <small>{product.is_service ? product.unit : `${product.stock_quantity || 0} ${product.unit || 'units'} in stock`}</small>
+                </div>
+                <div className="directory-actions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleEdit(product)}
+                        aria-label={`Edit ${product.name}`}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm text-danger"
+                        onClick={() => setDeleteTarget(product)}
+                        aria-label={`Delete ${product.name}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                </div>
+              </li>
+            ))}
+          </ul>}
+      </section>
 
       <FolioStrip
         items={[
@@ -146,81 +198,6 @@ export default function Products() {
         ]}
       />
 
-      <div className="toolbar">
-        <div className="search-wrap">
-          <Search size={15} />
-          <input
-            className="input"
-            placeholder="Search products..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search products"
-          />
-        </div>
-        <span className="toolbar-meta">{products.length} {products.length === 1 ? 'item' : 'items'}</span>
-      </div>
-
-      <div className="table-card">
-        <div className="table-wrap">
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>HSN/SAC</th>
-                <th>Unit</th>
-                <th className="num">Price (₹)</th>
-                <th className="num">Stock</th>
-                <th className="center">GST</th>
-                <th className="center">Type</th>
-                <th className="num">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {products.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="tbl-empty">No products found. Add an item or import a catalogue to get started.</td>
-                </tr>
-              ) : (
-                products.map((product) => (
-                  <tr key={product.id}>
-                    <td className="strong">{product.name}</td>
-                    <td>
-                      {product.hsn_code ? <span className="badge badge-neutral mono">{product.hsn_code}</span> : '—'}
-                    </td>
-                    <td>{product.unit}</td>
-                    <td className="num mono">{Number(product.price).toFixed(2)}</td>
-                    <td className="num">{product.stock_quantity || 0}</td>
-                    <td className="center"><span className="badge badge-neutral">{product.gst_rate}%</span></td>
-                    <td className="center">
-                      <span className={`badge ${product.is_service ? 'badge-warn' : 'badge-success'}`}>
-                        {product.is_service ? 'Service' : 'Goods'}
-                      </span>
-                    </td>
-                    <td className="num">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => handleEdit(product)}
-                        aria-label={`Edit ${product.name}`}
-                      >
-                        <Pencil size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm text-danger"
-                        onClick={() => setDeleteTarget(product)}
-                        aria-label={`Delete ${product.name}`}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
 
       <Modal
         open={dialogOpen}

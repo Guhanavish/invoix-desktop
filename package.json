@@ -1,6 +1,6 @@
 {
   "name": "invoix-app",
-  "version": "1.1.1",
+  "version": "2.1.5",
   "description": "Professional GST billing desktop app: tax invoices, PDFs, ledger, and seamless web sync",
   "main": "src/main/main.js",
   "scripts": {
@@ -66,6 +66,7 @@
     },
     "files": [
       "src/**/*",
+      "build/icon.ico",
       "packages/invoix-core/package.json",
       "packages/invoix-core/src/**/*",
       "package.json",
@@ -76,9 +77,16 @@
     ],
     "win": {
       "target": [
+        "msi",
         "nsis"
       ],
       "icon": "build/icon.ico"
+    },
+    "msi": {
+      "oneClick": false,
+      "perMachine": false,
+      "shortcutName": "Invoix",
+      "runAfterFinish": true
     },
     "nsis": {
       "oneClick": false,

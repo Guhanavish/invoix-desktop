@@ -1,27 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Menu, Building2, Search, Sun, Moon, Globe, ChevronDown } from 'lucide-react';
 import { useThemeMode } from '../contexts/ThemeContext';
 import ProposalReviewModal from './ProposalReviewModal';
-import { getActiveBrandIcon, BRAND_ICONS } from '../lib/brandIcons';
+import { workspacePageName } from './Sidebar';
+import { brandIcon } from '../lib/brandIcons';
 
 export default function Header({ onMenuClick, sidebarOpen = true }) {
   const navigate = useNavigate();
+  const pageName = workspacePageName(useLocation().pathname);
   const [company, setCompany] = useState(null);
   const [health, setHealth] = useState(null);
   const [pendingProposalsCount, setPendingProposalsCount] = useState(0);
   const [proposalModalOpen, setProposalModalOpen] = useState(false);
-  const [activeScheme, setActiveScheme] = useState(() => (typeof localStorage !== 'undefined' && localStorage.getItem('invoixAppIcon')) || 'blue-gradient');
   const { darkMode, toggleDarkMode } = useThemeMode() || {};
-
-  useEffect(() => {
-    const onIconChanged = (e) => {
-      const next = e?.detail || localStorage.getItem('invoixAppIcon') || 'blue-gradient';
-      setActiveScheme(next);
-    };
-    window.addEventListener('invoix-icon-changed', onIconChanged);
-    return () => window.removeEventListener('invoix-icon-changed', onIconChanged);
-  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -66,22 +58,25 @@ export default function Header({ onMenuClick, sidebarOpen = true }) {
 
   return (
     <header className="topbar">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <button onClick={onMenuClick} className="btn btn-ghost btn-sm" style={{ padding: 6, borderRadius: 8 }} aria-label="Toggle menu">
+      <div className="topbar-identity">
+        <button type="button" onClick={onMenuClick} className="topbar-control" aria-label="Toggle menu" aria-expanded={sidebarOpen} aria-controls="workspace-sidebar">
           <Menu size={16} />
         </button>
-        <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, color: 'var(--ink)' }}>
-          <img src={BRAND_ICONS[activeScheme] || getActiveBrandIcon()} alt="Invoix" style={{ width: 18, height: 18, borderRadius: 4, objectFit: 'contain' }} /> Invoix
-        </span>
+        {!sidebarOpen && <img className="topbar-logo" src={brandIcon} alt="Invoix" width={20} height={20} />}
+        <div className="workspace-breadcrumb">
+          <span>Billing workspace</span><span className="breadcrumb-sep" aria-hidden="true">/</span>
+          <strong aria-current="page">{pageName}</strong>
+        </div>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div className="topbar-actions">
         {/* Command Palette Button */}
         <button
           type="button"
           onClick={openPalette}
           className="topbar-search"
           title="Open Command Palette (Ctrl+K)"
+          aria-label="Search or jump to a page"
         >
           <Search size={14} />
           <span>Search or jump to…</span>
@@ -92,8 +87,7 @@ export default function Header({ onMenuClick, sidebarOpen = true }) {
         <button
           type="button"
           onClick={toggleDarkMode}
-          className="icon-btn"
-          style={{ width: 32, height: 32, borderRadius: 8 }}
+          className="topbar-control topbar-theme-toggle"
           title={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
           aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
         >
@@ -105,20 +99,8 @@ export default function Header({ onMenuClick, sidebarOpen = true }) {
           <button
             type="button"
             onClick={() => setProposalModalOpen(true)}
-            className="btn btn-sm"
-            style={{
-              padding: '4px 10px',
-              fontSize: 12,
-              fontWeight: 600,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              background: 'var(--accent-soft)',
-              color: 'var(--accent-dark, var(--accent))',
-              border: '1px solid var(--accent)',
-              borderRadius: 999,
-              cursor: 'pointer',
-            }}
+            className="topbar-proposals"
+            aria-label={`Review ${pendingProposalsCount} pending web edits`}
             title="Review pending edits from the web portal"
           >
             <Globe size={13} style={{ color: 'var(--accent)' }} />

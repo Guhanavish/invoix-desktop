@@ -3,46 +3,11 @@ import {
   Search, Plus, Minus, Trash2, Printer, Zap, CheckCircle2,
   AlertCircle, ShoppingCart, User, CreditCard, RotateCcw, HelpCircle, X
 } from 'lucide-react';
+import PageHeader from '../components/PageHeader';
 import ThermalReceipt from '../components/ThermalReceipt';
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
-}
-
-function calculateLineTax({ taxableValue = 0, gstRate = 0, cessRate = 0, isInterState = false, isRcm = false } = {}) {
-  const taxable = round2(taxableValue);
-  const gst = Number(gstRate) || 0;
-  const cessP = Number(cessRate) || 0;
-  const cgst = isInterState || isRcm ? 0 : round2((taxable * gst) / 200);
-  const sgst = isInterState || isRcm ? 0 : round2((taxable * gst) / 200);
-  const igst = !isInterState || isRcm ? 0 : round2((taxable * gst) / 100);
-  const cess = round2((taxable * cessP) / 100);
-  return {
-    taxable,
-    cgst,
-    sgst,
-    igst,
-    cess,
-    total: round2(taxable + cgst + sgst + igst + cess),
-  };
-}
-
-function computeLine(qty, rate, disc = 0, gstRate = 0, cessRate = 0) {
-  const taxableValue = round2(qty * rate - disc);
-  const tax = calculateLineTax({
-    taxableValue,
-    gstRate,
-    cessRate,
-    isInterState: false,
-  });
-  return {
-    taxable_value: tax.taxable,
-    cgst: tax.cgst,
-    sgst: tax.sgst,
-    igst: tax.igst,
-    cess: tax.cess,
-    total: tax.total,
-  };
 }
 
 function fmt(n) {
@@ -53,6 +18,11 @@ export default function FastBilling() {
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [company, setCompany] = useState(null);
+  const companyId = Number(localStorage.getItem('activeCompanyId')) || 1;
+  const [quote, setQuote] = useState(null);
+  const [quoteVersion, setQuoteVersion] = useState(0);
+  const submissionId = useRef('');
+  const settling = useRef(false);
   const [cart, setCart] = useState([]);
   const [barcodeQuery, setBarcodeQuery] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
@@ -84,7 +54,7 @@ export default function FastBilling() {
     const loadMasters = async () => {
       try {
         const [comp, prods, custs] = await Promise.all([
-          window.electronAPI?.getCompany?.(1),
+          window.electronAPI?.getCompany?.(companyId),
           window.electronAPI?.getProducts?.(''),
           window.electronAPI?.getCustomers?.(''),
         ]);
@@ -93,12 +63,12 @@ export default function FastBilling() {
         if (prods) setProducts(prods);
         if (custs) setCustomers(custs);
       } catch (err) {
-        console.error('Failed loading POS masters:', err);
+        if (active) setSaveError('Could not load the product catalogue. Reopen Fast Billing to try again.');
       }
     };
     loadMasters();
     return () => { active = false; };
-  }, []);
+  }, [companyId]);
 
   // Autofocus scanner input
   useEffect(() => {
@@ -151,6 +121,7 @@ export default function FastBilling() {
         return;
       }
 
+      if (isInput || showQuickCreate || showShortcuts || receiptInvoice || settling.current) return;
       // Barcode scanner listener
       const now = Date.now();
       const elapsed = now - lastKeyTimeRef.current;
@@ -174,7 +145,7 @@ export default function FastBilling() {
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [products, cart, showQuickCreate, showShortcuts, receiptInvoice]);
+  });
 
   const handleBarcodeScanned = (code) => {
     if (!code) return;
@@ -206,72 +177,21 @@ export default function FastBilling() {
   };
 
   const addProductToCart = (prod) => {
-    setCart((prev) => {
-      const existingIdx = prev.findIndex((item) => item.product_id === prod.id);
-      if (existingIdx >= 0) {
-        // Increment quantity of existing item
-        const updated = [...prev];
-        const item = updated[existingIdx];
-        const newQty = item.quantity + 1;
-        const lineTax = computeLine(newQty, item.rate, item.discount, item.gst_rate, item.cess_rate || 0);
-        updated[existingIdx] = {
-          ...item,
-          quantity: newQty,
-          taxable_value: lineTax.taxable_value,
-          cgst: lineTax.cgst,
-          sgst: lineTax.sgst,
-          igst: lineTax.igst,
-          cess: lineTax.cess,
-          total: lineTax.total,
-        };
-        return updated;
+    setCart(previous => {
+      if (previous.some(item => item.product_id === prod.id)) {
+        return previous.map(item => item.product_id === prod.id ? { ...item, quantity: item.quantity + 1 } : item);
       }
-
-      // Add new item to cart
-      const lineTax = computeLine(1, prod.price || 0, 0, prod.gst_rate || 0, prod.cess || 0);
-
-      return [
-        ...prev,
-        {
-          product_id: prod.id,
-          description: prod.name,
-          hsn_code: prod.hsn_code || '',
-          quantity: 1,
-          unit: prod.unit || 'Nos',
-          rate: prod.price || 0,
-          discount: 0,
-          gst_rate: prod.gst_rate || 0,
-          cess_rate: prod.cess || 0,
-          taxable_value: lineTax.taxable_value,
-          cgst: lineTax.cgst,
-          sgst: lineTax.sgst,
-          igst: lineTax.igst,
-          cess: lineTax.cess,
-          total: lineTax.total,
-        },
-      ];
+      return [...previous, {
+        product_id: prod.id, description: prod.name, hsn_code: prod.hsn_code || '',
+        quantity: 1, unit: prod.unit || 'Nos', rate: Number(prod.price) || 0,
+        gst_rate: Number(prod.gst_rate) || 0, cess_rate: Number(prod.cess) || 0,
+      }];
     });
   };
 
-  const updateQuantity = (idx, delta) => {
-    setCart((prev) => {
-      const item = prev[idx];
-      if (!item) return prev;
-      const newQty = Math.max(1, item.quantity + delta);
-      const lineTax = computeLine(newQty, item.rate, item.discount, item.gst_rate, item.cess_rate || 0);
-      const next = [...prev];
-      next[idx] = {
-        ...item,
-        quantity: newQty,
-        taxable_value: lineTax.taxable_value,
-        cgst: lineTax.cgst,
-        sgst: lineTax.sgst,
-        igst: lineTax.igst,
-        cess: lineTax.cess,
-        total: lineTax.total,
-      };
-      return next;
-    });
+  const updateQuantity = (index, delta) => {
+    setCart(previous => previous.map((item, i) => i === index ?
+      { ...item, quantity: Math.max(1, item.quantity + delta) } : item));
   };
 
   const removeItem = (idx) => {
@@ -280,6 +200,7 @@ export default function FastBilling() {
 
   const clearCart = () => {
     setCart([]);
+    submissionId.current = '';
     setOverallDiscount(0);
     setTenderedAmount('');
     setSaveError('');
@@ -312,15 +233,26 @@ export default function FastBilling() {
     }
   };
 
-  // Cart calculations
-  const subTotal = cart.reduce((s, it) => s + (it.taxable_value || 0), 0);
-  const cgstTotal = cart.reduce((s, it) => s + (it.cgst || 0), 0);
-  const sgstTotal = cart.reduce((s, it) => s + (it.sgst || 0), 0);
-  const igstTotal = cart.reduce((s, it) => s + (it.igst || 0), 0);
-  const cessTotal = cart.reduce((s, it) => s + (it.cess || 0), 0);
+  const today = new Date().toLocaleDateString('en-CA');
+  const supplyState = company?.state_code || '';
+  const quoteRequest = React.useMemo(() => ({
+    company_id: companyId, invoice_date: today, place_of_supply: supplyState, items: cart,
+  }), [companyId, today, supplyState, cart]);
+  useEffect(() => {
+    if (!cart.length || !company) return;
+    let current = true;
+    window.electronAPI.quoteCounterSale(quoteRequest)
+      .then(result => { if (current) setQuote({ request: quoteRequest, result }); })
+      .catch(error => { if (current) setQuote({ request: quoteRequest, error: error.message }); });
+    return () => { current = false; };
+  }, [quoteRequest, quoteVersion, company, cart.length]);
+  const prices = quote?.request === quoteRequest ? quote.result : null;
+  const quoteError = quote?.request === quoteRequest ? quote.error : '';
+  const subTotal = prices?.subTotal || 0;
+  const taxTotal = prices ? prices.cgstTotal + prices.sgstTotal + prices.igstTotal + prices.cessTotal : 0;
   const discountVal = round2(overallDiscount);
-  const grandTotal = Math.max(0, round2(subTotal + cgstTotal + sgstTotal + igstTotal + cessTotal - discountVal));
-  const changeDue = tenderedAmount ? Math.max(0, round2(parseFloat(tenderedAmount) - grandTotal)) : 0;
+  const grandTotal = Math.max(0, round2((prices?.grandTotal || 0) - discountVal));
+  const changeDue = tenderedAmount ? Math.max(0, round2(Number(tenderedAmount) - grandTotal)) : 0;
 
   const handleSettleExact = () => {
     setTenderedAmount(String(grandTotal));
@@ -344,122 +276,77 @@ export default function FastBilling() {
   };
 
   const handleSettleAndSave = async () => {
-    if (cart.length === 0) {
-      setSaveError('Cart is empty. Scan or add items to settle.');
+    if (settling.current || receiptInvoice || showQuickCreate || showShortcuts) return;
+    if (!prices || !cart.length) {
+      setSaveError(quoteError || (cart.length ? 'Calculating the cart total.' : 'Add an item before settling.'));
       return;
     }
+    if (discountVal < 0 || discountVal > prices.grandTotal) {
+      setSaveError('Discount must be between zero and the cart total.');
+      return;
+    }
+    if (paymentMode === 'Cash' && tenderedAmount !== '' && Number(tenderedAmount) < grandTotal) {
+      setSaveError('Cash tendered is less than the total.');
+      return;
+    }
+    settling.current = true;
     setSaving(true);
     setSaveError('');
-
     try {
-      const today = new Date().toISOString().split('T')[0];
-      const nextNo = await window.electronAPI?.getNextInvoiceNo?.(1) || `POS-${Date.now()}`;
-
-      const invoicePayload = {
-        company_id: 1,
-        invoice_no: nextNo,
-        invoice_date: today,
-        customer_id: selectedCustomerId ? Number(selectedCustomerId) : 1,
-        customer_name: customerName,
-        customer_phone: customerPhone,
-        customer_gstin: customerGstin,
-        type: 'Sales',
-        supply_type: customerGstin ? 'B2B' : 'B2C',
-        sub_total: round2(subTotal),
-        discount_total: discountVal,
-        cgst_total: round2(cgstTotal),
-        sgst_total: round2(sgstTotal),
-        igst_total: round2(igstTotal),
-        cess_total: round2(cessTotal),
-        grand_total: grandTotal,
-        paid_amount: grandTotal,
-        items: cart.map((it) => ({
-          description: it.description,
-          hsn_code: it.hsn_code,
-          quantity: it.quantity,
-          unit: it.unit,
-          rate: it.rate,
-          gst_rate: it.gst_rate,
-          taxable_value: it.taxable_value,
-          cgst: it.cgst,
-          sgst: it.sgst,
-          igst: it.igst,
-          cess: it.cess,
-          total: it.total,
-        })),
-        notes: `POS Fast Settlement via ${paymentMode}`,
-      };
-
-      const created = await window.electronAPI?.createInvoice?.(invoicePayload);
-      if (created) {
-        setReceiptInvoice({ ...invoicePayload, id: created.id || 1 });
-        setReceiptPaymentInfo({
-          mode: paymentMode,
-          tendered: tenderedAmount || String(grandTotal),
-        });
-        clearCart();
-      }
+      submissionId.current ||= crypto.randomUUID();
+      const created = await window.electronAPI.createInvoice({
+        ...quoteRequest, submission_id: submissionId.current, type: 'Sales',
+        customer_id: Number(selectedCustomerId) || null, customer_name: customerName.trim() || 'Counter Customer',
+        customer_phone: customerPhone.trim(), supply_type: customerGstin ? 'B2B' : 'B2C',
+        counter_sale: { discount: discountVal, mode: paymentMode, tendered: tenderedAmount || grandTotal, expectedTotal: grandTotal },
+        mode_terms_of_payment: paymentMode, notes: 'Counter sale',
+      });
+      const receipt = await window.electronAPI.getInvoice(created.id);
+      if (!receipt) throw new Error('The saved receipt could not be opened. Retry to retrieve it.');
+      setReceiptInvoice(receipt);
+      setReceiptPaymentInfo({ mode: paymentMode, tendered: tenderedAmount || String(grandTotal) });
+      clearCart();
     } catch (err) {
+      setQuote(null);
+      setQuoteVersion(version => version + 1);
       console.error('Failed saving POS invoice:', err);
       setSaveError(err.message || 'Error settling invoice');
     } finally {
+      settling.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 70px)', padding: 16 }}>
-      {/* Top Banner */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ width: 34, height: 34, borderRadius: 8, background: 'var(--accent)', color: '#fff', display: 'grid', placeItems: 'center' }}>
-            <Zap size={18} />
-          </div>
-          <div>
-            <h1 style={{ fontSize: 18, fontWeight: 700, margin: 0, fontFamily: 'var(--font-display)' }}>Fast Billing POS</h1>
-            <div style={{ fontSize: 12, color: 'var(--stone)' }}>High-speed scanner billing, quick settlement & thermal receipt</div>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => setShowShortcuts(!showShortcuts)}
-            style={{ fontSize: 11 }}
-          >
-            <HelpCircle size={14} /> Shortcuts (F2, F4, F9, F10)
+    <div inert={saving} className="page pos-workspace">
+      <PageHeader icon={Zap} title="Fast Billing" subtitle="Scan items, settle the sale and print a receipt."
+        actions={<>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowShortcuts(true)}>
+            <HelpCircle size={14} /> Shortcuts
           </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={clearCart}
-            disabled={cart.length === 0}
-            style={{ fontSize: 11 }}
-          >
-            <RotateCcw size={14} /> Clear Cart
+          <button type="button" className="btn btn-ghost btn-sm" onClick={clearCart} disabled={!cart.length}>
+            <RotateCcw size={14} /> Clear cart
           </button>
-        </div>
-      </div>
+        </>} />
 
-      {saveError && (
+      {(saveError || quoteError) && (
         <div style={{ padding: '8px 14px', borderRadius: 8, background: 'var(--accent-soft)', color: 'var(--warn-ink)', fontSize: 12, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 8 }}>
           <AlertCircle size={15} color="var(--accent)" />
-          <span>{saveError}</span>
+          <span>{saveError || quoteError}</span>
         </div>
       )}
 
       {/* Main Grid: Left Scanner & Cart, Right Settlement */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: 16, flex: 1, minHeight: 0 }}>
+      <div className="pos-layout">
         {/* Left Column: Barcode Entry & Cart Items */}
-        <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <div className="pos-cart">
           {/* Scanner Input Bar */}
           <form onSubmit={handleBarcodeFormSubmit} style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
             <div style={{ position: 'relative', flex: 1 }}>
               <input
                 ref={barcodeInputRef}
                 className="input"
-                value={barcodeQuery}
+                aria-label="Scan barcode or search items" value={barcodeQuery}
                 onChange={(e) => setBarcodeQuery(e.target.value)}
                 placeholder="Scan barcode or type item name / HSN (F2)..."
                 style={{ paddingLeft: 34, fontSize: 14, fontFamily: 'var(--font-mono)' }}
@@ -488,7 +375,7 @@ export default function FastBilling() {
           </div>
 
           {/* Cart Table */}
-          <div style={{ flex: 1, overflowY: 'auto', border: '1px solid var(--line)', borderRadius: 10, background: 'var(--paper)' }}>
+          <div className="card pos-cart-lines">
             {cart.length === 0 ? (
               <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: 'var(--stone)', textAlign: 'center', padding: 20 }}>
                 <div>
@@ -510,7 +397,9 @@ export default function FastBilling() {
                   </tr>
                 </thead>
                 <tbody>
-                  {cart.map((it, idx) => (
+                  {cart.map((item, idx) => {
+                    const it = prices?.processedItems[idx] || item;
+                    return (
                     <tr key={it.product_id || idx} style={{ borderBottom: '1px solid var(--line-faint)' }}>
                       <td style={{ padding: '10px 12px' }}>
                         <div style={{ fontWeight: 600 }}>{it.description}</div>
@@ -539,7 +428,7 @@ export default function FastBilling() {
                       </td>
                       <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>₹{fmt(it.rate)}</td>
                       <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontSize: 11 }}>{it.gst_rate}%</td>
-                      <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>₹{fmt(it.total)}</td>
+                      <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>₹{prices ? fmt(it.total) : '…'}</td>
                       <td style={{ textAlign: 'center' }}>
                         <button
                           type="button"
@@ -552,7 +441,7 @@ export default function FastBilling() {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                  ); })}
                 </tbody>
               </table>
             )}
@@ -560,7 +449,7 @@ export default function FastBilling() {
         </div>
 
         {/* Right Column: Customer, Discount & Settlement */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="pos-settlement">
           {/* Customer Card */}
           <div className="card" style={{ padding: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: 'var(--stone)', marginBottom: 8 }}>
@@ -568,7 +457,7 @@ export default function FastBilling() {
             </div>
             <div style={{ display: 'grid', gap: 8 }}>
               <select
-                id="pos-customer-input"
+                aria-label="Choose customer" id="pos-customer-input"
                 className="input"
                 value={selectedCustomerId}
                 onChange={handleCustomerSelect}
@@ -583,14 +472,14 @@ export default function FastBilling() {
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input
                     className="input"
-                    value={customerName}
+                    aria-label="Counter customer name" value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     placeholder="Customer Name"
                     style={{ fontSize: 11 }}
                   />
                   <input
                     className="input"
-                    value={customerPhone}
+                    aria-label="Customer mobile number" value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
                     placeholder="Mobile No"
                     style={{ fontSize: 11, width: 110 }}
@@ -625,7 +514,7 @@ export default function FastBilling() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
               <span style={{ fontSize: 12, color: 'var(--stone)' }}>Bill Discount (₹) (F8)</span>
               <input
-                id="pos-discount-input"
+                aria-label="Bill discount in rupees" id="pos-discount-input"
                 type="number"
                 min="0"
                 className="input"
@@ -645,7 +534,7 @@ export default function FastBilling() {
                     <input
                       type="number"
                       className="input"
-                      value={tenderedAmount}
+                      aria-label="Cash tendered in rupees" value={tenderedAmount}
                       onChange={(e) => setTenderedAmount(e.target.value)}
                       placeholder={String(grandTotal)}
                       style={{ width: 100, textAlign: 'right', fontSize: 12, fontFamily: 'var(--font-mono)' }}
@@ -662,7 +551,7 @@ export default function FastBilling() {
                   </div>
                 </div>
                 {changeDue > 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700, color: 'var(--ok, #047857)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700, color: 'var(--success)' }}>
                     <span>Change to Return:</span>
                     <span style={{ fontFamily: 'var(--font-mono)' }}>₹{fmt(changeDue)}</span>
                   </div>
@@ -678,7 +567,7 @@ export default function FastBilling() {
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--stone)', marginBottom: 4 }}>
                 <span>Total Tax (GST):</span>
-                <span style={{ fontFamily: 'var(--font-mono)' }}>₹{fmt(cgstTotal + sgstTotal + igstTotal + cessTotal)}</span>
+                <span style={{ fontFamily: 'var(--font-mono)' }}>₹{fmt(taxTotal)}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 18, fontWeight: 800, marginTop: 8, color: 'var(--ink)' }}>
                 <span>Total:</span>
@@ -692,7 +581,7 @@ export default function FastBilling() {
                 type="button"
                 className="btn btn-primary"
                 onClick={handleSettleAndSave}
-                disabled={saving || cart.length === 0}
+                disabled={saving || !prices || cart.length === 0}
                 style={{ padding: '12px', fontSize: 14, fontWeight: 700, display: 'flex', justifyContent: 'center', gap: 8 }}
               >
                 <CheckCircle2 size={16} /> Settle & Print Receipt (F10)

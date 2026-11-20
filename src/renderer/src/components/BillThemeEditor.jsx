@@ -161,7 +161,7 @@ function MockPreview({ theme, tokens }) {
   );
 }
 
-export default function BillThemeEditor({ theme, meta, onChange }) {
+export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
   const [dragId, setDragId] = useState(null);
   const [overId, setOverId] = useState(null);
   const [hexDraft, setHexDraft] = useState(null);
@@ -184,7 +184,7 @@ export default function BillThemeEditor({ theme, meta, onChange }) {
       onChange(meta.defaults);
     } else {
       try {
-        const res = await window.api?.getPrintTemplateForVoucherType?.(1, Number(typeId));
+        const res = await window.electronAPI?.getPrintTemplateForVoucherType?.(companyId, Number(typeId));
         if (res && res.theme) {
           onChange(res.theme);
         }
@@ -202,8 +202,8 @@ export default function BillThemeEditor({ theme, meta, onChange }) {
     }
     try {
       const typeObj = voucherTypes.find((vt) => vt.id === selectedVoucherTypeId);
-      await window.api?.savePrintTemplateForVoucherType?.({
-        companyId: 1,
+      await window.electronAPI.savePrintTemplateForVoucherType({
+        companyId,
         voucherTypeId: Number(selectedVoucherTypeId),
         name: typeObj ? typeObj.name : `Template ${selectedVoucherTypeId}`,
         theme,

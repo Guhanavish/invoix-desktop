@@ -9,7 +9,6 @@ import BillThemeEditor, { normalizeTheme } from '../components/BillThemeEditor';
 import Toast from '../components/Toast';
 import ConfirmDialog from '../components/ConfirmDialog';
 import DriveBackupCard from '../components/DriveBackupCard';
-import { BRAND_ICON_SCHEMES } from '../lib/brandIcons';
 
 const states = [
   { code: 1, name: 'Jammu & Kashmir' }, { code: 2, name: 'Himachal Pradesh' }, { code: 3, name: 'Punjab' },
@@ -32,7 +31,6 @@ const sectionLinks = [
   ['bank', 'Bank details'],
   ['invoicing', 'Invoice & export'],
   ['theme', 'Bill theme'],
-  ['appearance', 'App & taskbar icon'],
   ['sync', 'Sync & backup'],
   ['app', 'Updates & diagnostics'],
 ];
@@ -74,32 +72,6 @@ export default function Settings() {
   const [diagnostics, setDiagnostics] = useState(null);
   const [crashReports, setCrashReports] = useState([]);
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
-  const [activeIconScheme, setActiveIconScheme] = useState(() => (typeof localStorage !== 'undefined' && localStorage.getItem('invoixAppIcon')) || 'blue-gradient');
-
-  useEffect(() => {
-    window.electronAPI?.getAppIcon?.().then((res) => {
-      if (res?.current) {
-        setActiveIconScheme(res.current);
-        localStorage.setItem('invoixAppIcon', res.current);
-      }
-    }).catch(() => {});
-  }, []);
-
-  const handleSelectIconScheme = async (schemeId) => {
-    setActiveIconScheme(schemeId);
-    localStorage.setItem('invoixAppIcon', schemeId);
-    window.dispatchEvent(new CustomEvent('invoix-icon-changed', { detail: schemeId }));
-    try {
-      const res = await window.electronAPI?.setAppIcon(schemeId);
-      if (res?.success) {
-        const scheme = BRAND_ICON_SCHEMES.find((s) => s.id === schemeId);
-        showToast(`Taskbar & application icon updated to ${scheme?.name || schemeId}.`);
-      }
-    } catch (e) {
-      showToast('Could not update taskbar icon', 'error');
-    }
-  };
-
   const showToast = (message, severity = 'success') => { setToast({ message, severity }); setTimeout(() => setToast(null), 4000); };
 
   const loadCompanies = async (meta) => {
@@ -319,7 +291,7 @@ export default function Settings() {
       </header>
 
       <div className="settings-layout">
-        <main className="settings-main">
+        <div className="settings-main">
           <SettingsSection
             id="identity"
             index="01"
@@ -418,58 +390,13 @@ export default function Settings() {
             subtitle="Type, rules, and the ink used on the printed invoice."
           >
             {theme && themeMeta && (
-              <BillThemeEditor theme={theme} meta={themeMeta} onChange={setTheme} />
+              <BillThemeEditor key={company?.id} companyId={company?.id || 1} theme={theme} meta={themeMeta} onChange={setTheme} />
             )}
           </SettingsSection>
 
           <SettingsSection
-            id="appearance"
-            index="05"
-            icon={Palette}
-            title="App & taskbar icon"
-            subtitle="Choose your preferred brand icon color scheme for the Windows taskbar, window title, and application."
-          >
-            <div className="card card-pad settings-surface">
-              <div className="section-head">
-                <div>
-                  <div className="section-title">Taskbar & app icon color scheme</div>
-                  <div className="section-sub">
-                    Changes take effect live immediately on your running taskbar and persist across launches.
-                  </div>
-                </div>
-              </div>
-              <div className="icon-scheme-grid">
-                {BRAND_ICON_SCHEMES.map((scheme) => {
-                  const isSelected = activeIconScheme === scheme.id;
-                  return (
-                    <button
-                      key={scheme.id}
-                      type="button"
-                      className={`icon-scheme-card ${isSelected ? 'selected' : ''}`}
-                      onClick={() => handleSelectIconScheme(scheme.id)}
-                    >
-                      <div className="icon-scheme-thumb">
-                        <img src={scheme.icon} alt={scheme.name} />
-                      </div>
-                      <div className="icon-scheme-info">
-                        <div className="icon-scheme-name">{scheme.name}</div>
-                        <div className="icon-scheme-desc">{scheme.description}</div>
-                      </div>
-                      {isSelected && (
-                        <span className="icon-scheme-check">
-                          <Check size={12} />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </SettingsSection>
-
-          <SettingsSection
             id="sync"
-            index="06"
+            index="05"
             icon={Cloud}
             title="Sync & backup"
             subtitle="Google Drive is the only accounting-data target. Snapshots are encrypted on this PC before they leave it."
@@ -556,7 +483,7 @@ export default function Settings() {
 
           <SettingsSection
             id="app"
-            index="07"
+            index="06"
             icon={Wrench}
             title="Updates & diagnostics"
             subtitle="Keep the app current and export a redacted bundle when something needs a closer look."
@@ -698,7 +625,7 @@ export default function Settings() {
               </div>
             </div>
           </SettingsSection>
-        </main>
+        </div>
 
         <aside className="settings-rail" aria-label="Settings summary">
           <div className="rail-card">

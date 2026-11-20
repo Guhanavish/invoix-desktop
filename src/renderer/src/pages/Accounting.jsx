@@ -1622,7 +1622,7 @@ export default function Accounting() {
             <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 12 }}>Ledger Groups ({chart.groups?.length || 0})</div>
             <div style={{ maxHeight: 500, overflowY: 'auto' }}>
               {(chart.groups || []).map(g => (
-                <div key={g.id} style={{ padding: '6px 0', borderBottom: '1px solid var(--line-muted)', fontSize: 13 }}>
+                <div key={g.id} style={{ padding: '6px 0', borderBottom: '1px solid var(--line-faint)', fontSize: 13 }}>
                   <span style={{ fontWeight: 600 }}>{g.name}</span>
                   <span style={{ color: 'var(--stone)', fontSize: 11, marginLeft: 6 }}>({g.code})</span>
                 </div>
@@ -1837,7 +1837,7 @@ export default function Accounting() {
                   </table>
                 </div>
               ) : (
-                <pre style={{ fontSize: 11, fontFamily: 'var(--font-mono)', background: 'var(--bg-muted)', padding: 12, borderRadius: 6, maxHeight: 400, overflowY: 'auto' }}>
+                <pre style={{ fontSize: 11, fontFamily: 'var(--font-mono)', background: 'var(--paper-2)', padding: 12, borderRadius: 6, maxHeight: 400, overflowY: 'auto' }}>
                   {JSON.stringify(reportResult.data, null, 2)}
                 </pre>
               )}
@@ -1868,7 +1868,7 @@ export default function Accounting() {
             </button>
 
             {importResult && (
-              <div style={{ marginTop: 12, padding: 10, background: 'var(--bg-muted)', borderRadius: 6, fontSize: 12 }}>
+              <div style={{ marginTop: 12, padding: 10, background: 'var(--paper-2)', borderRadius: 6, fontSize: 12 }}>
                 <div>Ledgers detected: {importResult.ledgersCount}</div>
                 <div>Stock items detected: {importResult.productsCount}</div>
                 <div>Created rows: {importResult.createdCount}</div>

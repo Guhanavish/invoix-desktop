@@ -197,7 +197,7 @@ export default function BackupCentre() {
         <div className="card" style={{ padding: 20 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div style={{ width: 36, height: 36, borderRadius: '50%', background: connected ? 'var(--ok-soft, #ecfdf5)' : 'var(--paper-2)', color: connected ? 'var(--ok, #047857)' : 'var(--stone)', display: 'grid', placeItems: 'center' }}>
+              <div style={{ width: 36, height: 36, borderRadius: '50%', background: connected ? 'var(--success-soft)' : 'var(--paper-2)', color: connected ? 'var(--success)' : 'var(--stone)', display: 'grid', placeItems: 'center' }}>
                 <Cloud size={20} />
               </div>
               <div>
@@ -232,7 +232,7 @@ export default function BackupCentre() {
         <div className="card" style={{ padding: 20 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div style={{ width: 36, height: 36, borderRadius: '50%', background: 'var(--accent-faint, #fef3c7)', color: 'var(--accent, #d97706)', display: 'grid', placeItems: 'center' }}>
+              <div style={{ width: 36, height: 36, borderRadius: '50%', background: 'var(--accent-soft)', color: 'var(--accent)', display: 'grid', placeItems: 'center' }}>
                 <ShieldCheck size={20} />
               </div>
               <div>
@@ -412,7 +412,7 @@ export default function BackupCentre() {
               </div>
             ) : previewData.preview ? (
               <div style={{ display: 'grid', gap: 14 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--ok, #047857)', background: 'var(--ok-soft, #ecfdf5)', padding: '10px 14px', borderRadius: 6, fontSize: 13, fontWeight: 600 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--success)', background: 'var(--success-soft)', padding: '10px 14px', borderRadius: 6, fontSize: 13, fontWeight: 600 }}>
                   <CheckCircle2 size={16} /> Envelope verified: integrity and encryption keys valid
                 </div>
 

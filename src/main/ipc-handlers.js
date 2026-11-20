@@ -19,28 +19,7 @@ const fs = require('fs');
 function registerIpcHandlers() {
   const { app } = require('electron');
   ipcMain.handle('app:getVersion', () => {
-    try { return String(app.getVersion() || require('../../package.json').version); } catch (e) { return '1.0.0'; }
-  });
-  ipcMain.handle('app:getAppIcon', () => {
-    try {
-      const { getSavedAppIconScheme, getAvailableAppIcons } = require('./main');
-      return {
-        success: true,
-        current: getSavedAppIconScheme(),
-        available: getAvailableAppIcons(),
-      };
-    } catch (e) {
-      return { success: false, current: 'blue-gradient', available: [] };
-    }
-  });
-  ipcMain.handle('app:setAppIcon', (_, scheme) => {
-    try {
-      const { setAppIcon, getSavedAppIconScheme } = require('./main');
-      const ok = setAppIcon(scheme);
-      return { success: ok, scheme: getSavedAppIconScheme() };
-    } catch (e) {
-      return { success: false, error: e.message };
-    }
+    return String(app?.getVersion?.() || require('../../package.json').version);
   });
   registerCompanyHandlers();
   registerCustomerHandlers();
@@ -800,6 +779,8 @@ function registerInvoiceHandlers() {
     return invoice;
   });
 
+  ipcMain.handle('invoices:quoteCounterSale', (_, data) => invoiceService.quoteCounterSale(data));
+
   ipcMain.handle('invoices:create', (_, data) => {
     try {
       return invoiceService.createInvoice(data);
@@ -883,13 +864,13 @@ function registerReportHandlers() {
     });
 
     const dueInvoices = db.prepare(
-      `SELECT COUNT(*) as cnt FROM invoices WHERE company_id = ? AND type='Sales' AND due_date != '' AND due_date < date('now') AND paid_amount < grand_total`
+      `SELECT COUNT(*) as cnt FROM invoices WHERE company_id = ? AND type='Sales' AND due_date != '' AND due_date < date('now') AND COALESCE(paid_amount, 0) < grand_total`
     ).get(cid).cnt;
     const totalDue = db.prepare(
-      `SELECT COALESCE(SUM(grand_total - paid_amount), 0) as total FROM invoices WHERE company_id = ? AND type='Sales' AND due_date != '' AND due_date < date('now') AND paid_amount < grand_total`
+      `SELECT COALESCE(SUM(grand_total - COALESCE(paid_amount, 0)), 0) as total FROM invoices WHERE company_id = ? AND type='Sales' AND due_date != '' AND due_date < date('now') AND COALESCE(paid_amount, 0) < grand_total`
     ).get(cid).total;
     const totalPending = db.prepare(
-      `SELECT COALESCE(SUM(grand_total - paid_amount), 0) as total FROM invoices WHERE company_id = ? AND type='Sales' AND paid_amount < grand_total`
+      `SELECT COALESCE(SUM(grand_total - COALESCE(paid_amount, 0)), 0) as total FROM invoices WHERE company_id = ? AND type='Sales' AND COALESCE(paid_amount, 0) < grand_total`
     ).get(cid).total;
 
     return {
@@ -2086,13 +2067,14 @@ function registerRecurringHandlers() {
     return { success: true };
   });
 
-  ipcMain.handle('recurring:listOccurrences', (_, { scheduleId, status } = {}) => {
+  ipcMain.handle('recurring:listOccurrences', (_, { companyId, scheduleId, status } = {}) => {
     const db = getDatabase();
     let sql = `SELECT ro.*, rs.name as schedule_name
                FROM recurring_occurrences ro
                JOIN recurring_schedules rs ON ro.schedule_id = rs.id
                WHERE 1=1`;
     const params = [];
+    if (companyId) { sql += ' AND rs.company_id = ?'; params.push(companyId); }
     if (scheduleId) { sql += ' AND ro.schedule_id = ?'; params.push(scheduleId); }
     if (status) { sql += ' AND ro.status = ?'; params.push(status); }
     sql += ' ORDER BY ro.occurrence_date DESC, ro.id DESC';
@@ -2184,7 +2166,6 @@ function registerCollectionsHandlers() {
       JOIN customers c ON i.customer_id = c.id
       WHERE i.company_id = ?
         AND i.type = 'Sales'
-        AND COALESCE(i.is_cancelled, 0) = 0
         AND (COALESCE(i.grand_total, 0) - COALESCE(i.paid_amount, 0)) > 0.005
       ORDER BY i.due_date ASC, i.invoice_date ASC
     `).all(companyId);
@@ -2240,7 +2221,7 @@ function registerCollectionsHandlers() {
              ROUND(COALESCE(i.grand_total, 0) - COALESCE(i.paid_amount, 0), 2) as balance
       FROM invoices i
       WHERE i.company_id = ? AND i.customer_id = ?
-        AND i.type = 'Sales' AND COALESCE(i.is_cancelled, 0) = 0
+        AND i.type = 'Sales'
         AND (COALESCE(i.grand_total, 0) - COALESCE(i.paid_amount, 0)) > 0.005
       ORDER BY i.invoice_date ASC
     `).all(companyId, customerId);

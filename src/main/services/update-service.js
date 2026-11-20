@@ -62,11 +62,7 @@ function saveState(s) {
 }
 
 function currentVersion() {
-  try {
-    return String(app.getVersion() || require('../../../package.json').version || '1.0.0').replace(/^v/i, '');
-  } catch (e) {
-    return '1.0.0';
-  }
+  return String(app?.getVersion?.() || require('../../../package.json').version).replace(/^v/i, '');
 }
 
 function compareSemver(a, b) {

@@ -19,10 +19,162 @@ function createInvoice(data) {
       FROM invoices i JOIN customers c ON i.customer_id = c.id WHERE i.submission_id = ?
     `).get(submissionId);
     if (existing) {
+      if (Number(existing.company_id) !== Number(companyId)) throw new Error('This submission belongs to another company.');
+      if (invoiceData.counter_sale) saveDatabase();
       return existing;
     }
   }
 
+  const { processedItems, subTotal, discountTotal, cgstTotal, sgstTotal, igstTotal, cessTotal,
+    grandTotal, isRcm, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal } =
+    calculateInvoice(db, company, companyId, invoiceData, items);
+  const counterSale = invoiceData.counter_sale;
+  if (counterSale) {
+    if (invoiceData.type !== 'Sales' || !processedItems.length) throw new Error('A counter sale needs at least one item.');
+    if (Number(counterSale.expectedTotal) !== grandTotal) throw new Error('Prices have changed. Review the updated total.');
+    if (counterSale.mode === 'Cash' && (!Number.isFinite(Number(counterSale.tendered)) || Number(counterSale.tendered) < grandTotal)) {
+      throw new Error('Cash tendered must cover the total.');
+    }
+  }
+
+  let invoiceId;
+  db.exec('BEGIN TRANSACTION');
+  try {
+
+    if (counterSale && !invoiceData.customer_id) {
+      const name = String(invoiceData.customer_name || '').trim() || 'Counter Customer';
+      const phone = String(invoiceData.customer_phone || '').trim();
+      const match = phone || name === 'Counter Customer'
+        ? db.prepare("SELECT id FROM customers WHERE name = ? AND COALESCE(phone, '') = ? AND COALESCE(gstin, '') = '' ORDER BY id LIMIT 1").get(name, phone)
+        : null;
+      invoiceData.customer_id = match?.id || db.prepare('INSERT INTO customers (name, phone) VALUES (?, ?)').run(name, phone).lastInsertRowid;
+    }
+    const result = db.prepare(`
+      INSERT INTO invoices (
+        invoice_no, invoice_date, customer_id, company_id, type, place_of_supply, supply_type,
+        sub_total, discount_total, cgst_total, sgst_total, igst_total, cess_total, grand_total,
+        amount_in_words, is_reverse_charge, rcm_cgst_total, rcm_sgst_total, rcm_igst_total, rcm_tax_total,
+        eway_bill_no, eway_bill_date,
+        vehicle_no, delivery_note_ref, buyers_order_no, dispatch_doc_no, dispatched_through,
+        bill_of_lading_no, terms_of_delivery, mode_terms_of_payment,
+        other_references, destination,
+        due_date,
+        notes, terms,
+        submission_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      invoiceNo, invoiceData.invoice_date, invoiceData.customer_id,
+      companyId, invoiceData.type || 'Sales', invoiceData.place_of_supply || '', invoiceData.supply_type || 'B2B',
+      subTotal, discountTotal, cgstTotal, sgstTotal, igstTotal, cessTotal, grandTotal,
+      invoiceData.amount_in_words || numberToWords(grandTotal),
+      isRcm ? 1 : 0, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal,
+      invoiceData.eway_bill_no || '', invoiceData.eway_bill_date || '',
+      invoiceData.vehicle_no || '',
+      invoiceData.delivery_note_ref || '', invoiceData.buyers_order_no || '',
+      invoiceData.dispatch_doc_no || '', invoiceData.dispatched_through || '',
+      invoiceData.bill_of_lading_no || '', invoiceData.terms_of_delivery || '',
+      invoiceData.mode_terms_of_payment || '', invoiceData.other_references || '',
+      invoiceData.destination || '',
+      invoiceData.due_date || '',
+      invoiceData.notes || '', invoiceData.terms || '',
+      submissionId
+    );
+
+    invoiceId = result.lastInsertRowid;
+
+    for (const item of processedItems) {
+      db.prepare(`
+        INSERT INTO invoice_items (
+          invoice_id, product_id, description, hsn_code, quantity, unit, rate,
+          discount_percent, taxable_value, gst_rate, cgst, sgst, igst,
+          rcm_cgst, rcm_sgst, rcm_igst, cess, total, tax_rate_id, cgst_rate, sgst_rate, igst_rate, cess_rate
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        invoiceId, item.product_id, item.description, item.hsn_code,
+        item.quantity, item.unit, item.rate, item.discount_percent,
+        item.taxable_value, item.gst_rate, item.cgst, item.sgst,
+        item.igst, item.rcm_cgst, item.rcm_sgst, item.rcm_igst,
+        item.cess, item.total, item.tax_rate_id, item.cgst_rate, item.sgst_rate, item.igst_rate, item.cess_rate
+      );
+    }
+
+    if (invoiceData.eway_bill_no) {
+      db.prepare(`
+        INSERT INTO eway_bills (
+          invoice_id, eway_bill_no, eway_bill_date, valid_from, valid_to,
+          part_a_json, part_b_json, transporter_name, transporter_id, vehicle_no, distance
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        invoiceId,
+        invoiceData.eway_bill_no,
+        invoiceData.eway_bill_date || invoiceData.invoice_date || '',
+        invoiceData.valid_from || '',
+        invoiceData.valid_to || '',
+        invoiceData.part_a_json || '',
+        invoiceData.part_b_json || '',
+        invoiceData.transporter_name || '',
+        invoiceData.transporter_id || '',
+        invoiceData.vehicle_no || '',
+        invoiceData.distance || 0
+      );
+    }
+
+    db.prepare('UPDATE company SET invoice_last_number = ? WHERE id = ?').run(nextNum, companyId);
+
+    // Add ledger entry
+    const isSales = (invoiceData.type || 'Sales') === 'Sales';
+    const existingBalance = db.prepare(
+      `SELECT balance FROM ledger_entries WHERE company_id = ? AND customer_id = ? ORDER BY id DESC LIMIT 1`
+    ).get(companyId, invoiceData.customer_id);
+    const prevBalance = existingBalance ? existingBalance.balance : 0;
+    const newBalance = isSales ? prevBalance + grandTotal : prevBalance - grandTotal;
+
+    db.prepare(`
+      INSERT INTO ledger_entries (company_id, customer_id, entry_date, particulars, debit, credit, balance, reference_type, reference_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      companyId, invoiceData.customer_id, invoiceData.invoice_date,
+      `${isSales ? 'Sales' : 'Purchase'} Invoice ${invoiceNo}`,
+      isSales ? grandTotal : 0, isSales ? 0 : grandTotal, newBalance,
+      'invoice', invoiceId
+    );
+
+    if (counterSale) {
+      db.prepare('UPDATE invoices SET paid_amount = ? WHERE id = ?').run(grandTotal, invoiceId);
+      db.prepare(`
+        INSERT INTO ledger_entries (company_id, customer_id, entry_date, particulars, debit, credit, balance, reference_type, reference_id)
+        VALUES (?, ?, ?, ?, 0, ?, ?, 'payment', ?)
+      `).run(companyId, invoiceData.customer_id, invoiceData.invoice_date,
+        `Counter payment · ${counterSale.mode} · ${invoiceNo}`, grandTotal, prevBalance, invoiceId);
+    }
+
+    for (const item of processedItems) {
+      if (item.product_id) {
+        const change = invoiceData.type === 'Purchase' ? item.quantity : -item.quantity;
+        const product = db.prepare('SELECT stock_quantity FROM products WHERE id = ?').get(item.product_id);
+        if (product) {
+          const newQty = (product.stock_quantity || 0) + change;
+          if (newQty < 0) {
+            console.warn(`[stock] Negative stock recorded for product ID ${item.product_id} (${product.name || ''}): new balance ${newQty}`);
+          }
+          db.prepare('UPDATE products SET stock_quantity = ? WHERE id = ?').run(newQty, item.product_id);
+        }
+      }
+    }
+
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  saveDatabase();
+  return db.prepare(`
+    SELECT i.*, c.name as customer_name, c.gstin as customer_gstin
+    FROM invoices i JOIN customers c ON i.customer_id = c.id WHERE i.id = ?
+  `).get(invoiceId);
+}
+
+function calculateInvoice(db, company, companyId, invoiceData, items) {
   let subTotal = 0;
   let discountTotal = 0;
   let cgstTotal = 0;
@@ -30,7 +182,7 @@ function createInvoice(data) {
   let igstTotal = 0;
   let cessTotal = 0;
   let grandTotal = 0;
-  const isRcm = Boolean(data.is_reverse_charge);
+  const isRcm = Boolean(invoiceData.is_reverse_charge);
   let rcmCgstTotal = 0;
   let rcmSgstTotal = 0;
   let rcmIgstTotal = 0;
@@ -40,7 +192,7 @@ function createInvoice(data) {
     const qty = parseFloat(item.quantity) || 1;
     const rate = parseFloat(item.rate) || 0;
     const discPct = parseFloat(item.discount_percent) || 0;
-    const isInterState = checkInterState(data.place_of_supply, company.state_code);
+    const isInterState = checkInterState(invoiceData.place_of_supply, company.state_code);
     const hasManualOverride = Boolean(item.manual_override || item.rate_source === 'manual');
     let resolvedTaxRate = null;
     if (!hasManualOverride && item.hsn_code && invoiceData.invoice_date) {
@@ -130,131 +282,31 @@ function createInvoice(data) {
   rcmTaxTotal = Math.round(rcmTaxTotal * 100) / 100;
   cessTotal = Math.round(cessTotal * 100) / 100;
   grandTotal = Math.round(grandTotal * 100) / 100;
-
-  try {
-    db.exec('BEGIN TRANSACTION');
-
-    const result = db.prepare(`
-      INSERT INTO invoices (
-        invoice_no, invoice_date, customer_id, company_id, type, place_of_supply, supply_type,
-        sub_total, discount_total, cgst_total, sgst_total, igst_total, cess_total, grand_total,
-        amount_in_words, is_reverse_charge, rcm_cgst_total, rcm_sgst_total, rcm_igst_total, rcm_tax_total,
-        eway_bill_no, eway_bill_date,
-        vehicle_no, delivery_note_ref, buyers_order_no, dispatch_doc_no, dispatched_through,
-        bill_of_lading_no, terms_of_delivery, mode_terms_of_payment,
-        other_references, destination,
-        due_date,
-        notes, terms,
-        submission_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      invoiceNo, invoiceData.invoice_date, invoiceData.customer_id,
-      companyId, invoiceData.type || 'Sales', invoiceData.place_of_supply || '', invoiceData.supply_type || 'B2B',
-      subTotal, discountTotal, cgstTotal, sgstTotal, igstTotal, cessTotal, grandTotal,
-      invoiceData.amount_in_words || numberToWords(grandTotal),
-      isRcm ? 1 : 0, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal,
-      invoiceData.eway_bill_no || '', invoiceData.eway_bill_date || '',
-      invoiceData.vehicle_no || '',
-      invoiceData.delivery_note_ref || '', invoiceData.buyers_order_no || '',
-      invoiceData.dispatch_doc_no || '', invoiceData.dispatched_through || '',
-      invoiceData.bill_of_lading_no || '', invoiceData.terms_of_delivery || '',
-      invoiceData.mode_terms_of_payment || '', invoiceData.other_references || '',
-      invoiceData.destination || '',
-      invoiceData.due_date || '',
-      invoiceData.notes || '', invoiceData.terms || '',
-      submissionId
-    );
-
-    const invoiceId = result.lastInsertRowid;
-
-    for (const item of processedItems) {
-      db.prepare(`
-        INSERT INTO invoice_items (
-          invoice_id, product_id, description, hsn_code, quantity, unit, rate,
-          discount_percent, taxable_value, gst_rate, cgst, sgst, igst,
-          rcm_cgst, rcm_sgst, rcm_igst, cess, total, tax_rate_id, cgst_rate, sgst_rate, igst_rate, cess_rate
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        invoiceId, item.product_id, item.description, item.hsn_code,
-        item.quantity, item.unit, item.rate, item.discount_percent,
-        item.taxable_value, item.gst_rate, item.cgst, item.sgst,
-        item.igst, item.rcm_cgst, item.rcm_sgst, item.rcm_igst,
-        item.cess, item.total, item.tax_rate_id, item.cgst_rate, item.sgst_rate, item.igst_rate, item.cess_rate
-      );
+  if (invoiceData.counter_sale) {
+    const discount = Number(invoiceData.counter_sale.discount || 0);
+    if (!Number.isFinite(discount) || discount < 0 || discount > grandTotal) {
+      throw new Error('Discount must be between zero and the cart total.');
     }
-
-    if (invoiceData.eway_bill_no) {
-      db.prepare(`
-        INSERT INTO eway_bills (
-          invoice_id, eway_bill_no, eway_bill_date, valid_from, valid_to,
-          part_a_json, part_b_json, transporter_name, transporter_id, vehicle_no, distance
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        invoiceId,
-        invoiceData.eway_bill_no,
-        invoiceData.eway_bill_date || invoiceData.invoice_date || '',
-        invoiceData.valid_from || '',
-        invoiceData.valid_to || '',
-        invoiceData.part_a_json || '',
-        invoiceData.part_b_json || '',
-        invoiceData.transporter_name || '',
-        invoiceData.transporter_id || '',
-        invoiceData.vehicle_no || '',
-        invoiceData.distance || 0
-      );
-    }
-
-    db.prepare('UPDATE company SET invoice_last_number = ? WHERE id = ?').run(nextNum, companyId);
-
-    // Add ledger entry
-    const isSales = (invoiceData.type || 'Sales') === 'Sales';
-    const existingBalance = db.prepare(
-      `SELECT balance FROM ledger_entries WHERE company_id = ? AND customer_id = ? ORDER BY id DESC LIMIT 1`
-    ).get(companyId, invoiceData.customer_id);
-    const prevBalance = existingBalance ? existingBalance.balance : 0;
-    const newBalance = isSales ? prevBalance + grandTotal : prevBalance - grandTotal;
-
-    db.prepare(`
-      INSERT INTO ledger_entries (company_id, customer_id, entry_date, particulars, debit, credit, balance, reference_type, reference_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      companyId, invoiceData.customer_id, invoiceData.invoice_date,
-      `${isSales ? 'Sales' : 'Purchase'} Invoice ${invoiceNo}`,
-      isSales ? grandTotal : 0, isSales ? 0 : grandTotal, newBalance,
-      'invoice', invoiceId
-    );
-
-    for (const item of processedItems) {
-      if (item.product_id) {
-        const change = invoiceData.type === 'Purchase' ? item.quantity : -item.quantity;
-        const product = db.prepare('SELECT stock_quantity FROM products WHERE id = ?').get(item.product_id);
-        if (product) {
-          const newQty = (product.stock_quantity || 0) + change;
-          if (newQty < 0) {
-            console.warn(`[stock] Negative stock recorded for product ID ${item.product_id} (${product.name || ''}): new balance ${newQty}`);
-          }
-          db.prepare('UPDATE products SET stock_quantity = ? WHERE id = ?').run(newQty, item.product_id);
-        }
-      }
-    }
-
-    db.exec('COMMIT');
-    saveDatabase();
-
-    return db.prepare(`
-      SELECT i.*, c.name as customer_name, c.gstin as customer_gstin
-      FROM invoices i JOIN customers c ON i.customer_id = c.id WHERE i.id = ?
-    `).get(invoiceId);
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
+    discountTotal = Math.round((discountTotal + discount) * 100) / 100;
+    grandTotal = Math.round((grandTotal - discount) * 100) / 100;
   }
+
+  return { processedItems, subTotal, discountTotal, cgstTotal, sgstTotal, igstTotal, cessTotal,
+    grandTotal, isRcm, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal };
+}
+
+function quoteCounterSale(data) {
+  const db = getDatabase();
+  const companyId = Number(data.company_id);
+  const company = db.prepare('SELECT * FROM company WHERE id = ?').get(companyId);
+  if (!company) throw new Error('Company not found');
+  return calculateInvoice(db, company, companyId, data, data.items);
 }
 
 function checkInterState(placeOfSupply, companyStateCode) {
   if (!placeOfSupply || !companyStateCode) return true;
   const supplyCode = parseInt(placeOfSupply) || 0;
-  return supplyCode !== companyStateCode;
+  return supplyCode !== Number(companyStateCode);
 }
 
 function numberToWords(num) {
@@ -280,4 +332,4 @@ function numberToWords(num) {
   return words + ' Only';
 }
 
-module.exports = { createInvoice };
+module.exports = { createInvoice, quoteCounterSale };

@@ -65,8 +65,8 @@ export default function GstReports() {
         setGstr1(data || null);
 
         // Fetch filing pack
-        if (window.api?.getGstr1PortalPayload) {
-          const pack = await window.api.getGstr1PortalPayload({ companyId: Number(companyId), period: periodFp, from, to });
+        if (window.electronAPI?.getGstr1PortalPayload) {
+          const pack = await window.electronAPI.getGstr1PortalPayload({ companyId: Number(companyId), period: periodFp, from, to });
           setFilingPack(pack || null);
         }
       } else if (tab === 'gstr3b') {
@@ -74,8 +74,8 @@ export default function GstReports() {
         setGstr3b(data || null);
       } else if (tab === 'gstr2a') {
         // Load persisted lines
-        if (window.api?.getGstr2aLines) {
-          const lines = await window.api.getGstr2aLines({ companyId: Number(companyId), period: periodFp });
+        if (window.electronAPI?.getGstr2aLines) {
+          const lines = await window.electronAPI.getGstr2aLines({ companyId: Number(companyId), period: periodFp });
           if (lines && lines.length > 0 && !reconReport) {
             // Compute summary from persisted lines
             const itcBooks = lines.reduce((s, l) => s + (l.tax_amount || 0), 0);
@@ -98,13 +98,13 @@ export default function GstReports() {
           }
         }
       } else if (tab === 'ewaybill') {
-        if (window.api?.getStatutoryPortalCalls) {
-          const calls = await window.api.getStatutoryPortalCalls({ limit: 50 });
+        if (window.electronAPI?.getStatutoryPortalCalls) {
+          const calls = await window.electronAPI.getStatutoryPortalCalls({ limit: 50 });
           setPortalCalls(calls || []);
         }
       } else if (tab === 'tds26q') {
-        if (window.api?.get26qSummary) {
-          const res = await window.api.get26qSummary({ companyId: Number(companyId), period: periodFp, quarter: 'Q1' });
+        if (window.electronAPI?.get26qSummary) {
+          const res = await window.electronAPI.get26qSummary({ companyId: Number(companyId), period: periodFp, quarter: 'Q1' });
           setSummary26q(res || null);
         }
       }
@@ -197,7 +197,7 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
     setLoading(true);
     try {
       let parsed = JSON.parse(portal2aText);
-      const report = await window.api?.reconcileGstr2a?.({
+      const report = await window.electronAPI?.reconcileGstr2a?.({
         companyId: Number(companyId),
         period: periodFp,
         portalData: parsed,
@@ -383,7 +383,7 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: 12 }}>
-                <div className="card card-pad" style={{ background: 'var(--surface-sunken)' }}>
+                <div className="card card-pad" style={{ background: 'var(--paper-2)' }}>
                   <div style={{ fontSize: 11, color: 'var(--stone)', textTransform: 'uppercase' }}>Supplier GSTIN</div>
                   <div style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 700 }}>{filingPack.gstin || 'None'}</div>
                   <div style={{ fontSize: 11, color: filingPack.gstin ? 'var(--success)' : 'var(--danger)' }}>
@@ -391,7 +391,7 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
                   </div>
                 </div>
 
-                <div className="card card-pad" style={{ background: 'var(--surface-sunken)' }}>
+                <div className="card card-pad" style={{ background: 'var(--paper-2)' }}>
                   <div style={{ fontSize: 11, color: 'var(--stone)', textTransform: 'uppercase' }}>Table 12 HSN Summary</div>
                   <div style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 700 }}>
                     ₹{formatCurrency(filingPack.validation.summary.hsn_taxable)}
@@ -401,7 +401,7 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
                   </div>
                 </div>
 
-                <div className="card card-pad" style={{ background: 'var(--surface-sunken)' }}>
+                <div className="card card-pad" style={{ background: 'var(--paper-2)' }}>
                   <div style={{ fontSize: 11, color: 'var(--stone)', textTransform: 'uppercase' }}>B2B + B2C Supplies</div>
                   <div style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 700 }}>
                     ₹{formatCurrency(filingPack.validation.summary.total_taxable)}
@@ -411,7 +411,7 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
                   </div>
                 </div>
 
-                <div className="card card-pad" style={{ background: 'var(--surface-sunken)' }}>
+                <div className="card card-pad" style={{ background: 'var(--paper-2)' }}>
                   <div style={{ fontSize: 11, color: 'var(--stone)', textTransform: 'uppercase' }}>Table 13 Doc Issue</div>
                   <div style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 700 }}>
                     {filingPack.validation.summary.doc_issue_count || 0} Docs
@@ -511,7 +511,7 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
           {reconReport && (
             <div>
               {/* ITC DELTA HEADLINE METRIC */}
-              <div className="card card-pad" style={{ marginBottom: 16, background: 'var(--surface-sunken)', border: '1px solid var(--line)' }}>
+              <div className="card card-pad" style={{ marginBottom: 16, background: 'var(--paper-2)', border: '1px solid var(--line)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
                     <div style={{ fontSize: 12, textTransform: 'uppercase', color: 'var(--stone-light)', fontWeight: 600 }}>
@@ -542,7 +542,7 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
                   <div style={{ fontSize: 11, color: 'var(--stone)', textTransform: 'uppercase' }}>MATCHED (Safe ITC)</div>
                 </div>
                 <div className="card card-pad" style={{ textAlign: 'center' }}>
-                  <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--warning)' }}>{reconReport.summary.value_diff_count || reconReport.summary.value_differs_count || 0}</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--warn-ink)' }}>{reconReport.summary.value_diff_count || reconReport.summary.value_differs_count || 0}</div>
                   <div style={{ fontSize: 11, color: 'var(--stone)', textTransform: 'uppercase' }}>VALUE_DIFF</div>
                 </div>
                 <div className="card card-pad" style={{ textAlign: 'center', borderLeft: '3px solid var(--danger)' }}>
@@ -699,7 +699,7 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
                 </div>
               </div>
 
-              <div style={{ background: 'var(--surface-sunken)', padding: 12, borderRadius: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ background: 'var(--paper-2)', padding: 12, borderRadius: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
                   <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--stone)' }}>Estimated Validity Window</div>
                   <div style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 800, color: 'var(--accent)' }}>
@@ -793,8 +793,8 @@ ${(filingPack.validation?.warnings || []).map(w => `[WARNING] ${w}`).join('\n')}
                   <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--accent)' }}>₹{formatCurrency(summary26q.summary.total_tds_deducted)}</div>
                   <div style={{ fontSize: 11, color: 'var(--stone)', textTransform: 'uppercase' }}>TDS Deducted</div>
                 </div>
-                <div className="card card-pad" style={{ textAlign: 'center', borderLeft: '3px solid var(--warning)' }}>
-                  <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--warning)' }}>₹{formatCurrency(summary26q.summary.balance_payable)}</div>
+                <div className="card card-pad" style={{ textAlign: 'center', borderLeft: '3px solid var(--warn-ink)' }}>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--warn-ink)' }}>₹{formatCurrency(summary26q.summary.balance_payable)}</div>
                   <div style={{ fontSize: 11, color: 'var(--stone)', textTransform: 'uppercase' }}>Balance Payable (Undeposited)</div>
                 </div>
               </div>

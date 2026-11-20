@@ -220,7 +220,7 @@ export default function InvoiceView() {
       </div>
 
       {/* Statutory Status Block (§5.5) */}
-      <div className="card card-pad" style={{ marginBottom: 16, background: invoice.einvoice_status === 'REGISTERED' ? 'var(--bg-muted)' : 'transparent' }}>
+      <div className="card card-pad" style={{ marginBottom: 16, background: invoice.einvoice_status === 'REGISTERED' ? 'var(--paper-2)' : 'transparent' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: 15 }}>Statutory E-Invoice & E-Way Bill</span>
