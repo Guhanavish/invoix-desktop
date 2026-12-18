@@ -1,43 +1,72 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Trash2, Search, FileText, IndianRupee, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Plus, Trash2, Search, FileText, IndianRupee, CheckCircle2, AlertTriangle, RotateCw } from 'lucide-react';
 import InvoiceStatus from '../components/InvoiceStatus';
 import PageHeader from '../components/PageHeader';
 import FolioStrip from '../components/FolioStrip';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Toast from '../components/Toast';
+import { todayLocal, formatDisplayDate } from '../lib/date';
+
+const TOAST_MS = 4000;
+
+/** Debounce a fast-changing value (search input) so the register loads once per pause. */
+function useDebouncedValue(value, delay = 300) {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, delay]);
+  return debounced;
+}
 
 export default function Invoices() {
-  const formatDate = (dateStr) => {
-    if (!dateStr) return '';
-    const p = String(dateStr).slice(0, 10).split('-');
-    return p.length === 3 ? `${p[2]}-${p[1]}-${p[0]}` : dateStr;
-  };
+  const formatDate = (dateStr) => formatDisplayDate(dateStr);
   const [invoices, setInvoices] = useState([]);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [toast, setToast] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const requestSeq = useRef(0);
+  const toastTimer = useRef(null);
   const navigate = useNavigate();
 
-  const load = useCallback(() => {
+  const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
+    setLoading(true);
+    setLoadError('');
     const filters = {};
-    if (search) filters.search = search;
+    if (debouncedSearch) filters.search = debouncedSearch;
     if (from) filters.from = from;
     if (to) filters.to = to;
     if (typeFilter) filters.type = typeFilter;
     const cid = localStorage.getItem('activeCompanyId');
     if (cid) filters.company_id = parseInt(cid);
-    window.electronAPI?.getInvoices(filters).then(setInvoices);
-  }, [search, from, to, typeFilter]);
+    try {
+      const list = await window.electronAPI?.getInvoices(filters);
+      if (seq !== requestSeq.current) return;
+      setInvoices(Array.isArray(list) ? list : []);
+    } catch (err) {
+      if (seq !== requestSeq.current) return;
+      setInvoices([]);
+      setLoadError(err?.message || 'Could not load invoices.');
+    } finally {
+      if (seq === requestSeq.current) setLoading(false);
+    }
+  }, [debouncedSearch, from, to, typeFilter]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   const showToast = (message, severity = 'success') => {
     setToast({ message, severity });
-    setTimeout(() => setToast(null), 4000);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
   };
 
   const handleDelete = async () => {
@@ -56,8 +85,9 @@ export default function Invoices() {
     new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
 
   const hasFilters = search || from || to || typeFilter;
+  const scopedMeta = (text) => (hasFilters ? `Filtered · ${text}` : text);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayLocal();
   const pressedValue = invoices.reduce((sum, invoice) => sum + Number(invoice.grand_total || 0), 0);
   const collectedValue = invoices.reduce((sum, invoice) => sum + Number(invoice.paid_amount || 0), 0);
   const overdueCount = invoices.filter((invoice) => {
@@ -140,7 +170,20 @@ export default function Invoices() {
               </tr>
             </thead>
             <tbody>
-              {invoices.length === 0 ? (
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="tbl-empty">Loading invoices…</td>
+                </tr>
+              ) : loadError ? (
+                <tr>
+                  <td colSpan={5} className="tbl-empty">
+                    <div>{loadError}</div>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={load} style={{ marginTop: 8 }}>
+                      <RotateCw size={13} /> Retry
+                    </button>
+                  </td>
+                </tr>
+              ) : invoices.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="tbl-empty">
                     No invoices found{hasFilters ? ' for the current filters' : ''}.
@@ -164,9 +207,15 @@ export default function Invoices() {
                       ) : invoice.einvoice_status === 'QUEUED' ? (
                         <span className="badge badge-warn">Queued</span>
                       ) : invoice.einvoice_status === 'FAILED' ? (
-                        <span className="badge badge-danger" title={invoice.einvoice_error || 'Portal error'}>
+                        <button
+                          type="button"
+                          className="badge badge-danger"
+                          title={invoice.einvoice_error || 'Portal error'}
+                          onClick={() => navigate(`/invoices/${invoice.id}`)}
+                          style={{ cursor: 'pointer' }}
+                        >
                           Failed — retry
-                        </span>
+                        </button>
                       ) : (
                         <span className="badge badge-info">Not registered</span>
                       )}
@@ -194,28 +243,28 @@ export default function Invoices() {
       <FolioStrip
         items={[
           {
-            label: 'Vouchers',
+            label: hasFilters ? 'Vouchers (filtered)' : 'Vouchers',
             value: invoices.length,
-            meta: hasFilters ? 'Filtered view' : 'All types on file',
+            meta: scopedMeta('All types on file'),
             icon: FileText,
           },
           {
-            label: 'Total invoiced',
+            label: hasFilters ? 'Invoiced (filtered)' : 'Total invoiced',
             value: `₹${formatCurrency(pressedValue)}`,
-            meta: 'Gross of tax',
+            meta: scopedMeta('Gross of tax'),
             icon: IndianRupee,
             accent: true,
           },
           {
-            label: 'Collected',
+            label: hasFilters ? 'Collected (filtered)' : 'Collected',
             value: `₹${formatCurrency(collectedValue)}`,
-            meta: pressedValue > 0 ? `${Math.round((collectedValue / pressedValue) * 100)}% of total` : 'No receipts yet',
+            meta: scopedMeta(pressedValue > 0 ? `${Math.round((collectedValue / pressedValue) * 100)}% of total` : 'No receipts yet'),
             icon: CheckCircle2,
           },
           {
-            label: 'Overdue',
+            label: hasFilters ? 'Overdue (filtered)' : 'Overdue',
             value: overdueCount,
-            meta: overdueCount ? 'Past the due date' : 'Nothing past due',
+            meta: scopedMeta(overdueCount ? 'Past the due date' : 'Nothing past due'),
             icon: AlertTriangle,
           },
         ]}
@@ -236,7 +285,7 @@ export default function Invoices() {
         onCancel={() => setDeleteTarget(null)}
       />
 
-      <Toast message={toast?.message} type={toast?.severity === 'error' ? 'error' : 'success'} />
+      <Toast message={toast?.message} type={toast?.severity || 'success'} />
     </div>
   );
 }

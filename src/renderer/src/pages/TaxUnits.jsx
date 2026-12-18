@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Plus,
   Pencil,
@@ -19,6 +19,8 @@ import Modal from '../components/Modal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Toast from '../components/Toast';
 import EmptyState from '../components/EmptyState';
+import { GSTIN_REGEX } from '../lib/invoicePreflight';
+import { todayLocal, formatDisplayDate } from '../lib/date';
 
 const INDIAN_STATES = [
   { code: '01', name: 'Jammu and Kashmir' },
@@ -65,7 +67,9 @@ const emptyTaxUnit = {
   name: '',
   gstin: '',
   pan: '',
-  state_code: 27,
+  // No default state: an unset state must stay visibly unset, never silently
+  // claim Maharashtra on a new or edited unit.
+  state_code: '',
   address: '',
   is_default: 0,
   portal_base_url: '',
@@ -84,10 +88,33 @@ const emptyTaxRate = {
   sgst: 9,
   igst: 18,
   cess: 0,
-  effective_from: new Date().toISOString().slice(0, 10),
+  effective_from: '',
   effective_to: '',
   autoClosePrevious: true,
 };
+
+const TOAST_MS = 4000;
+
+function validateRateForm(form) {
+  const errors = {};
+  if (!String(form.hsn_sac || '').trim()) errors.hsn_sac = 'HSN/SAC code is required.';
+  if (!String(form.name || '').trim()) errors.name = 'Classification name is required.';
+  if (!form.effective_from) errors.effective_from = 'Effective start date is required.';
+  if (form.effective_from && form.effective_to && form.effective_to < form.effective_from) {
+    errors.effective_to = 'Effective To must be on or after Effective From.';
+  }
+  const rate = Number(form.rate) || 0;
+  const cgst = Number(form.cgst) || 0;
+  const sgst = Number(form.sgst) || 0;
+  const igst = Number(form.igst) || 0;
+  if (Math.abs(cgst + sgst - rate) > 0.005) {
+    errors.split = `CGST + SGST (${Math.round((cgst + sgst) * 100) / 100}%) must equal the total GST rate (${rate}%).`;
+  }
+  if (Math.abs(igst - rate) > 0.005) {
+    errors.igst = `IGST (${igst}%) should equal the total GST rate (${rate}%).`;
+  }
+  return errors;
+}
 
 export default function TaxUnits() {
   const [tab, setTab] = useState('units'); // 'units' | 'rates'
@@ -99,6 +126,12 @@ export default function TaxUnits() {
   const [toast, setToast] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [gstinError, setGstinError] = useState('');
+  const [unitsLoading, setUnitsLoading] = useState(true);
+  const [unitsError, setUnitsError] = useState('');
+  const [defaultingId, setDefaultingId] = useState(null);
+  const [companyStateCode, setCompanyStateCode] = useState('');
+  const [showUnitDiscard, setShowUnitDiscard] = useState(false);
 
   // Rate Master state
   const [rateDialogOpen, setRateDialogOpen] = useState(false);
@@ -107,28 +140,50 @@ export default function TaxUnits() {
   const [closeEffectiveTo, setCloseEffectiveTo] = useState('');
   const [rateDeleteTarget, setRateDeleteTarget] = useState(null);
   const [savingRate, setSavingRate] = useState(false);
+  const [ratesLoading, setRatesLoading] = useState(true);
+  const [ratesError, setRatesError] = useState('');
+  const [rateSubmitAttempted, setRateSubmitAttempted] = useState(false);
+  const [showRateDiscard, setShowRateDiscard] = useState(false);
+
+  const toastTimer = useRef(null);
+  const unitBaselineRef = useRef(JSON.stringify(emptyTaxUnit));
+  const rateBaselineRef = useRef(JSON.stringify(emptyTaxRate));
 
   const companyId = Number(localStorage.getItem('activeCompanyId') || 1);
 
   const loadUnits = useCallback(async () => {
+    setUnitsLoading(true);
+    setUnitsError('');
     try {
-      if (window.electronAPI?.listTaxUnits) {
-        const list = await window.electronAPI.listTaxUnits(companyId);
-        setTaxUnits(list || []);
+      if (!window.electronAPI?.listTaxUnits) {
+        setTaxUnits([]);
+        return;
       }
+      const list = await window.electronAPI.listTaxUnits(companyId);
+      setTaxUnits(Array.isArray(list) ? list : []);
     } catch (e) {
-      console.error('Failed to load tax units:', e);
+      setTaxUnits([]);
+      setUnitsError(e?.message || 'Could not load tax units.');
+    } finally {
+      setUnitsLoading(false);
     }
   }, [companyId]);
 
   const loadRates = useCallback(async () => {
+    setRatesLoading(true);
+    setRatesError('');
     try {
-      if (window.electronAPI?.listTaxRates) {
-        const list = await window.electronAPI.listTaxRates(companyId);
-        setTaxRates(list || []);
+      if (!window.electronAPI?.listTaxRates) {
+        setTaxRates([]);
+        return;
       }
+      const list = await window.electronAPI.listTaxRates(companyId);
+      setTaxRates(Array.isArray(list) ? list : []);
     } catch (e) {
-      console.error('Failed to load tax rates:', e);
+      setTaxRates([]);
+      setRatesError(e?.message || 'Could not load GST rates.');
+    } finally {
+      setRatesLoading(false);
     }
   }, [companyId]);
 
@@ -137,23 +192,89 @@ export default function TaxUnits() {
     loadRates();
   }, [loadUnits, loadRates]);
 
+  useEffect(() => {
+    let active = true;
+    Promise.resolve(window.electronAPI?.getCompany?.(companyId))
+      .then((company) => {
+        if (active && company?.state_code) setCompanyStateCode(Number(company.state_code) || '');
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [companyId]);
+
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
   const showToast = (message, severity = 'success') => {
     setToast({ message, severity });
-    setTimeout(() => setToast(null), 4000);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
+  };
+
+  const unitDirty = dialogOpen && JSON.stringify(form) !== unitBaselineRef.current;
+  const rateDirty = rateDialogOpen && JSON.stringify(rateForm) !== rateBaselineRef.current;
+  const rateValidation = useMemo(() => validateRateForm(rateForm), [rateForm]);
+
+  const openCreateUnit = () => {
+    const next = { ...emptyTaxUnit, state_code: companyStateCode || '' };
+    setForm(next);
+    unitBaselineRef.current = JSON.stringify(next);
+    setGstinError('');
+    setEditId(null);
+    setShowUnitDiscard(false);
+    setDialogOpen(true);
+  };
+
+  const requestCloseUnit = () => {
+    if (unitDirty) {
+      setShowUnitDiscard(true);
+      return;
+    }
+    setDialogOpen(false);
+  };
+
+  const discardAndCloseUnit = () => {
+    setShowUnitDiscard(false);
+    setForm(emptyTaxUnit);
+    setEditId(null);
+    setDialogOpen(false);
+  };
+
+  const openCreateRate = () => {
+    const next = { ...emptyTaxRate, effective_from: todayLocal() };
+    setRateForm(next);
+    rateBaselineRef.current = JSON.stringify(next);
+    setRateSubmitAttempted(false);
+    setShowRateDiscard(false);
+    setRateDialogOpen(true);
+  };
+
+  const requestCloseRate = () => {
+    if (rateDirty) {
+      setShowRateDiscard(true);
+      return;
+    }
+    setRateDialogOpen(false);
+  };
+
+  const discardAndCloseRate = () => {
+    setShowRateDiscard(false);
+    setRateForm(emptyTaxRate);
+    setRateDialogOpen(false);
   };
 
   const handleGstinChange = (gstinVal) => {
     const clean = gstinVal.toUpperCase().trim();
+    const isValid = !clean || GSTIN_REGEX.test(clean);
+    setGstinError(clean && !isValid ? 'Invalid GSTIN — use 15 characters, e.g. 27AAAAA0000A1Z5.' : '');
     let pan = form.pan;
     let stateCode = form.state_code;
 
-    if (clean.length >= 2) {
+    // Only derive PAN and state code from a syntactically valid GSTIN.
+    if (isValid && clean) {
       const code = clean.slice(0, 2);
       if (INDIAN_STATES.some((state) => state.code === code)) {
         stateCode = Number(code);
       }
-    }
-    if (clean.length >= 12) {
       pan = clean.slice(2, 12);
     }
     setForm((prev) => ({ ...prev, gstin: clean, pan, state_code: stateCode }));
@@ -163,6 +284,14 @@ export default function TaxUnits() {
     event.preventDefault();
     if (!form.name.trim()) {
       showToast('Name is required', 'error');
+      return;
+    }
+    if (form.gstin && !GSTIN_REGEX.test(form.gstin)) {
+      showToast('Invalid GSTIN — enter a valid 15-character GSTIN before saving', 'error');
+      return;
+    }
+    if (form.valid_from && form.valid_to && form.valid_to < form.valid_from) {
+      showToast('Valid To must be on or after Valid From.', 'error');
       return;
     }
 
@@ -175,10 +304,12 @@ export default function TaxUnits() {
         await window.electronAPI?.createTaxUnit({ ...form, companyId });
         showToast('Tax Unit created successfully');
       }
+      setShowUnitDiscard(false);
       setDialogOpen(false);
       setForm(emptyTaxUnit);
+      setGstinError('');
       setEditId(null);
-      loadUnits();
+      await loadUnits();
     } catch (err) {
       showToast(err.message || 'Failed to save Tax Unit', 'error');
     } finally {
@@ -187,11 +318,14 @@ export default function TaxUnits() {
   };
 
   const handleEditUnit = (unit) => {
-    setForm({
+    setGstinError('');
+    // Preserve exactly what is stored: an unset state stays unset instead of
+    // being coerced to Maharashtra (27) just because the form opened.
+    const next = {
       name: unit.name,
       gstin: unit.gstin || '',
       pan: unit.pan || '',
-      state_code: unit.state_code || 27,
+      state_code: unit.state_code == null || Number(unit.state_code) === 0 ? '' : unit.state_code,
       address: unit.address || '',
       is_default: unit.is_default || 0,
       portal_base_url: unit.portal_base_url || '',
@@ -200,18 +334,31 @@ export default function TaxUnits() {
       portal_sandbox: unit.portal_sandbox ?? 1,
       valid_from: unit.valid_from || '',
       valid_to: unit.valid_to || '',
-    });
+    };
+    setForm(next);
+    unitBaselineRef.current = JSON.stringify(next);
+    setShowUnitDiscard(false);
     setEditId(unit.id);
     setDialogOpen(true);
   };
 
   const handleMakeDefault = async (unit) => {
+    if (defaultingId) return;
+    setDefaultingId(unit.id);
     try {
-      await window.electronAPI?.updateTaxUnit({ id: unit.id, isDefault: 1, companyId });
+      // Send the whole unit with the supported snake_case key so the update
+      // cannot blank the other columns, and only claim success when the
+      // handler actually confirms it.
+      const result = await window.electronAPI?.updateTaxUnit({ ...unit, is_default: 1, companyId });
+      if (!result || result.ok === false) {
+        throw new Error(result?.error || 'The Tax Unit was not updated.');
+      }
       showToast(`${unit.name} is now the default Tax Unit`);
-      loadUnits();
+      await loadUnits();
     } catch (err) {
       showToast(err.message || 'Failed to update default Tax Unit', 'error');
+    } finally {
+      setDefaultingId(null);
     }
   };
 
@@ -242,12 +389,10 @@ export default function TaxUnits() {
 
   const handleSaveRate = async (event) => {
     event.preventDefault();
-    if (!rateForm.hsn_sac.trim() || !rateForm.name.trim()) {
-      showToast('HSN/SAC classification code and name are required', 'error');
-      return;
-    }
-    if (!rateForm.effective_from) {
-      showToast('Effective start date is required', 'error');
+    setRateSubmitAttempted(true);
+    const errors = validateRateForm(rateForm);
+    if (Object.keys(errors).length > 0) {
+      showToast(errors.split || errors.igst || errors.effective_to || 'Fix the highlighted fields before saving.', 'error');
       return;
     }
 
@@ -258,9 +403,10 @@ export default function TaxUnits() {
         companyId,
       });
       showToast(`Rate rule for ${rateForm.hsn_sac.toUpperCase()} created successfully`);
+      setShowRateDiscard(false);
       setRateDialogOpen(false);
       setRateForm(emptyTaxRate);
-      loadRates();
+      await loadRates();
     } catch (err) {
       showToast(err.message || 'Failed to save GST rate', 'error');
     } finally {
@@ -271,6 +417,10 @@ export default function TaxUnits() {
   const handleCloseRate = async (event) => {
     event.preventDefault();
     if (!closeTarget || !closeEffectiveTo) return;
+    if (closeTarget.effective_from && closeEffectiveTo < closeTarget.effective_from) {
+      showToast('The end date must be on or after the rate period start date.', 'error');
+      return;
+    }
 
     try {
       await window.electronAPI?.closeTaxRate({
@@ -304,7 +454,7 @@ export default function TaxUnits() {
   const stateCount = new Set(taxUnits.map((unit) => unit.state_code).filter(Boolean)).size;
   const defaultUnit = taxUnits.find((unit) => unit.is_default);
 
-  const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const today = useMemo(() => todayLocal(), []);
 
   const rateMetrics = useMemo(() => {
     const uniqueHsn = new Set(taxRates.map((r) => r.hsn_sac)).size;
@@ -337,26 +487,11 @@ export default function TaxUnits() {
         subtitle="Manage business registrations, state GSTINs, and effective-dated HSN/SAC statutory GST rates."
         actions={
           tab === 'units' ? (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => {
-                setForm(emptyTaxUnit);
-                setEditId(null);
-                setDialogOpen(true);
-              }}
-            >
+            <button type="button" className="btn btn-primary btn-sm" onClick={openCreateUnit}>
               <Plus size={14} /> Add Tax Unit
             </button>
           ) : (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => {
-                setRateForm(emptyTaxRate);
-                setRateDialogOpen(true);
-              }}
-            >
+            <button type="button" className="btn btn-primary btn-sm" onClick={openCreateRate}>
               <Plus size={14} /> Add GST Rate
             </button>
           )
@@ -404,7 +539,16 @@ export default function TaxUnits() {
             ]}
           />
 
-          {taxUnits.length === 0 ? (
+          {unitsLoading ? (
+            <p className="register-empty" role="status">Loading tax units…</p>
+          ) : unitsError ? (
+            <div className="register-empty" role="alert">
+              <p style={{ margin: 0 }}>{unitsError}</p>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={loadUnits} style={{ marginTop: 8 }}>
+                Retry
+              </button>
+            </div>
+          ) : taxUnits.length === 0 ? (
             <EmptyState
               icon={Building2}
               title="No Tax Units defined for this company"
@@ -461,7 +605,7 @@ export default function TaxUnits() {
                             {unit.valid_from || unit.valid_to ? (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                                 <span className="small mono">
-                                  {unit.valid_from || '—'} → {unit.valid_to || 'Open'}
+                                  {unit.valid_from ? formatDisplayDate(unit.valid_from) : '—'} → {unit.valid_to ? formatDisplayDate(unit.valid_to) : 'Open'}
                                 </span>
                                 {unit.valid_to && unit.valid_to < today ? (
                                   <span className="badge badge-neutral" style={{ fontSize: '10px' }}>Closed (Historical)</span>
@@ -490,8 +634,9 @@ export default function TaxUnits() {
                                 className="btn btn-ghost btn-sm"
                                 title="Set as Default Tax Unit"
                                 onClick={() => handleMakeDefault(unit)}
+                                disabled={Boolean(defaultingId)}
                               >
-                                Set Default
+                                {defaultingId === unit.id ? 'Setting…' : 'Set Default'}
                               </button>
                             )}
                             <button
@@ -556,20 +701,22 @@ export default function TaxUnits() {
             ]}
           />
 
-          {taxRates.length === 0 ? (
+          {ratesLoading ? (
+            <p className="register-empty" role="status">Loading GST rates…</p>
+          ) : ratesError ? (
+            <div className="register-empty" role="alert">
+              <p style={{ margin: 0 }}>{ratesError}</p>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={loadRates} style={{ marginTop: 8 }}>
+                Retry
+              </button>
+            </div>
+          ) : taxRates.length === 0 ? (
             <EmptyState
               icon={Percent}
               title="No effective-dated GST rates configured"
               subtitle="Add dated HSN/SAC classifications to ensure automatic rate resolution for current and backdated invoices."
               action={
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => {
-                    setRateForm(emptyTaxRate);
-                    setRateDialogOpen(true);
-                  }}
-                >
+                <button type="button" className="btn btn-primary btn-sm" onClick={openCreateRate}>
                   <Plus size={14} /> Add First GST Rate
                 </button>
               }
@@ -613,11 +760,11 @@ export default function TaxUnits() {
                           <td className="small mono">IGST {r.igst}%</td>
                           <td className="small mono">{r.cess > 0 ? `${r.cess}%` : '—'}</td>
                           <td className="small mono">
-                            {r.effective_from} →{' '}
+                            {formatDisplayDate(r.effective_from)} →{' '}
                             {isOpenEnded ? (
                               <span className="badge badge-success">Present</span>
                             ) : (
-                              r.effective_to
+                              formatDisplayDate(r.effective_to)
                             )}
                           </td>
                           <td className="center">
@@ -665,7 +812,14 @@ export default function TaxUnits() {
       {/* Tax Unit Modal */}
       <Modal
         open={dialogOpen}
-        onClose={() => setDialogOpen(false)}
+        onClose={requestCloseUnit}
+        beforeClose={() => {
+          if (unitDirty) {
+            setShowUnitDiscard(true);
+            return false;
+          }
+          return true;
+        }}
         title={editId ? 'Edit Tax Unit' : 'New Tax Unit'}
         subtitle="The state code on the GSTIN determines CGST/SGST (intra-state) vs IGST (inter-state)."
         footer={
@@ -673,7 +827,7 @@ export default function TaxUnits() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setDialogOpen(false)}
+              onClick={requestCloseUnit}
             >
               Cancel
             </button>
@@ -688,6 +842,19 @@ export default function TaxUnits() {
           </>
         }
       >
+        {showUnitDiscard && (
+          <div
+            role="alertdialog"
+            aria-label="Discard unsaved tax unit details?"
+            style={{ border: '1px solid var(--accent)', background: 'var(--accent-soft)', color: 'var(--warn-ink)', borderRadius: 8, padding: 12, marginBottom: 12 }}
+          >
+            <p className="small" style={{ margin: 0 }}>Discard the details you typed?</p>
+            <div className="row" style={{ gap: 8, marginTop: 8 }}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowUnitDiscard(false)}>Keep editing</button>
+              <button type="button" className="btn btn-danger btn-sm" onClick={discardAndCloseUnit}>Discard details</button>
+            </div>
+          </div>
+        )}
         <form id="tax-unit-form" onSubmit={handleSaveUnit} className="form-grid">
           <div className="field span-2">
             <label htmlFor="tax-unit-name">Unit Name *</label>
@@ -710,8 +877,10 @@ export default function TaxUnits() {
               maxLength={15}
               placeholder="27AAAAA0000A1Z5"
               value={form.gstin}
+              aria-invalid={Boolean(gstinError)}
               onChange={(e) => handleGstinChange(e.target.value)}
             />
+            {gstinError && <span className="field-error">{gstinError}</span>}
           </div>
           <div className="field">
             <label htmlFor="tax-unit-pan">PAN</label>
@@ -731,14 +900,20 @@ export default function TaxUnits() {
               id="tax-unit-state"
               className="select"
               value={form.state_code}
-              onChange={(e) => setForm({ ...form, state_code: Number(e.target.value) })}
+              onChange={(e) => setForm({ ...form, state_code: e.target.value === '' ? '' : Number(e.target.value) })}
             >
+              <option value="">Not set</option>
               {INDIAN_STATES.map((s) => (
                 <option key={s.code} value={Number(s.code)}>
                   {s.code} — {s.name}
                 </option>
               ))}
             </select>
+            {form.gstin && GSTIN_REGEX.test(form.gstin) && form.state_code !== '' && Number(form.gstin.slice(0, 2)) !== Number(form.state_code) && (
+              <span className="field-hint" style={{ color: 'var(--warn-ink)' }}>
+                GSTIN state code {form.gstin.slice(0, 2)} does not match the selected state.
+              </span>
+            )}
           </div>
           <div className="field span-2">
             <label htmlFor="tax-unit-address">Registered Address</label>
@@ -784,7 +959,14 @@ export default function TaxUnits() {
       {/* Tax Rate Modal */}
       <Modal
         open={rateDialogOpen}
-        onClose={() => setRateDialogOpen(false)}
+        onClose={requestCloseRate}
+        beforeClose={() => {
+          if (rateDirty) {
+            setShowRateDiscard(true);
+            return false;
+          }
+          return true;
+        }}
         title="New Effective-Dated GST Rate"
         subtitle="Specify dated statutory tax rates by HSN/SAC classification for accurate backdated billing."
         footer={
@@ -792,7 +974,7 @@ export default function TaxUnits() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setRateDialogOpen(false)}
+              onClick={requestCloseRate}
             >
               Cancel
             </button>
@@ -807,6 +989,19 @@ export default function TaxUnits() {
           </>
         }
       >
+        {showRateDiscard && (
+          <div
+            role="alertdialog"
+            aria-label="Discard unsaved rate rule?"
+            style={{ border: '1px solid var(--accent)', background: 'var(--accent-soft)', color: 'var(--warn-ink)', borderRadius: 8, padding: 12, marginBottom: 12 }}
+          >
+            <p className="small" style={{ margin: 0 }}>Discard the rate rule you typed?</p>
+            <div className="row" style={{ gap: 8, marginTop: 8 }}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowRateDiscard(false)}>Keep editing</button>
+              <button type="button" className="btn btn-danger btn-sm" onClick={discardAndCloseRate}>Discard details</button>
+            </div>
+          </div>
+        )}
         <form id="tax-rate-form" onSubmit={handleSaveRate} className="form-grid">
           <div className="field">
             <label htmlFor="rate-hsn">HSN / SAC Code *</label>
@@ -825,6 +1020,9 @@ export default function TaxUnits() {
                 })
               }
             />
+            {rateSubmitAttempted && rateValidation.hsn_sac && (
+              <span className="field-error" role="alert">{rateValidation.hsn_sac}</span>
+            )}
           </div>
           <div className="field">
             <label htmlFor="rate-name">Classification Name *</label>
@@ -837,6 +1035,9 @@ export default function TaxUnits() {
               value={rateForm.name}
               onChange={(e) => setRateForm({ ...rateForm, name: e.target.value })}
             />
+            {rateSubmitAttempted && rateValidation.name && (
+              <span className="field-error" role="alert">{rateValidation.name}</span>
+            )}
           </div>
           <div className="field">
             <label htmlFor="rate-total">Total GST Rate (%) *</label>
@@ -881,6 +1082,9 @@ export default function TaxUnits() {
                 setRateForm({ ...rateForm, cgst: parseFloat(e.target.value) || 0 })
               }
             />
+            {rateValidation.split && (
+              <span className="field-error" role="alert">{rateValidation.split}</span>
+            )}
           </div>
           <div className="field">
             <label htmlFor="rate-sgst">SGST Rate (%)</label>
@@ -911,6 +1115,9 @@ export default function TaxUnits() {
                 setRateForm({ ...rateForm, igst: parseFloat(e.target.value) || 0 })
               }
             />
+            {rateValidation.igst && (
+              <span className="field-error" role="alert">{rateValidation.igst}</span>
+            )}
           </div>
           <div className="field">
             <label htmlFor="rate-from">Effective From *</label>
@@ -922,6 +1129,9 @@ export default function TaxUnits() {
               value={rateForm.effective_from}
               onChange={(e) => setRateForm({ ...rateForm, effective_from: e.target.value })}
             />
+            {rateSubmitAttempted && rateValidation.effective_from && (
+              <span className="field-error" role="alert">{rateValidation.effective_from}</span>
+            )}
           </div>
           <div className="field">
             <label htmlFor="rate-to">Effective To (Leave blank for indefinite)</label>
@@ -929,9 +1139,13 @@ export default function TaxUnits() {
               id="rate-to"
               type="date"
               className="input mono"
+              min={rateForm.effective_from || undefined}
               value={rateForm.effective_to}
               onChange={(e) => setRateForm({ ...rateForm, effective_to: e.target.value })}
             />
+            {rateValidation.effective_to && (
+              <span className="field-error" role="alert">{rateValidation.effective_to}</span>
+            )}
           </div>
           <div className="field span-2" style={{ marginTop: 8 }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
@@ -998,8 +1212,8 @@ export default function TaxUnits() {
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Remove Tax Unit?"
-        description={`Are you sure you want to delete ${deleteTarget?.name}? Existing invoices that reference this tax unit will not be altered.`}
-        confirmText="Remove Unit"
+        message={`Are you sure you want to delete ${deleteTarget?.name}? Existing invoices that reference this tax unit will not be altered.`}
+        confirmLabel="Remove Unit"
         danger
         onConfirm={handleDeleteUnit}
         onCancel={() => setDeleteTarget(null)}
@@ -1009,8 +1223,8 @@ export default function TaxUnits() {
       <ConfirmDialog
         open={Boolean(rateDeleteTarget)}
         title="Remove GST Rate Rule?"
-        description={`Are you sure you want to delete the rate rule for ${rateDeleteTarget?.hsn_sac} (${rateDeleteTarget?.name})? Historical invoices will NOT change because they snapshot their component rates at creation time.`}
-        confirmText="Remove Rate Rule"
+        message={`Are you sure you want to delete the rate rule for ${rateDeleteTarget?.hsn_sac} (${rateDeleteTarget?.name})? Historical invoices will NOT change because they snapshot their component rates at creation time.`}
+        confirmLabel="Remove Rate Rule"
         danger
         onConfirm={handleDeleteRate}
         onCancel={() => setRateDeleteTarget(null)}

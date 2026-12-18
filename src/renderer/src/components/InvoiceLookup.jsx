@@ -61,9 +61,18 @@ export default function InvoiceLookup({
       setOpen(true);
       setActive(index => event.key === 'ArrowDown' ? Math.min(index + 1, matches.length)
         : index < 0 ? matches.length : Math.max(index - 1, 0));
-    } else if (event.key === 'Enter' && open && active >= 0) {
-      event.preventDefault();
-      choose(active);
+    } else if (event.key === 'Enter' && open) {
+      if (active >= 0) {
+        event.preventDefault();
+        choose(active);
+      } else if (matches.length > 0) {
+        // Enter with no highlighted row picks the first match instead of doing nothing.
+        event.preventDefault();
+        choose(0);
+      } else if (query.trim()) {
+        event.preventDefault();
+        choose(matches.length);
+      }
     } else if (event.key === 'Escape' && open) {
       event.stopPropagation();
       setOpen(false);
@@ -76,6 +85,8 @@ export default function InvoiceLookup({
       aria-label={isParty ? 'Bill to' : 'Line item description'} aria-expanded={open} aria-autocomplete="list"
       aria-controls={open ? listId : undefined} aria-activedescendant={open && active >= 0 ? listId + '-' + active : undefined}
       placeholder={isParty ? 'Search party by name or GSTIN…' : 'Search or enter a description…'} value={query}
+      readOnly={selected && !isParty}
+      title={selected && !isParty ? 'Clear the selected product to edit the description' : undefined}
       onFocus={() => { setActive(-1); setOpen(true); }}
       onBlur={() => { setOpen(false); if (selected) setQuery(value); }}
       onChange={event => {

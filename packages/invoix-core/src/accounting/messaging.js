@@ -131,7 +131,10 @@ function sendMessage(db, {
   template,
   vars = {},
   enforceQuietHours = true,
-  currentTime
+  currentTime,
+  // Callers without a delivery provider must pass simulate:true so the log
+  // records SIMULATED instead of claiming a message was sent.
+  simulate = false
 } = {}) {
   if (enforceQuietHours && isQuietHours(currentTime)) {
     logMessageDispatch(db, {
@@ -147,7 +150,8 @@ function sendMessage(db, {
   }
 
   const rendered = renderMessageTemplate(template, vars);
-  const providerRef = `MSG-${channel.toUpperCase()}-${Date.now()}`;
+  const status = simulate ? 'SIMULATED' : 'SENT';
+  const providerRef = `${simulate ? 'SIM' : 'MSG'}-${String(channel).toUpperCase()}-${Date.now()}`;
 
   const log = logMessageDispatch(db, {
     companyId,
@@ -155,12 +159,14 @@ function sendMessage(db, {
     recipient,
     template,
     payload: { rendered, vars },
-    status: 'SENT',
+    status,
     providerRef
   });
 
   return {
     success: true,
+    simulated: simulate,
+    status,
     messageId: log.id,
     rendered,
     providerRef

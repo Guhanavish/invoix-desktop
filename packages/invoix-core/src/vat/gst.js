@@ -84,7 +84,13 @@ function isInterStateSupply(taxUnitStateCode, placeOfSupplyStateCode) {
  * @param {Object} context - { taxUnitStateCode, placeOfSupplyStateCode, isReverseCharge, supplyType }
  */
 function computeLineTax(item, context = {}) {
-  const qty = parseFloat(item.quantity) || 1;
+  // An explicit zero quantity is meaningful (free samples, corrections) and
+  // must not be silently converted into one chargeable unit. Only a genuinely
+  // absent quantity falls back to the historical default of 1.
+  const parsedQty = parseFloat(item.quantity);
+  const qty = item.quantity === undefined || item.quantity === null || item.quantity === ''
+    ? 1
+    : (Number.isFinite(parsedQty) ? Math.max(0, parsedQty) : 0);
   const rate = parseFloat(item.rate) || 0;
   const discPct = parseFloat(item.discount_percent) || 0;
   const gstRate = parseFloat(item.gst_rate) || 0;
@@ -130,7 +136,8 @@ function computeLineTax(item, context = {}) {
 
   const cess = round2(taxableValue * (cessRate / 100));
   const totalTax = isRcm ? 0 : paiseAdd(cgst, sgst, igst, cess);
-  const rcmTax = isRcm ? paiseAdd(rcmCgst, rcmSgst, rcmIgst) : 0;
+  // Cess is part of the self-assessed RCM liability too.
+  const rcmTax = isRcm ? paiseAdd(rcmCgst, rcmSgst, rcmIgst, cess) : 0;
   const lineTotal = paiseAdd(taxableValue, totalTax);
 
   return {
@@ -194,6 +201,14 @@ function computeDocumentTax(items, context = {}) {
     sub_total: subTotal,
     discount_total: discountTotal,
     taxable_total: taxableTotal,
+    // Backward-compatible aliases consumed by desktop/web host services.
+    taxable_value: taxableTotal,
+    rcm_total: rcmTaxTotal,
+    tds_total: 0,
+    tcs_total: 0,
+    is_reverse_charge: Boolean(
+      context.isReverseCharge || items.some((i) => i && i.is_reverse_charge)
+    ),
     cgst_total: cgstTotal,
     sgst_total: sgstTotal,
     igst_total: igstTotal,

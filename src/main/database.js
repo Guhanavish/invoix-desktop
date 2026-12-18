@@ -23,7 +23,47 @@ const logger = createLogger('database');
 let db = null;
 let SQL = null;
 let selfHealNotice = null;
+let activeDbBasename = 'einvoice.db.enc';
 const BACKUP_KEEP = 5;
+
+function setDbBasename(basename) {
+  const clean = String(basename || 'einvoice.db.enc').replace(/[^0-9A-Za-z._-]/g, '_');
+  if (clean !== activeDbBasename) {
+    closeDatabase();
+    activeDbBasename = clean;
+  }
+  return activeDbBasename;
+}
+
+function getDbBasename() {
+  return activeDbBasename;
+}
+
+function dbFilenameForNamespace(ns, primarySub) {
+  if (!ns) return 'einvoice.db.enc';
+  if (ns === 'guest') {
+    return primarySub ? 'guest-einvoice.db.enc' : 'einvoice.db.enc';
+  }
+  if (ns.startsWith('sub:')) {
+    const sub = ns.slice(4);
+    if (!primarySub || primarySub === sub) return 'einvoice.db.enc';
+    const hash = crypto.createHash('sha256').update(sub).digest('hex').slice(0, 12);
+    return `workspace-${hash}.db.enc`;
+  }
+  return 'einvoice.db.enc';
+}
+
+// sql.js throws plain strings in several error paths; e.message is undefined
+// there. Normalize before logging/formatting so diagnostics stay readable.
+function sqlErrorText(e) {
+  if (typeof e === 'string') return e;
+  if (e && typeof e.message === 'string' && e.message) return e.message;
+  try {
+    return String(e);
+  } catch (_) {
+    return 'Unknown SQL error';
+  }
+}
 
 class Statement {
   constructor(database, sql) {
@@ -32,49 +72,60 @@ class Statement {
   }
 
   run(...params) {
+    let stmt = null;
     try {
-      const stmt = this._db.prepare(this._sql);
+      stmt = this._db.prepare(this._sql);
       stmt.bind(params);
       stmt.step();
-      stmt.free();
       const result = this._db.exec('SELECT last_insert_rowid() as id');
       return { lastInsertRowid: result[0]?.values[0]?.[0] || 0, changes: this._db.getRowsModified() };
     } catch (e) {
-      logger.error('E_IPC', `SQL run error: ${e.message}`, { sql: this._sql });
-      throw new Error(`SQL run error: ${e.message}\nSQL: ${this._sql}\nParams: ${JSON.stringify(params)}`);
+      const message = sqlErrorText(e);
+      logger.error('E_IPC', `SQL run error: ${message}`, { sql: this._sql });
+      throw new Error(`SQL run error: ${message}\nSQL: ${this._sql}\nParams: ${JSON.stringify(params)}`);
+    } finally {
+      if (stmt) {
+        try { stmt.free(); } catch (_) {}
+      }
     }
   }
 
   get(...params) {
+    let stmt = null;
     try {
-      const stmt = this._db.prepare(this._sql);
+      stmt = this._db.prepare(this._sql);
       stmt.bind(params);
-      if (stmt.step()) {
-        const result = stmt.getAsObject();
-        stmt.free();
-        return result;
-      }
-      stmt.free();
+      if (stmt.step()) return stmt.getAsObject();
       return null;
     } catch (e) {
-      logger.error('E_IPC', `SQL get error: ${e.message}`, { sql: this._sql });
-      throw new Error(`SQL get error: ${e.message}\nSQL: ${this._sql}\nParams: ${JSON.stringify(params)}`);
+      const message = sqlErrorText(e);
+      logger.error('E_IPC', `SQL get error: ${message}`, { sql: this._sql });
+      throw new Error(`SQL get error: ${message}\nSQL: ${this._sql}\nParams: ${JSON.stringify(params)}`);
+    } finally {
+      if (stmt) {
+        try { stmt.free(); } catch (_) {}
+      }
     }
   }
 
   all(...params) {
+    let stmt = null;
     try {
-      const stmt = this._db.prepare(this._sql);
+      stmt = this._db.prepare(this._sql);
       stmt.bind(params);
       const results = [];
       while (stmt.step()) {
         results.push(stmt.getAsObject());
       }
-      stmt.free();
       return results;
     } catch (e) {
-      logger.error('E_IPC', `SQL all error: ${e.message}`, { sql: this._sql });
-      throw new Error(`SQL all error: ${e.message}\nSQL: ${this._sql}\nParams: ${JSON.stringify(params)}`);
+      const message = sqlErrorText(e);
+      logger.error('E_IPC', `SQL all error: ${message}`, { sql: this._sql });
+      throw new Error(`SQL all error: ${message}\nSQL: ${this._sql}\nParams: ${JSON.stringify(params)}`);
+    } finally {
+      if (stmt) {
+        try { stmt.free(); } catch (_) {}
+      }
     }
   }
 }
@@ -110,6 +161,39 @@ function getKeyFilePath() {
 }
 
 let encryptionKey = null;
+
+/**
+ * Persist the wrapped database key without ever leaving a truncated keystore.
+ *
+ * The new blob is written and fsynced to `keystore.bin.tmp` first; only then is
+ * it renamed over the live file (atomic on NTFS/APFS/ext4). The previous file is
+ * kept as `keystore.bin.bak` so a bad unwrap can still be recovered from.
+ */
+function writeKeystoreFileAtomically(keyFile, wrapped) {
+  const tmpFile = `${keyFile}.tmp`;
+  const bakFile = `${keyFile}.bak`;
+  try {
+    if (fs.existsSync(keyFile)) {
+      try {
+        fs.copyFileSync(keyFile, bakFile);
+      } catch (bakErr) {
+        logger.warn('E_BACKUP', `Could not refresh ${path.basename(bakFile)}: ${bakErr.message}`);
+      }
+    }
+    const fd = fs.openSync(tmpFile, 'w', 0o600);
+    try {
+      fs.writeSync(fd, wrapped);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpFile, keyFile);
+  } catch (err) {
+    // Never leave a partial key blob behind: it must not be mistaken for one.
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) {}
+    throw err;
+  }
+}
 
 /**
  * Load the database key from the OS keystore, creating it on first run.
@@ -155,35 +239,56 @@ function loadOrCreateKey() {
   }
 
   const keyFile = getKeyFilePath();
+  const tmpFile = `${keyFile}.tmp`;
+  const bakFile = `${keyFile}.bak`;
 
-  if (fs.existsSync(keyFile)) {
+  // A crash during a previous keystore write can only leave the temp file: the
+  // live file is replaced by an atomic rename, never in place.
+  try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) {}
+
+  const candidates = [keyFile];
+  if (fs.existsSync(bakFile)) candidates.push(bakFile);
+
+  let lastUnwrapError = null;
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate)) continue;
     let wrapped;
     try {
-      wrapped = fs.readFileSync(keyFile);
+      wrapped = fs.readFileSync(candidate);
     } catch (readErr) {
-      throw new StartupError('E_ENCRYPTION_KEY_MISSING', `Could not read the database key file: ${readErr.message}`, {
-        keyFile
-      });
+      lastUnwrapError = readErr;
+      continue;
     }
     try {
       const decoded = safeStorage.decryptString(wrapped);
       const key = Buffer.from(decoded, 'base64');
       if (key.length !== 32) throw new Error('unwrapped key is not 32 bytes');
       encryptionKey = key;
+      if (candidate !== keyFile) {
+        logger.warn('E_BACKUP', `Recovered the database key from ${path.basename(candidate)}`, { keyFile });
+        // Restore the primary file only when it is missing; a file that exists
+        // but failed to unwrap must not be copied over the good .bak.
+        if (!fs.existsSync(keyFile)) {
+          try { writeKeystoreFileAtomically(keyFile, wrapped); } catch (_) {}
+        }
+      }
       return encryptionKey;
     } catch (unwrapErr) {
-      throw new StartupError(
-        'E_ENCRYPTION_KEY_MISSING',
-        `The database key file exists but the OS keystore could not unwrap it: ${unwrapErr.message}. ` +
-          'It was most likely created by a different Windows user account.',
-        { keyFile }
-      );
+      lastUnwrapError = unwrapErr;
     }
+  }
+  if (lastUnwrapError) {
+    throw new StartupError(
+      'E_ENCRYPTION_KEY_MISSING',
+      `The database key file exists but the OS keystore could not unwrap it: ${lastUnwrapError.message}. ` +
+        'It was most likely created by a different Windows user account.',
+      { keyFile }
+    );
   }
 
   const key = crypto.randomBytes(32);
   const wrapped = safeStorage.encryptString(key.toString('base64'));
-  fs.writeFileSync(keyFile, wrapped, { mode: 0o600 });
+  writeKeystoreFileAtomically(keyFile, wrapped);
   encryptionKey = key;
   logger.info('E_BACKUP', 'Created a new database key, wrapped by the OS keystore', { keyFile });
   return encryptionKey;
@@ -207,12 +312,30 @@ function writeEncryptedAtomically(plaintextBuffer, targetPath = getDbPath()) {
 
 function getDbPath() {
   const userDataPath = getUserDataDir();
-  return path.join(userDataPath, 'einvoice.db.enc');
+  return path.join(userDataPath, activeDbBasename);
 }
 
 function getLegacyDbPath() {
   const userDataPath = getUserDataDir();
+  if (activeDbBasename !== 'einvoice.db.enc') {
+    return path.join(userDataPath, activeDbBasename.replace(/\.enc$/, ''));
+  }
   return path.join(userDataPath, 'einvoice.db');
+}
+
+function hasUserWorkspaceData() {
+  if (!db || !db._db) return false;
+  try {
+    const compCount = db.prepare('SELECT count(*) as c FROM company').get()?.c || 0;
+    const invCount = db.prepare('SELECT count(*) as c FROM invoices').get()?.c || 0;
+    const custCount = db.prepare('SELECT count(*) as c FROM customers').get()?.c || 0;
+    const prodCount = db.prepare('SELECT count(*) as c FROM products').get()?.c || 0;
+    if (compCount > 1 || invCount > 0 || custCount > 0 || prodCount > 0) return true;
+    const c1 = db.prepare('SELECT name, gstin FROM company ORDER BY id ASC LIMIT 1').get();
+    return Boolean(c1 && ((c1.name && c1.name !== 'My Business' && c1.name !== 'Default Company') || c1.gstin));
+  } catch (e) {
+    return false;
+  }
 }
 
 function getPremigrationPath() {
@@ -284,10 +407,31 @@ function restoreBackup(backupFile) {
   }
   testDb.close();
 
+  // Keep a recoverable copy of the live books before replacing them. If this
+  // fails (disk full, permissions), the restore is aborted - never overwrite
+  // the only copy of the current database.
+  let safetyCopy = null;
+  if (db && db._db) {
+    safetyCopy = createSafetyCopy();
+  } else if (fs.existsSync(getDbPath())) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    safetyCopy = path.join(getUserDataDir(), `pre-restore-${stamp}.db.enc`);
+    fs.copyFileSync(getDbPath(), safetyCopy);
+    pruneSafetyCopies();
+  }
+
   // Re-encrypt with the current key. Copying the backup file as-is would carry
   // a legacy key (or, historically, a plaintext payload) onto the live path.
   writeEncryptedAtomically(result.buffer);
-  logger.info('E_BACKUP', `Successfully restored backup from ${backupFile}`, { keyKind: result.keyKind });
+
+  // Discard the in-memory database. A pending save would otherwise write the
+  // OLD books back over the restored file.
+  try {
+    if (db && db._db) db._db.close();
+  } catch (e) {}
+  db = null;
+
+  logger.info('E_BACKUP', `Successfully restored backup from ${backupFile}`, { keyKind: result.keyKind, safetyCopy });
   return true;
 }
 
@@ -369,6 +513,13 @@ async function initDatabase() {
       const opened = decryptDatabaseDetailed(raw, null, { allowPlaintext: true, allowLegacyKey: true });
       decrypted = opened.buffer;
       openedWith = opened.keyKind;
+      if (openedWith === 'plaintext') {
+        // Self-heal must be atomic and immediate: a startup that later fails
+        // (e.g. newer schema) must never leave plaintext books on disk.
+        writeEncryptedAtomically(decrypted, dbPath);
+        openedWith = 'plaintext-reencrypted';
+        logger.warn('E_DB_WRITE', 'Plaintext live database was re-encrypted before startup continued.');
+      }
     } catch (decErr) {
       logger.warn('E_DB_CORRUPT', `Encrypted database failed decryption: ${decErr.message}`);
       const healResult = restoreNewestHealthyBackup();
@@ -467,13 +618,24 @@ async function initDatabase() {
     // plaintext SQLite file wearing an `.enc` name in the first backup slot,
     // which the self-heal path could then restore over the live database.
     if (isMigratedFromLegacy && fs.existsSync(legacyPath)) {
+      let legacyPlaintext = null;
       try {
-        const legacyPlaintext = fs.readFileSync(legacyPath);
+        legacyPlaintext = fs.readFileSync(legacyPath);
         fs.writeFileSync(`${dbPath}.1`, encryptDatabase(legacyPlaintext, null), { mode: 0o600 });
         fs.unlinkSync(legacyPath);
         logger.info('E_BACKUP', 'Legacy plaintext database encrypted into backup generation #1 and removed from disk.');
       } catch (e) {
         logger.warn('E_BACKUP', `Could not archive the legacy plaintext database: ${e.message}`);
+        // The plaintext original must never survive a failed archive. First
+        // replace it with encrypted bytes, then try to remove it; failing both
+        // is fatal rather than leaving accounting data in the clear.
+        try {
+          fs.writeFileSync(legacyPath, encryptDatabase(legacyPlaintext, null), { mode: 0o600 });
+          fs.unlinkSync(legacyPath);
+        } catch (fatalErr) {
+          logger.fatal('E_DB_WRITE', 'Legacy plaintext database could not be encrypted or removed.', { stack: fatalErr.stack });
+          throw new StartupError('E_DB_WRITE', 'Legacy plaintext database could not be encrypted or removed.');
+        }
       }
     }
   } catch (err) {
@@ -513,7 +675,9 @@ function saveDatabase() {
     rotateBackups(); // keep last 5 generations
 
     try {
-      require('./services/drive/drive-service').queueAutoBackup('save');
+      const ds = require('./services/drive/drive-service');
+      if (typeof ds.markLocalDirty === 'function') ds.markLocalDirty();
+      ds.queueAutoBackup('save');
     } catch (e) {}
   } catch (saveErr) {
     logger.fatal('E_DB_WRITE', `Atomic database save failed: ${saveErr.message}`, { stack: saveErr.stack });
@@ -641,16 +805,36 @@ function replaceFromPlaintext(buffer) {
 }
 
 
+let lastCloseError = null;
+
+/**
+ * Flush and close the in-memory database.
+ *
+ * A failed final save is never swallowed: it is logged as fatal, kept for
+ * diagnostics and returned so the quit path can tell the user instead of
+ * silently losing the last changes.
+ */
 function closeDatabase() {
-  if (db) {
-    try {
-      saveDatabase();
-    } catch (e) {}
-    try {
-      db._db.close();
-    } catch (e) {}
-    db = null;
+  if (!db) return { ok: true };
+  let saveError = null;
+  try {
+    saveDatabase();
+  } catch (e) {
+    saveError = e;
+    lastCloseError = e;
+    logger.fatal('E_DB_WRITE', `Final save failed while closing the database; recent changes may not be on disk: ${e.message}`, {
+      stack: e.stack
+    });
   }
+  try {
+    db._db.close();
+  } catch (e) {}
+  db = null;
+  return saveError ? { ok: false, error: saveError } : { ok: true };
+}
+
+function getLastCloseError() {
+  return lastCloseError;
 }
 
 function getStartupNotice() {
@@ -679,24 +863,40 @@ function restorePremigrationSnapshot() {
 
   // Re-encrypt rather than copy: the snapshot may predate the current key.
   writeEncryptedAtomically(result.buffer);
+
+  // Discard the in-memory database so a pending save cannot write the old
+  // books back over the restored snapshot.
+  try {
+    if (db && db._db) db._db.close();
+  } catch (e) {}
+  db = null;
+
   logger.info('E_BACKUP', 'Restored database from pre-migration snapshot.', { keyKind: result.keyKind });
   return true;
 }
 
 module.exports = {
   initDatabase,
+  getUserDataDir,
   getDatabase,
   closeDatabase,
+  getLastCloseError,
   saveDatabase,
   exportPlaintext,
   inspectPlaintextDatabase,
   createSafetyCopy,
   listSafetyCopies,
+  pruneSafetyCopies,
   replaceFromPlaintext,
+  setDbBasename,
+  getDbBasename,
+  dbFilenameForNamespace,
+  hasUserWorkspaceData,
   getDbPath,
   listBackups,
   restoreBackup,
   isDatabaseHealthy,
   getStartupNotice,
-  restorePremigrationSnapshot
+  restorePremigrationSnapshot,
+  writeKeystoreFileAtomically
 };

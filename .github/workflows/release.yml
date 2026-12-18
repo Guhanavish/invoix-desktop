@@ -5,6 +5,9 @@ on:
     tags:
       - 'v*'
 
+# MSI is the release installer produced by `npm run release`. NSIS is an
+# OPTIONAL manual step (`npx electron-builder --win nsis`) and is not part of
+# this workflow. The signed v2 manifest is written to web/server/version.json.
 jobs:
   release:
     runs-on: windows-latest
@@ -15,10 +18,14 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - name: Build & Package Release
+      - name: Build & Package Release (portable ZIP + MSI)
+        env:
+          INVOIX_UPDATE_PRIVATE_KEY: ${{ secrets.INVOIX_UPDATE_PRIVATE_KEY }}
         run: npm run release
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: invoix-desktop-release
-          path: dist/
+          path: |
+            dist/
+            dist-installer/

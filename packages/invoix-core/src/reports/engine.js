@@ -8,6 +8,15 @@ const { generateGstr1 } = require('../returns/gstr1');
 const { generateGstr3B } = require('../returns/gstr3b');
 const { reconcileGstr2A } = require('../returns/gstr2a');
 
+/** Shared ageing bucket policy for party and stock ageing reports. */
+function getAgingBucket(days) {
+  const overdueDays = Math.max(0, Math.floor(Number(days) || 0));
+  if (overdueDays <= 30) return '0-30';
+  if (overdueDays <= 60) return '31-60';
+  if (overdueDays <= 90) return '61-90';
+  return '90+';
+}
+
 const GROUP_NATURES = {
   ASSET: 'ASSET',
   CURR_ASSET: 'ASSET',
@@ -818,7 +827,7 @@ class ReportEngine {
       const oldestDateStr = oldest?.oldest_date || cutOff;
       const days = Math.max(0, Math.floor((cutOffTime - new Date(oldestDateStr).getTime()) / (1000 * 60 * 60 * 24)));
 
-      const bucket = days <= 30 ? '0-30' : days <= 60 ? '31-60' : days <= 90 ? '61-90' : '90+';
+      const bucket = getAgingBucket(days);
       bucketTotals[bucket] = round2(bucketTotals[bucket] + net);
 
       return {
@@ -942,7 +951,7 @@ class ReportEngine {
       const qty = round2(it.balance_qty);
       const lastIn = it.last_in_date || cutOff;
       const days = Math.max(0, Math.floor((cutOffTime - new Date(lastIn).getTime()) / (1000 * 60 * 60 * 24)));
-      const bucket = days <= 30 ? '0-30' : days <= 60 ? '31-60' : days <= 90 ? '61-90' : '90+';
+      const bucket = getAgingBucket(days);
       bucketTotals[bucket] = round2(bucketTotals[bucket] + qty);
 
       return {
@@ -1663,4 +1672,5 @@ module.exports = {
   ReportEngine,
   defaultReportEngine,
   getGroupNature,
+  getAgingBucket,
 };

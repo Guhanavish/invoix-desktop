@@ -55,12 +55,24 @@ function createLegacyTables(db) {
       bank_branch TEXT DEFAULT '',
       bank_ifsc TEXT DEFAULT '',
       logo_path TEXT DEFAULT '',
+      logo_data TEXT DEFAULT '',
+      stable_uid TEXT DEFAULT '',
       invoice_prefix TEXT DEFAULT 'INV-',
       invoice_last_number INTEGER DEFAULT 0,
       pdf_path TEXT DEFAULT '',
+      jurisdiction_text TEXT DEFAULT '',
       bill_theme TEXT DEFAULT '',
       valuation_method TEXT DEFAULT 'MWA',
-      allow_negative_stock INTEGER DEFAULT 0
+      allow_negative_stock INTEGER DEFAULT 0,
+      locality TEXT DEFAULT '',
+      district TEXT DEFAULT '',
+      alt_phone TEXT DEFAULT '',
+      bank_account_holder TEXT DEFAULT '',
+      declaration_text TEXT DEFAULT '',
+      authorised_signatory TEXT DEFAULT '',
+      signatory_designation TEXT DEFAULT '',
+      computer_generated_note TEXT DEFAULT '',
+      default_e_and_oe INTEGER DEFAULT 1
     );
   `);
 
@@ -71,15 +83,25 @@ function createLegacyTables(db) {
       gstin TEXT DEFAULT '',
       address TEXT DEFAULT '',
       city TEXT DEFAULT '',
+      district TEXT DEFAULT '',
       state TEXT DEFAULT '',
       state_code INTEGER DEFAULT 0,
       pincode TEXT DEFAULT '',
       phone TEXT DEFAULT '',
+      alt_phone TEXT DEFAULT '',
       email TEXT DEFAULT '',
       bank_name TEXT DEFAULT '',
       bank_account TEXT DEFAULT '',
       bank_branch TEXT DEFAULT '',
       bank_ifsc TEXT DEFAULT '',
+      shipping_name TEXT DEFAULT '',
+      shipping_gstin TEXT DEFAULT '',
+      shipping_address TEXT DEFAULT '',
+      shipping_city TEXT DEFAULT '',
+      shipping_district TEXT DEFAULT '',
+      shipping_state TEXT DEFAULT '',
+      shipping_state_code INTEGER DEFAULT 0,
+      shipping_pincode TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now','localtime'))
     );
   `);
@@ -97,6 +119,7 @@ function createLegacyTables(db) {
       is_service INTEGER DEFAULT 0,
       stock_quantity REAL DEFAULT 0,
       allow_negative_stock INTEGER DEFAULT 0,
+      mrp_marginal TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now','localtime'))
     );
   `);
@@ -149,6 +172,65 @@ function createLegacyTables(db) {
       notes TEXT DEFAULT '',
       terms TEXT DEFAULT '',
       submission_id TEXT DEFAULT '',
+      tax_unit_id INTEGER DEFAULT 0,
+      bill_from_name TEXT DEFAULT '',
+      bill_from_gstin TEXT DEFAULT '',
+      bill_from_phone TEXT DEFAULT '',
+      bill_from_alt_phone TEXT DEFAULT '',
+      bill_from_email TEXT DEFAULT '',
+      bill_from_state TEXT DEFAULT '',
+      bill_from_state_code INTEGER DEFAULT 0,
+      bill_from_pincode TEXT DEFAULT '',
+      bill_from_address TEXT DEFAULT '',
+      dispatch_from_address TEXT DEFAULT '',
+      dispatch_same_as_bill_from INTEGER DEFAULT 1,
+      dispatch_from_name TEXT DEFAULT '',
+      dispatch_from_gstin TEXT DEFAULT '',
+      dispatch_from_city TEXT DEFAULT '',
+      dispatch_from_district TEXT DEFAULT '',
+      dispatch_from_state TEXT DEFAULT '',
+      dispatch_from_state_code INTEGER DEFAULT 0,
+      dispatch_from_pincode TEXT DEFAULT '',
+      bill_to_address TEXT DEFAULT '',
+      bill_to_name TEXT DEFAULT '',
+      bill_to_gstin TEXT DEFAULT '',
+      bill_to_phone TEXT DEFAULT '',
+      bill_to_email TEXT DEFAULT '',
+      bill_to_city TEXT DEFAULT '',
+      bill_to_district TEXT DEFAULT '',
+      bill_to_state TEXT DEFAULT '',
+      bill_to_state_code INTEGER DEFAULT 0,
+      bill_to_pincode TEXT DEFAULT '',
+      ship_to_address TEXT DEFAULT '',
+      ship_same_as_bill_to INTEGER DEFAULT 1,
+      ship_to_name TEXT DEFAULT '',
+      ship_to_gstin TEXT DEFAULT '',
+      ship_to_city TEXT DEFAULT '',
+      ship_to_district TEXT DEFAULT '',
+      ship_to_state TEXT DEFAULT '',
+      ship_to_state_code INTEGER DEFAULT 0,
+      ship_to_pincode TEXT DEFAULT '',
+      delivery_note_date TEXT DEFAULT '',
+      supplier_ref TEXT DEFAULT '',
+      supplier_ref_date TEXT DEFAULT '',
+      buyers_order_date TEXT DEFAULT '',
+      bill_of_lading_date TEXT DEFAULT '',
+      other_charges_label TEXT DEFAULT '',
+      other_charges REAL DEFAULT 0,
+      round_off REAL DEFAULT 0,
+      tax_amount_in_words TEXT DEFAULT '',
+      e_and_oe INTEGER DEFAULT 1,
+      include_eway_annexure INTEGER DEFAULT 0,
+      seller_bank_holder TEXT DEFAULT '',
+      seller_bank_name TEXT DEFAULT '',
+      seller_bank_account TEXT DEFAULT '',
+      seller_bank_branch TEXT DEFAULT '',
+      seller_bank_ifsc TEXT DEFAULT '',
+      declaration_text TEXT DEFAULT '',
+      authorised_signatory TEXT DEFAULT '',
+      signatory_designation TEXT DEFAULT '',
+      jurisdiction_text TEXT DEFAULT '',
+      computer_generated_note TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now','localtime')),
       FOREIGN KEY (customer_id) REFERENCES customers(id)
     );
@@ -160,10 +242,17 @@ function createLegacyTables(db) {
       invoice_id INTEGER NOT NULL,
       product_id INTEGER,
       description TEXT DEFAULT '',
+      item_notes TEXT DEFAULT '',
+      pack_count TEXT DEFAULT '',
+      pack_type TEXT DEFAULT '',
+      net_weight REAL DEFAULT 0,
+      net_weight_unit TEXT DEFAULT '',
       hsn_code TEXT DEFAULT '',
+      mrp_marginal TEXT DEFAULT '',
       quantity REAL DEFAULT 1,
       unit TEXT DEFAULT 'Nos',
       rate REAL DEFAULT 0,
+      rate_per_unit TEXT DEFAULT '',
       discount_percent REAL DEFAULT 0,
       taxable_value REAL DEFAULT 0,
       gst_rate REAL DEFAULT 0,
@@ -187,12 +276,23 @@ function createLegacyTables(db) {
       eway_bill_date TEXT DEFAULT '',
       valid_from TEXT DEFAULT '',
       valid_to TEXT DEFAULT '',
+      generated_by TEXT DEFAULT '',
+      transport_mode TEXT DEFAULT '',
+      distance INTEGER DEFAULT 0,
+      distance_unit TEXT DEFAULT 'KM',
+      supply_type TEXT DEFAULT '',
+      sub_supply_type TEXT DEFAULT '',
+      transaction_type TEXT DEFAULT '',
       part_a_json TEXT DEFAULT '',
       part_b_json TEXT DEFAULT '',
       transporter_name TEXT DEFAULT '',
       transporter_id TEXT DEFAULT '',
+      transport_doc_no TEXT DEFAULT '',
+      transport_doc_date TEXT DEFAULT '',
       vehicle_no TEXT DEFAULT '',
-      distance INTEGER DEFAULT 0,
+      from_place TEXT DEFAULT '',
+      cewb_no TEXT DEFAULT '',
+      eway_qr TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now','localtime')),
       FOREIGN KEY (invoice_id) REFERENCES invoices(id)
     );
@@ -314,25 +414,51 @@ function migrateLegacyColumns(db) {
   const compCols = getTableColumns(db, 'company');
   const newCompCols = [
     ['bank_branch', 'TEXT DEFAULT ""'],
+    ['logo_data', "TEXT DEFAULT ''"],
+    ['stable_uid', "TEXT DEFAULT ''"],
     ['pdf_path', 'TEXT DEFAULT ""'],
-    ['jurisdiction_text', 'TEXT DEFAULT ""'],
+    ['jurisdiction_text', "TEXT DEFAULT ''"],
     ['bill_theme', 'TEXT DEFAULT ""'],
     ['valuation_method', "TEXT DEFAULT 'MWA'"],
     ['allow_negative_stock', 'INTEGER DEFAULT 0'],
+    ['locality', "TEXT DEFAULT ''"],
+    ['district', "TEXT DEFAULT ''"],
+    ['alt_phone', "TEXT DEFAULT ''"],
+    ['bank_account_holder', "TEXT DEFAULT ''"],
+    ['declaration_text', "TEXT DEFAULT ''"],
+    ['authorised_signatory', "TEXT DEFAULT ''"],
+    ['signatory_designation', "TEXT DEFAULT ''"],
+    ['computer_generated_note', "TEXT DEFAULT ''"],
+    ['default_e_and_oe', 'INTEGER DEFAULT 1'],
   ];
   for (const [name, def] of newCompCols) {
     if (!compCols.includes(name)) {
       db.exec(`ALTER TABLE company ADD COLUMN ${name} ${def}`);
     }
   }
+  db.exec(`
+    UPDATE company
+    SET stable_uid = 'cmp-' || id || '-' || printf('%012x', id)
+    WHERE stable_uid IS NULL OR stable_uid = ''
+  `);
 
   // customers columns
   const custCols = getTableColumns(db, 'customers');
   const newCustCols = [
+    ['district', "TEXT DEFAULT ''"],
+    ['alt_phone', "TEXT DEFAULT ''"],
     ['bank_name', "TEXT DEFAULT ''"],
     ['bank_account', "TEXT DEFAULT ''"],
     ['bank_branch', "TEXT DEFAULT ''"],
     ['bank_ifsc', "TEXT DEFAULT ''"],
+    ['shipping_name', "TEXT DEFAULT ''"],
+    ['shipping_gstin', "TEXT DEFAULT ''"],
+    ['shipping_address', "TEXT DEFAULT ''"],
+    ['shipping_city', "TEXT DEFAULT ''"],
+    ['shipping_district', "TEXT DEFAULT ''"],
+    ['shipping_state', "TEXT DEFAULT ''"],
+    ['shipping_state_code', 'INTEGER DEFAULT 0'],
+    ['shipping_pincode', "TEXT DEFAULT ''"],
   ];
   for (const [name, def] of newCustCols) {
     if (!custCols.includes(name)) {
@@ -355,6 +481,9 @@ function migrateLegacyColumns(db) {
   if (!prodCols.includes('allow_negative_stock')) {
     db.exec('ALTER TABLE products ADD COLUMN allow_negative_stock INTEGER DEFAULT 0');
   }
+  if (!prodCols.includes('mrp_marginal')) {
+    db.exec("ALTER TABLE products ADD COLUMN mrp_marginal TEXT DEFAULT ''");
+  }
 
   // invoices columns
   const invCols = getTableColumns(db, 'invoices');
@@ -373,8 +502,10 @@ function migrateLegacyColumns(db) {
     ['destination', 'TEXT DEFAULT ""'],
     ['due_date', 'TEXT DEFAULT ""'],
     ['paid_amount', 'REAL DEFAULT 0'],
-    ['bill_to_address', 'TEXT DEFAULT ""'],
-    ['ship_to_address', 'TEXT DEFAULT ""'],
+    ['bill_from_address', "TEXT DEFAULT ''"],
+    ['dispatch_from_address', "TEXT DEFAULT ''"],
+    ['bill_to_address', "TEXT DEFAULT ''"],
+    ['ship_to_address', "TEXT DEFAULT ''"],
     ['ack_date', 'TEXT DEFAULT ""'],
     ['signed_invoice', 'TEXT DEFAULT ""'],
     ['signed_qr', 'TEXT DEFAULT ""'],
@@ -386,6 +517,61 @@ function migrateLegacyColumns(db) {
     ['rcm_sgst', 'REAL DEFAULT 0'],
     ['rcm_igst', 'REAL DEFAULT 0'],
     ['submission_id', "TEXT DEFAULT ''"],
+    ['tax_unit_id', 'INTEGER DEFAULT 0'],
+    ['bill_from_name', "TEXT DEFAULT ''"],
+    ['bill_from_gstin', "TEXT DEFAULT ''"],
+    ['bill_from_phone', "TEXT DEFAULT ''"],
+    ['bill_from_alt_phone', "TEXT DEFAULT ''"],
+    ['bill_from_email', "TEXT DEFAULT ''"],
+    ['bill_from_state', "TEXT DEFAULT ''"],
+    ['bill_from_state_code', 'INTEGER DEFAULT 0'],
+    ['bill_from_pincode', "TEXT DEFAULT ''"],
+    ['dispatch_same_as_bill_from', 'INTEGER DEFAULT 1'],
+    ['dispatch_from_name', "TEXT DEFAULT ''"],
+    ['dispatch_from_gstin', "TEXT DEFAULT ''"],
+    ['dispatch_from_city', "TEXT DEFAULT ''"],
+    ['dispatch_from_district', "TEXT DEFAULT ''"],
+    ['dispatch_from_state', "TEXT DEFAULT ''"],
+    ['dispatch_from_state_code', 'INTEGER DEFAULT 0'],
+    ['dispatch_from_pincode', "TEXT DEFAULT ''"],
+    ['bill_to_name', "TEXT DEFAULT ''"],
+    ['bill_to_gstin', "TEXT DEFAULT ''"],
+    ['bill_to_phone', "TEXT DEFAULT ''"],
+    ['bill_to_email', "TEXT DEFAULT ''"],
+    ['bill_to_city', "TEXT DEFAULT ''"],
+    ['bill_to_district', "TEXT DEFAULT ''"],
+    ['bill_to_state', "TEXT DEFAULT ''"],
+    ['bill_to_state_code', 'INTEGER DEFAULT 0'],
+    ['bill_to_pincode', "TEXT DEFAULT ''"],
+    ['ship_same_as_bill_to', 'INTEGER DEFAULT 1'],
+    ['ship_to_name', "TEXT DEFAULT ''"],
+    ['ship_to_gstin', "TEXT DEFAULT ''"],
+    ['ship_to_city', "TEXT DEFAULT ''"],
+    ['ship_to_district', "TEXT DEFAULT ''"],
+    ['ship_to_state', "TEXT DEFAULT ''"],
+    ['ship_to_state_code', 'INTEGER DEFAULT 0'],
+    ['ship_to_pincode', "TEXT DEFAULT ''"],
+    ['delivery_note_date', "TEXT DEFAULT ''"],
+    ['supplier_ref', "TEXT DEFAULT ''"],
+    ['supplier_ref_date', "TEXT DEFAULT ''"],
+    ['buyers_order_date', "TEXT DEFAULT ''"],
+    ['bill_of_lading_date', "TEXT DEFAULT ''"],
+    ['other_charges_label', "TEXT DEFAULT ''"],
+    ['other_charges', 'REAL DEFAULT 0'],
+    ['round_off', 'REAL DEFAULT 0'],
+    ['tax_amount_in_words', "TEXT DEFAULT ''"],
+    ['e_and_oe', 'INTEGER DEFAULT 1'],
+    ['include_eway_annexure', 'INTEGER DEFAULT 0'],
+    ['seller_bank_holder', "TEXT DEFAULT ''"],
+    ['seller_bank_name', "TEXT DEFAULT ''"],
+    ['seller_bank_account', "TEXT DEFAULT ''"],
+    ['seller_bank_branch', "TEXT DEFAULT ''"],
+    ['seller_bank_ifsc', "TEXT DEFAULT ''"],
+    ['declaration_text', "TEXT DEFAULT ''"],
+    ['authorised_signatory', "TEXT DEFAULT ''"],
+    ['signatory_designation', "TEXT DEFAULT ''"],
+    ['jurisdiction_text', "TEXT DEFAULT ''"],
+    ['computer_generated_note', "TEXT DEFAULT ''"],
   ];
   for (const [name, def] of newInvCols) {
     if (!invCols.includes(name)) {
@@ -400,10 +586,38 @@ function migrateLegacyColumns(db) {
     ['rcm_cgst', 'REAL DEFAULT 0'],
     ['rcm_sgst', 'REAL DEFAULT 0'],
     ['rcm_igst', 'REAL DEFAULT 0'],
+    ['item_notes', "TEXT DEFAULT ''"],
+    ['pack_count', "TEXT DEFAULT ''"],
+    ['pack_type', "TEXT DEFAULT ''"],
+    ['net_weight', 'REAL DEFAULT 0'],
+    ['net_weight_unit', "TEXT DEFAULT ''"],
+    ['rate_per_unit', "TEXT DEFAULT ''"],
+    ['mrp_marginal', "TEXT DEFAULT ''"],
   ];
   for (const [name, def] of newItemCols) {
     if (!itemCols.includes(name)) {
       db.exec(`ALTER TABLE invoice_items ADD COLUMN ${name} ${def}`);
+    }
+  }
+
+  // eway_bills columns
+  const ewayCols = getTableColumns(db, 'eway_bills');
+  const newEwayCols = [
+    ['generated_by', "TEXT DEFAULT ''"],
+    ['transport_mode', "TEXT DEFAULT ''"],
+    ['distance_unit', "TEXT DEFAULT 'KM'"],
+    ['supply_type', "TEXT DEFAULT ''"],
+    ['sub_supply_type', "TEXT DEFAULT ''"],
+    ['transaction_type', "TEXT DEFAULT ''"],
+    ['transport_doc_no', "TEXT DEFAULT ''"],
+    ['transport_doc_date', "TEXT DEFAULT ''"],
+    ['from_place', "TEXT DEFAULT ''"],
+    ['cewb_no', "TEXT DEFAULT ''"],
+    ['eway_qr', "TEXT DEFAULT ''"],
+  ];
+  for (const [name, def] of newEwayCols) {
+    if (!ewayCols.includes(name)) {
+      db.exec(`ALTER TABLE eway_bills ADD COLUMN ${name} ${def}`);
     }
   }
 
@@ -457,6 +671,10 @@ function createAccountingTables(db) {
       pan TEXT DEFAULT '',
       state_code INTEGER DEFAULT 0,
       address TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      district TEXT DEFAULT '',
+      state TEXT DEFAULT '',
+      pincode TEXT DEFAULT '',
       is_default INTEGER DEFAULT 0,
       is_active INTEGER DEFAULT 1,
       portal_base_url TEXT DEFAULT '',
@@ -973,6 +1191,10 @@ function migrateStatutoryAndJobs(db) {
     ['portal_sandbox', 'INTEGER DEFAULT 1'],
     ['valid_from', 'TEXT DEFAULT ""'],
     ['valid_to', 'TEXT DEFAULT ""'],
+    ['city', "TEXT DEFAULT ''"],
+    ['district', "TEXT DEFAULT ''"],
+    ['state', "TEXT DEFAULT ''"],
+    ['pincode', "TEXT DEFAULT ''"],
   ];
   for (const [name, def] of newTuCols) {
     if (!tuCols.includes(name)) {

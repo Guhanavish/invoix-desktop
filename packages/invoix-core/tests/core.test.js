@@ -213,7 +213,7 @@ test('Statutory honesty: local reference hash vs official portal issuance', () =
 
   assert.equal(ewb.ewbNo, undefined, 'EWB payload must not locally fabricate ewbNo');
   assert.equal(ewb.distance, 120);
-  assert.equal(ewb.estimatedValidity.days, 3);
+  assert.equal(ewb.estimatedValidity.days, 1);
 });
 
 test('StatutoryPortalClient: hermetic mock testing of registration and errors', async () => {
@@ -484,10 +484,10 @@ test('GSTR-2A reconciliation fuzzy matcher', () => {
 });
 
 test('E-way bill validity duration calculation and validation', () => {
-  assert.deepEqual(core.calculateValidityDuration(40), { days: 1, hours: 24 });
-  assert.deepEqual(core.calculateValidityDuration(90), { days: 2, hours: 48 });
-  assert.deepEqual(core.calculateValidityDuration(180), { days: 4, hours: 96 });
-  assert.deepEqual(core.calculateValidityDuration(350), { days: 5, hours: 120 });
+  assert.deepEqual(core.calculateValidityDuration(40), { days: 1, hours: 24, isOdc: false, kmPerDay: 200 });
+  assert.deepEqual(core.calculateValidityDuration(90), { days: 1, hours: 24, isOdc: false, kmPerDay: 200 });
+  assert.deepEqual(core.calculateValidityDuration(180), { days: 1, hours: 24, isOdc: false, kmPerDay: 200 });
+  assert.deepEqual(core.calculateValidityDuration(350), { days: 2, hours: 48, isOdc: false, kmPerDay: 200 });
 
   assert.equal(core.validateVehicleNumber('MH12AB1234').valid, true);
   assert.equal(core.validateVehicleNumber('invalid vehicle').valid, false);

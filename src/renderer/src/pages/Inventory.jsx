@@ -15,6 +15,7 @@ import FolioStrip from '../components/FolioStrip';
 import Tabs from '../components/Tabs';
 import Modal from '../components/Modal';
 import Toast from '../components/Toast';
+import { todayLocal } from '../lib/date';
 
 export default function Inventory() {
   const companyId = Number(localStorage.getItem('activeCompanyId')) || 1;
@@ -37,6 +38,7 @@ export default function Inventory() {
   // Filter states
   const [selectedProduct, setSelectedProduct] = useState('');
   const [selectedGodown, setSelectedGodown] = useState('');
+  const [stockLimit, setStockLimit] = useState(100);
 
   // Stock Journal Form
   const [sjItem, setSjItem] = useState('');
@@ -89,7 +91,7 @@ export default function Inventory() {
         companyId,
         itemId: selectedProduct ? Number(selectedProduct) : null,
         godownId: selectedGodown ? Number(selectedGodown) : null,
-        limit: 100,
+        limit: stockLimit,
       })) || [];
       setStockLedger(sl);
 
@@ -114,7 +116,7 @@ export default function Inventory() {
 
   useEffect(() => {
     loadData();
-  }, [selectedProduct, selectedGodown]);
+  }, [selectedProduct, selectedGodown, stockLimit]);
 
   const handleCreateBatch = async (e) => {
     e.preventDefault();
@@ -151,18 +153,41 @@ export default function Inventory() {
       showToast('Product, location and physical quantity are required', 'error');
       return;
     }
+    const physical = Number(sjPhysicalQty);
+    if (!Number.isFinite(physical) || physical < 0) {
+      showToast('Physical count must be zero or a positive number', 'error');
+      return;
+    }
+    const book = Number(sjBookQty);
+    const variance = physical - book;
+    const impact = Math.abs(variance) * Number(sjRate || 0);
+    const productName = products.find(p => String(p.id) === String(sjItem))?.name || `Item #${sjItem}`;
+    if (variance === 0) {
+      showToast('Physical count matches the book quantity; nothing to adjust.', 'info');
+      return;
+    }
+    const confirmed = window.confirm(
+      `Post physical stock adjustment?\n\n` +
+      `Product: ${productName}\n` +
+      `Book qty: ${book}\n` +
+      `Physical qty: ${physical}\n` +
+      `Variance: ${variance > 0 ? '+' : ''}${variance} (${variance > 0 ? 'surplus' : 'shortage'})\n` +
+      `Estimated value impact: ₹${impact.toFixed(2)}\n\n` +
+      `This posts a stock journal voucher immediately and cannot be undone from this screen.`
+    );
+    if (!confirmed) return;
     try {
       const res = await window.electronAPI.postStockJournal({
         companyId,
-        voucherDate: new Date().toISOString().slice(0, 10),
+        voucherDate: todayLocal(),
         narration: sjNarration,
         adjustments: [
           {
             itemId: Number(sjItem),
             godownId: Number(sjGodown),
             batchId: Number(sjBatch || 0),
-            physicalQty: Number(sjPhysicalQty),
-            bookQty: Number(sjBookQty),
+            physicalQty: physical,
+            bookQty: book,
             unitRate: Number(sjRate || 0),
           },
         ],
@@ -203,11 +228,23 @@ export default function Inventory() {
       showToast('Partner name required', 'error');
       return;
     }
+    const ratio = Number(newCapRatio);
+    if (!Number.isFinite(ratio) || ratio < 0 || ratio > 100) {
+      showToast('Profit sharing ratio must be between 0 and 100.', 'error');
+      return;
+    }
+    const existingRatio = capitalLedgers.reduce((sum, cl) => sum + Number(cl.profit_sharing_ratio || 0), 0);
+    if (existingRatio + ratio > 100) {
+      const proceed = window.confirm(
+        `Profit-sharing ratios would total ${(existingRatio + ratio).toFixed(2)}% (existing ${existingRatio.toFixed(2)}% + ${ratio}%), which exceeds 100%.\n\nCreate this partner anyway?`
+      );
+      if (!proceed) return;
+    }
     try {
       await window.electronAPI.createCapitalLedger({
         companyId,
         partnerName: newCapPartner,
-        profitSharingRatio: Number(newCapRatio || 0),
+        profitSharingRatio: ratio,
         openingCapital: Number(newCapOpening || 0),
       });
       showToast(`Capital ledger for ${newCapPartner} created!`);
@@ -220,6 +257,19 @@ export default function Inventory() {
   };
 
   const handleUpdateValuationPolicy = async (newMethod, newAllowNegative) => {
+    const changes = [];
+    if (newMethod !== companySettings.valuation_method) {
+      changes.push(`Valuation method: ${companySettings.valuation_method} → ${newMethod}`);
+    }
+    if (Boolean(newAllowNegative) !== Boolean(companySettings.allow_negative_stock)) {
+      changes.push(`Allow negative stock: ${companySettings.allow_negative_stock ? 'Yes' : 'No'} → ${newAllowNegative ? 'Yes' : 'No'}`);
+    }
+    if (changes.length === 0) return;
+    const confirmed = window.confirm(
+      `Apply this company-wide inventory policy change?\n\n${changes.join('\n')}\n\n` +
+      `It affects valuation and stock checks for every item and cannot be undone from this screen.`
+    );
+    if (!confirmed) return;
     try {
       await window.electronAPI.updateCompanyValuationPolicy({
         companyId,
@@ -532,6 +582,18 @@ export default function Inventory() {
               <div className="toolbar-group">
                 <span className="toolbar-label">Chronological movements</span>
                 <span className="toolbar-meta">Every posted stock movement, newest first</span>
+                {selectedProduct && (
+                  <span className="toolbar-meta">
+                    Product filter: <strong>{products.find(p => String(p.id) === String(selectedProduct))?.name || `#${selectedProduct}`}</strong>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectedProduct('')}>Clear</button>
+                  </span>
+                )}
+                {selectedGodown && (
+                  <span className="toolbar-meta">
+                    Godown filter: <strong>{godowns.find(g => String(g.id) === String(selectedGodown))?.name || `#${selectedGodown}`}</strong>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectedGodown('')}>Clear</button>
+                  </span>
+                )}
               </div>
               <span className="toolbar-meta">Showing last {stockLedger.length} rows</span>
             </div>
@@ -582,6 +644,18 @@ export default function Inventory() {
                 </table>
               </div>
             </div>
+            {stockLedger.length >= stockLimit && (
+              <div style={{ textAlign: 'center', marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setStockLimit(limit => limit + 100)}
+                  disabled={loading}
+                >
+                  Load 100 more movements
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -616,7 +690,11 @@ export default function Inventory() {
                         <tr key={cc.id}>
                           <td><span className="mono text-accent strong">{cc.code || '—'}</span></td>
                           <td>{cc.name}</td>
-                          <td><span className="badge badge-success">Active</span></td>
+                          <td>
+                            <span className={`badge ${cc.is_active ? 'badge-success' : 'badge-neutral'}`}>
+                              {cc.is_active ? 'Active' : 'Inactive'}
+                            </span>
+                          </td>
                         </tr>
                       ))
                     )}

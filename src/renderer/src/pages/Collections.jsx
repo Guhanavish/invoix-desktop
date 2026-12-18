@@ -87,7 +87,7 @@ export default function Collections() {
     let total = 0;
     for (const invoice of data?.invoices || []) {
       const paise = Math.round(Number(invoice.balance || 0) * 100);
-      sums[invoice.bucket] += paise;
+      if (sums[invoice.bucket] !== undefined) sums[invoice.bucket] += paise;
       total += paise;
     }
     return { buckets: sums, totalOutstanding: total };
@@ -105,7 +105,7 @@ export default function Collections() {
   const generateReminderText = (cust, invs) => {
     const comp = data?.company || {};
     const totalDue = invs.reduce((acc, i) => acc + (Number(i.balance) || 0), 0);
-    const invoiceList = invs.map((i) => ` • Invoice #${i.invoice_no} (${i.invoice_date}): ₹${i.balance} (Due: ${i.due_date || 'immediate'})`).join('\n');
+    const invoiceList = invs.map((i) => ` • Invoice #${i.invoice_no} (${i.invoice_date}): ${money.format(Number(i.balance) || 0)} (Due: ${i.due_date || 'immediate'})`).join('\n');
 
     const paymentDetails = comp.bank_account ? [
       'Please arrange payment to the following account.',
@@ -118,7 +118,7 @@ export default function Collections() {
 
 Greetings from ${comp.name || 'our team'}.
 
-This is a gentle payment reminder regarding outstanding balance of ₹${totalDue.toFixed(2)} for the following invoice(s):
+This is a gentle payment reminder regarding outstanding balance of ${money.format(totalDue)} for the following invoice(s):
 ${invoiceList}
 
 ${paymentDetails}
@@ -205,6 +205,7 @@ ${comp.name || 'Accounts Team'}`;
               </div>
               <div className="directory-actions">
                 <button type="button" className="btn btn-ghost btn-sm" disabled={!inv.customer_id}
+                  title={!inv.customer_id ? 'Statement needs a linked customer on this invoice' : 'Open customer statement'}
                   onClick={() => setSelectedCustomerId(inv.customer_id)}>Statement</button>
                 <button type="button" className="btn btn-accent btn-sm" onClick={() => {
                   const customer = { id: inv.customer_id, name: inv.customer_name || 'customer', phone: inv.customer_phone, email: inv.customer_email };
@@ -244,58 +245,68 @@ ${comp.name || 'Accounts Team'}`;
               ) : (
                 <div>
                   <h4 style={{ fontSize: '13px', fontWeight: 600, marginBottom: '8px' }}>Unpaid Invoices</h4>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', marginBottom: '20px' }}>
-                    <thead>
-                      <tr style={{ borderBottom: '1px solid var(--line)', backgroundColor: 'var(--paper-2)', color: 'var(--stone)' }}>
-                        <th style={{ padding: '8px' }}>Invoice No</th>
-                        <th style={{ padding: '8px' }}>Date</th>
-                        <th style={{ padding: '8px' }}>Due Date</th>
-                        <th style={{ padding: '8px', textAlign: 'right' }}>Total</th>
-                        <th style={{ padding: '8px', textAlign: 'right' }}>Paid</th>
-                        <th style={{ padding: '8px', textAlign: 'right' }}>Balance</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {customerStatement?.openInvoices?.map((i) => (
-                        <tr key={i.id} style={{ borderBottom: '1px solid var(--line)' }}>
-                          <td style={{ padding: '8px', fontFamily: 'monospace' }}>{i.invoice_no}</td>
-                          <td style={{ padding: '8px' }}>{i.invoice_date}</td>
-                          <td style={{ padding: '8px' }}>{i.due_date || '—'}</td>
-                          <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>₹{Number(i.grand_total).toFixed(2)}</td>
-                          <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>₹{Number(i.paid_amount).toFixed(2)}</td>
-                          <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: 'var(--danger)' }}>
-                            ₹{Number(i.balance).toFixed(2)}
-                          </td>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', marginBottom: '20px' }}>
+                      <thead>
+                        <tr style={{ borderBottom: '1px solid var(--line)', backgroundColor: 'var(--paper-2)', color: 'var(--stone)' }}>
+                          <th style={{ padding: '8px' }}>Invoice No</th>
+                          <th style={{ padding: '8px' }}>Date</th>
+                          <th style={{ padding: '8px' }}>Due Date</th>
+                          <th style={{ padding: '8px', textAlign: 'right' }}>Total</th>
+                          <th style={{ padding: '8px', textAlign: 'right' }}>Paid</th>
+                          <th style={{ padding: '8px', textAlign: 'right' }}>Balance</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {(customerStatement?.openInvoices || []).map((i) => (
+                          <tr key={i.id} style={{ borderBottom: '1px solid var(--line)' }}>
+                            <td style={{ padding: '8px', fontFamily: 'monospace' }}>{i.invoice_no}</td>
+                            <td style={{ padding: '8px' }}>{i.invoice_date}</td>
+                            <td style={{ padding: '8px' }}>{i.due_date || '—'}</td>
+                            <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>₹{Number(i.grand_total).toFixed(2)}</td>
+                            <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>₹{Number(i.paid_amount).toFixed(2)}</td>
+                            <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: 'var(--danger)' }}>
+                              ₹{Number(i.balance).toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                        {(customerStatement?.openInvoices || []).length === 0 && (
+                          <tr><td colSpan={6} style={{ padding: '16px', textAlign: 'center', color: 'var(--stone)' }}>No unpaid invoices.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
 
                   <h4 style={{ fontSize: '13px', fontWeight: 600, marginBottom: '8px' }}>Ledger Activity</h4>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                    <thead>
-                      <tr style={{ borderBottom: '1px solid var(--line)', backgroundColor: 'var(--paper-2)', color: 'var(--stone)' }}>
-                        <th style={{ padding: '8px' }}>Date</th>
-                        <th style={{ padding: '8px' }}>Particulars</th>
-                        <th style={{ padding: '8px', textAlign: 'right' }}>Debit (₹)</th>
-                        <th style={{ padding: '8px', textAlign: 'right' }}>Credit (₹)</th>
-                        <th style={{ padding: '8px', textAlign: 'right' }}>Balance (₹)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {customerStatement?.entries?.map((e) => (
-                        <tr key={e.id} style={{ borderBottom: '1px solid var(--line)' }}>
-                          <td style={{ padding: '8px' }}>{e.entry_date}</td>
-                          <td style={{ padding: '8px' }}>{e.particulars}</td>
-                          <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>{e.debit ? Number(e.debit).toFixed(2) : '—'}</td>
-                          <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>{e.credit ? Number(e.credit).toFixed(2) : '—'}</td>
-                          <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
-                            {Number(e.balance).toFixed(2)}
-                          </td>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                      <thead>
+                        <tr style={{ borderBottom: '1px solid var(--line)', backgroundColor: 'var(--paper-2)', color: 'var(--stone)' }}>
+                          <th style={{ padding: '8px' }}>Date</th>
+                          <th style={{ padding: '8px' }}>Particulars</th>
+                          <th style={{ padding: '8px', textAlign: 'right' }}>Debit (₹)</th>
+                          <th style={{ padding: '8px', textAlign: 'right' }}>Credit (₹)</th>
+                          <th style={{ padding: '8px', textAlign: 'right' }}>Balance (₹)</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {(customerStatement?.entries || []).map((e) => (
+                          <tr key={e.id} style={{ borderBottom: '1px solid var(--line)' }}>
+                            <td style={{ padding: '8px' }}>{e.entry_date}</td>
+                            <td style={{ padding: '8px' }}>{e.particulars}</td>
+                            <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>{e.debit ? Number(e.debit).toFixed(2) : '—'}</td>
+                            <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>{e.credit ? Number(e.credit).toFixed(2) : '—'}</td>
+                            <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
+                              {Number(e.balance).toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                        {(customerStatement?.entries || []).length === 0 && (
+                          <tr><td colSpan={5} style={{ padding: '16px', textAlign: 'center', color: 'var(--stone)' }}>No ledger activity.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
       </Modal>

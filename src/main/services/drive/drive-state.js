@@ -54,6 +54,16 @@ function defaults() {
     lastProposalCheckAt: null,
     pendingProposalCount: 0,
     connectedAt: null,
+    vaultId: null,
+    vaultLocked: false,
+    vaultSetupRequired: false,
+    catalogFileId: null,
+    catalogRevision: 0,
+    appProfile: null,
+    lastSyncedCatalog: null,
+    localDirtySinceHead: false,
+    pendingPublish: null,
+    acceptedProposalIds: [],
   };
 }
 
@@ -133,6 +143,16 @@ function sanitize(state) {
   if (merged.lastSnapshotId && typeof merged.lastSnapshotId !== 'string') merged.lastSnapshotId = null;
   merged.requireSyncKeyOnLaunch = merged.requireSyncKeyOnLaunch === true;
   merged.pendingProposalCount = Math.max(0, Number(merged.pendingProposalCount) || 0);
+  merged.vaultId = typeof merged.vaultId === 'string' && merged.vaultId ? merged.vaultId : null;
+  merged.vaultLocked = merged.vaultLocked === true;
+  merged.catalogFileId = typeof merged.catalogFileId === 'string' && merged.catalogFileId ? merged.catalogFileId : null;
+  merged.catalogRevision = Math.max(0, Number(merged.catalogRevision) || 0);
+  if (merged.appProfile && typeof merged.appProfile !== 'object') merged.appProfile = null;
+  if (merged.lastSyncedCatalog && typeof merged.lastSyncedCatalog !== 'object') merged.lastSyncedCatalog = null;
+  merged.localDirtySinceHead = merged.localDirtySinceHead === true;
+  if (merged.pendingPublish && typeof merged.pendingPublish !== 'object') merged.pendingPublish = null;
+  if (!Array.isArray(merged.acceptedProposalIds)) merged.acceptedProposalIds = [];
+  merged.acceptedProposalIds = merged.acceptedProposalIds.filter((id) => typeof id === 'string' && id).slice(-50);
   return merged;
 }
 

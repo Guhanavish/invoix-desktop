@@ -60,19 +60,7 @@ export default function InvoicePaper({ invoice, company, onPrint }) {
   const handlePrint = () => {
     if (typeof onPrint === 'function') {
       onPrint();
-      return;
     }
-    const el = ref.current;
-    if (!el) return;
-    const w = window.open('', '_blank', 'width=900,height=700');
-    if (!w) return;
-    const styles = Array.from(document.styleSheets).map((s) => {
-      try { return Array.from(s.cssRules).map((r) => r.cssText).join('\n'); } catch { return ''; }
-    }).join('\n');
-    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${invoice.invoice_no}</title><style>${styles} body{ background:#fff; color:#1a1712; } @media print { body { background:#fff; color:#1a1712; } .no-print{ display:none!important; } .invoice-paper { box-shadow: none !important; border: none !important; } tr { page-break-inside: avoid; } }</style></head><body>${el.outerHTML}</body></html>`);
-    w.document.close();
-    w.focus();
-    setTimeout(() => { w.print(); }, 400);
   };
 
   const items = invoice.items || [];
@@ -99,6 +87,8 @@ export default function InvoicePaper({ invoice, company, onPrint }) {
     ['IGST', invoice.igst_total],
     ['Cess', invoice.cess_total],
   ].filter(([, v]) => Number(v) > 0);
+  const isInterState = Number(invoice.igst_total) > 0;
+  const showCessColumn = Number(invoice.cess_total) > 0 || items.some((it) => Number(it.cess) > 0);
 
   const logoEl = theme.logoPosition !== 'none' ? (
     <div style={{ width: 36, height: 36, background: c.chipBg, borderRadius: 10, display: 'grid', placeItems: 'center', color: c.chipText, fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 13, marginBottom: 10 }}>I</div>
@@ -123,13 +113,26 @@ export default function InvoicePaper({ invoice, company, onPrint }) {
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 24, alignItems: 'flex-start' }}>
           <div>
             {theme.logoPosition === 'left' && logoEl}
-            <div style={{ fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1, color: '#1a1712' }}>{supplier.name}</div>
-            <div style={{ fontFamily: MONO, fontSize: 11, color: 'var(--stone)', marginTop: 6, lineHeight: 1.6 }}>
-              {supplier.address && <div>{supplier.address}</div>}
-              <div>{[supplier.city, supplier.pincode].filter(Boolean).join(' — ')}</div>
-              <div>GSTIN: {supplier.gstin || '—'} {supplier.state ? `· ${supplier.state} (${supplier.stateCode || ''})` : ''}</div>
-              {supplier.phone && <div>Tel: {supplier.phone}</div>}
-            </div>
+            {invoice.bill_from_address ? (
+              <div style={{ fontFamily: fontFam, fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+                <div style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.2, color: '#1a1712', marginBottom: 6 }}>
+                  {invoice.bill_from_address.split('\n')[0]}
+                </div>
+                <div style={{ fontFamily: MONO, fontSize: 11, color: 'var(--stone)', lineHeight: 1.6 }}>
+                  {invoice.bill_from_address.split('\n').slice(1).join('\n')}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div style={{ fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1, color: '#1a1712' }}>{supplier.name}</div>
+                <div style={{ fontFamily: MONO, fontSize: 11, color: 'var(--stone)', marginTop: 6, lineHeight: 1.6 }}>
+                  {supplier.address && <div>{supplier.address}</div>}
+                  <div>{[supplier.city, supplier.pincode].filter(Boolean).join(' — ')}</div>
+                  <div>GSTIN: {supplier.gstin || '—'} {supplier.state ? `· ${supplier.state} (${supplier.stateCode || ''})` : ''}</div>
+                  {supplier.phone && <div>Tel: {supplier.phone}</div>}
+                </div>
+              </>
+            )}
           </div>
           <div style={{ textAlign: 'right', minWidth: 180 }}>
             {theme.logoPosition === 'right' && (
@@ -176,10 +179,20 @@ export default function InvoicePaper({ invoice, company, onPrint }) {
       </div>
     ),
 
-    shipping: invoice.ship_to_address ? (
-      <div style={{ padding: '16px 32px', borderBottom: '1px solid var(--line)', background: c.tint }}>
-        <div style={LABEL}>Ship to</div>
-        <div style={{ fontSize: 12, marginTop: 4, whiteSpace: 'pre-wrap' }}>{invoice.ship_to_address.replace(/, /g, '\n')}</div>
+    shipping: (invoice.dispatch_from_address || invoice.ship_to_address) ? (
+      <div style={{ padding: '16px 32px', borderBottom: '1px solid var(--line)', background: c.tint, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
+        <div>
+          <div style={LABEL}>Dispatch from</div>
+          <div style={{ fontSize: 12, marginTop: 4, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+            {invoice.dispatch_from_address ? invoice.dispatch_from_address.replace(/, /g, '\n') : 'Same as Bill from'}
+          </div>
+        </div>
+        <div>
+          <div style={LABEL}>Ship to / Consignee</div>
+          <div style={{ fontSize: 12, marginTop: 4, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+            {invoice.ship_to_address ? invoice.ship_to_address.replace(/, /g, '\n') : 'Same as Bill to'}
+          </div>
+        </div>
       </div>
     ) : null,
 
@@ -225,12 +238,35 @@ export default function InvoicePaper({ invoice, company, onPrint }) {
               {taxRows.map(([k, v]) => (
                 <div key={k} style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: 'var(--stone)' }}>{k}</span><span style={{ fontFamily: MONO }}>{fmtMoney(v)}</span></div>
               ))}
+              {Number(invoice.other_charges) !== 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}><span style={{ color: 'var(--stone)' }}>{invoice.other_charges_label || 'Other charges'}</span><span style={{ fontFamily: MONO }}>{fmtMoney(invoice.other_charges)}</span></div>
+              )}
+              {Number(invoice.round_off) !== 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}><span style={{ color: 'var(--stone)' }}>Round-off</span><span style={{ fontFamily: MONO }}>{Number(invoice.round_off) > 0 ? `+${formatNum(invoice.round_off)}` : formatNum(invoice.round_off)}</span></div>
+              )}
               <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: `2px solid ${c.grandRule}`, paddingTop: 12, marginTop: 4 }}>
                 <span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 14, color: c.title }}>Grand total</span>
                 <span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 18, color: c.title }}>{fmtMoney(invoice.grand_total)}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}><span style={{ color: 'var(--stone)' }}>Paid</span><span style={{ fontFamily: MONO, color: c.ok, fontWeight: 600 }}>{fmtMoney(invoice.paid_amount)}</span></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}><span style={{ color: 'var(--stone)' }}>Balance</span><span style={{ fontFamily: MONO, fontWeight: 700, color: Number(invoice.paid_amount) >= Number(invoice.grand_total) ? c.ok : c.warn }}>{fmtMoney(Math.max(0, Number(invoice.grand_total) - Number(invoice.paid_amount)))}</span></div>
+              {(() => {
+                const balance = Number(invoice.grand_total || 0) - Number(invoice.paid_amount || 0);
+                if (balance < -0.005) {
+                  // Overpaid: show the advance instead of clamping it to zero.
+                  return (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                      <span style={{ color: 'var(--stone)' }}>Advance</span>
+                      <span style={{ fontFamily: MONO, fontWeight: 700, color: c.ok }}>{fmtMoney(Math.abs(balance))}</span>
+                    </div>
+                  );
+                }
+                return (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                    <span style={{ color: 'var(--stone)' }}>Balance</span>
+                    <span style={{ fontFamily: MONO, fontWeight: 700, color: balance > 0.005 ? c.warn : c.ok }}>{fmtMoney(balance)}</span>
+                  </div>
+                );
+              })()}
             </div>
             <div style={{ marginTop: 12, fontFamily: MONO, fontSize: 10, color: 'var(--stone-light)', textAlign: 'right' }}>Qty: {formatNum(totalQty)}</div>
           </div>
@@ -245,9 +281,71 @@ export default function InvoicePaper({ invoice, company, onPrint }) {
       </div>
     ),
 
-    tax: taxRows.length ? (
+    tax: (items.length > 0 || taxRows.length > 0) ? (
       <div style={{ padding: '16px 32px', borderTop: '1px solid var(--line)' }}>
-        <div style={{ ...LABEL, marginBottom: 6 }}>Tax breakup</div>
+        <div style={{ ...LABEL, marginBottom: 8 }}>Tax breakup</div>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, marginBottom: 12 }}>
+          <thead>
+            <tr style={{ borderBottom: `1px solid ${c.rule}`, color: c.label }}>
+              <th style={{ textAlign: 'left', padding: '6px 8px', fontFamily: MONO }}>HSN/SAC</th>
+              <th style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>Taxable Value</th>
+              {isInterState ? (
+                <>
+                  <th style={{ textAlign: 'center', padding: '6px 8px', fontFamily: MONO }}>IGST Rate</th>
+                  <th style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>IGST Amount</th>
+                </>
+              ) : (
+                <>
+                  <th style={{ textAlign: 'center', padding: '6px 8px', fontFamily: MONO }}>CGST Rate</th>
+                  <th style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>CGST Amount</th>
+                  <th style={{ textAlign: 'center', padding: '6px 8px', fontFamily: MONO }}>SGST Rate</th>
+                  <th style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>SGST Amount</th>
+                </>
+              )}
+              {showCessColumn && <th style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>Cess</th>}
+              <th style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>Total Tax</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((it, idx) => {
+              const taxable = Number(it.taxable_value) || 0;
+              const rate = Number(it.gst_rate) || 0;
+              // Stored amounts win even when they are legitimately zero;
+              // only a missing value falls back to the rate math.
+              const cgst = it.cgst != null ? Number(it.cgst) : (isInterState ? 0 : (taxable * (rate / 2)) / 100);
+              const sgst = it.sgst != null ? Number(it.sgst) : (isInterState ? 0 : (taxable * (rate / 2)) / 100);
+              const igst = it.igst != null ? Number(it.igst) : (isInterState ? (taxable * rate) / 100 : 0);
+              const cess = it.cess != null ? Number(it.cess) : 0;
+              const totalTax = (isInterState ? igst : cgst + sgst) + cess;
+              const exempt = rate === 0 && cess === 0 && !cgst && !sgst && !igst;
+              return (
+                <tr key={it.id || idx} style={{ borderBottom: '1px solid var(--line-faint)' }}>
+                  <td style={{ padding: '6px 8px', fontFamily: MONO }}>
+                    {it.hsn_code || '—'}
+                    {invoice.is_reverse_charge && <span style={{ marginLeft: 4, color: c.warn }}>RCM</span>}
+                    {exempt && <span style={{ marginLeft: 4, color: c.label }}>Exempt</span>}
+                  </td>
+                  <td style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>{formatNum(taxable)}</td>
+                  {isInterState ? (
+                    <>
+                      <td style={{ textAlign: 'center', padding: '6px 8px', fontFamily: MONO }}>{rate}%</td>
+                      <td style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>{formatNum(igst)}</td>
+                    </>
+                  ) : (
+                    <>
+                      <td style={{ textAlign: 'center', padding: '6px 8px', fontFamily: MONO }}>{rate / 2}%</td>
+                      <td style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>{formatNum(cgst)}</td>
+                      <td style={{ textAlign: 'center', padding: '6px 8px', fontFamily: MONO }}>{rate / 2}%</td>
+                      <td style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>{formatNum(sgst)}</td>
+                    </>
+                  )}
+                  {showCessColumn && <td style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO }}>{formatNum(cess)}</td>}
+                  <td style={{ textAlign: 'right', padding: '6px 8px', fontFamily: MONO, fontWeight: 600 }}>{formatNum(totalTax)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
         <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', fontSize: 12 }}>
           {taxRows.map(([k, v]) => (
             <span key={k}><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>{k} </span><b style={{ fontFamily: MONO, color: c.title }}>{fmtMoney(v)}</b></span>
@@ -256,14 +354,15 @@ export default function InvoicePaper({ invoice, company, onPrint }) {
       </div>
     ) : null,
 
-    bank: (company?.bank_name || company?.bank_account) ? (
+    bank: (!isPurchase && (invoice.seller_bank_name || invoice.seller_bank_account || company?.bank_name || company?.bank_account)) || (isPurchase && (invoice.seller_bank_name || invoice.seller_bank_account)) ? (
       <div style={{ padding: '16px 32px', borderTop: '1px solid var(--line)', background: c.tint }}>
-        <div style={{ ...LABEL, marginBottom: 6 }}>Bank details</div>
+        <div style={{ ...LABEL, marginBottom: 6 }}>Seller bank details</div>
         <div style={{ fontSize: 12, lineHeight: 1.7 }}>
-          {company.bank_name && <div><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>Bank </span>{company.bank_name}</div>}
-          {company.bank_account && <div><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>A/c </span>{company.bank_account}</div>}
-          {company.bank_branch && <div><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>Branch </span>{company.bank_branch}</div>}
-          {company.bank_ifsc && <div><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>IFSC </span>{company.bank_ifsc}</div>}
+          {(invoice.seller_bank_holder || (!isPurchase && company?.bank_account_holder)) && <div><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>A/c Holder </span>{invoice.seller_bank_holder || company?.bank_account_holder}</div>}
+          {(invoice.seller_bank_name || (!isPurchase && company?.bank_name)) && <div><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>Bank </span>{invoice.seller_bank_name || company?.bank_name}</div>}
+          {(invoice.seller_bank_account || (!isPurchase && company?.bank_account)) && <div><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>A/c </span>{invoice.seller_bank_account || company?.bank_account}</div>}
+          {(invoice.seller_bank_branch || (!isPurchase && company?.bank_branch)) && <div><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>Branch </span>{invoice.seller_bank_branch || company?.bank_branch}</div>}
+          {(invoice.seller_bank_ifsc || (!isPurchase && company?.bank_ifsc)) && <div><span style={{ color: 'var(--stone)', fontFamily: MONO, fontSize: 11 }}>IFSC </span>{invoice.seller_bank_ifsc || company?.bank_ifsc}</div>}
         </div>
       </div>
     ) : null,
@@ -271,7 +370,7 @@ export default function InvoicePaper({ invoice, company, onPrint }) {
     declaration: (
       <div style={{ padding: '14px 32px', borderTop: '1px solid var(--line)' }}>
         <div style={{ ...LABEL, marginBottom: 4 }}>Declaration</div>
-        <div style={{ fontSize: 11, lineHeight: 1.6, color: 'var(--stone)' }}>We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.</div>
+        <div style={{ fontSize: 11, lineHeight: 1.6, color: 'var(--stone)' }}>{invoice.declaration_text || company?.declaration_text || 'We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.'}</div>
       </div>
     ),
 
@@ -287,14 +386,17 @@ export default function InvoicePaper({ invoice, company, onPrint }) {
         <div style={{ padding: '18px 32px', borderTop: '1px solid var(--line)', display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', fontSize: 11 }}>
           <div style={{ fontFamily: MONO, color: 'var(--stone-light)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>{invoice.terms || theme.customTerms || ''}</div>
           <div style={{ textAlign: 'right', fontFamily: 'var(--font-display)', fontStyle: 'italic', color: 'var(--stone)', fontSize: 12 }}>
-            for {supplier.name}<br />
-            <span style={{ display: 'inline-block', marginTop: 24, borderTop: `1px solid ${c.accent}`, paddingTop: 6, fontFamily: MONO, fontStyle: 'normal', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase' }}>
+            for {invoice.bill_from_name || supplier.name}<br />
+            {(invoice.authorised_signatory || company?.authorised_signatory) && (
+              <div style={{ fontStyle: 'normal', fontWeight: 600, marginTop: 14, color: '#1a1712' }}>{invoice.authorised_signatory || company?.authorised_signatory}</div>
+            )}
+            <span style={{ display: 'inline-block', marginTop: 10, borderTop: `1px solid ${c.accent}`, paddingTop: 6, fontFamily: MONO, fontStyle: 'normal', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase' }}>
               {theme.signatureLabel || 'Authorised signatory'}
             </span>
           </div>
         </div>
         <div style={{ textAlign: 'center', padding: '10px', background: '#f8fafc', borderTop: '1px solid var(--line)', fontFamily: MONO, fontSize: 10, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--stone-light)' }}>
-          This is a computer generated invoice · Subject to {company?.city || 'local'} jurisdiction
+          {invoice.computer_generated_note || company?.computer_generated_note || 'This is a computer generated invoice'} · Subject to {invoice.jurisdiction_text || company?.jurisdiction_text || company?.city || 'local'} jurisdiction{invoice.e_and_oe !== 0 ? ' · E. & O.E.' : ''}
         </div>
       </>
     ),

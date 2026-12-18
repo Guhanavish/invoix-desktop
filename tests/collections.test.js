@@ -63,6 +63,14 @@ test('Feature J: getOpenInvoices and allocatePayment handle partial settlements 
       if (sql.includes('last_insert_rowid')) {
         return { get: () => ({ id: settlements.length }) };
       }
+      // allocatePayment verifies allocations never exceed the payment voucher.
+      if (sql.includes('FROM vouchers') && sql.includes('WHERE id = ? AND company_id = ?')) {
+        return {
+          get(id, cid) {
+            return { id, company_id: cid, amount: 100000 };
+          },
+        };
+      }
       if (sql.includes('UPDATE invoices') && sql.includes('paid_amount')) {
         return {
           run(paid, id) {
@@ -123,29 +131,29 @@ test('Feature J: getOpenInvoices and allocatePayment handle partial settlements 
 });
 
 test('Feature J: aging bucket assignment and non-negative rounding calculations', () => {
+  const { getAgingBucket } = require('../packages/invoix-core/src/reports/engine');
   const asOfDate = '2026-06-01';
   const asOfMs = new Date(asOfDate).getTime();
 
   function computeAging(dueDateStr, balance) {
     const dueMs = new Date(dueDateStr).getTime();
     const diffDays = Math.max(0, Math.floor((asOfMs - dueMs) / (1000 * 60 * 60 * 24)));
-    let bucket = '0-30';
-    if (diffDays > 90) bucket = '90+';
-    else if (diffDays > 60) bucket = '61-90';
-    else if (diffDays > 30) bucket = '31-60';
-    return { diffDays, bucket, roundedBalance: core.round2(balance) };
+    return {
+      diffDays,
+      // Assert against the same bucket function the reports use.
+      bucket: getAgingBucket(diffDays),
+      roundedBalance: core.round2(balance),
+    };
   }
 
-  // Current (due today)
   assert.equal(computeAging('2026-06-01', 123.456).bucket, '0-30');
   assert.equal(computeAging('2026-06-01', 123.456).roundedBalance, 123.46);
-
-  // 35 days overdue
   assert.equal(computeAging('2026-04-27', 500).bucket, '31-60');
-
-  // 75 days overdue
   assert.equal(computeAging('2026-03-18', 750).bucket, '61-90');
-
-  // 120 days overdue
   assert.equal(computeAging('2026-02-01', 1000).bucket, '90+');
+  assert.equal(getAgingBucket(0), '0-30');
+  assert.equal(getAgingBucket(30), '0-30');
+  assert.equal(getAgingBucket(31), '31-60');
+  assert.equal(getAgingBucket(60), '31-60');
+  assert.equal(getAgingBucket(91), '90+');
 });

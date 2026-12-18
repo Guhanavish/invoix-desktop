@@ -1,14 +1,23 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useLayoutEffect } from 'react';
 
 const ThemeCtx = createContext();
 export function useThemeMode() { return useContext(ThemeCtx); }
+
+const prefersDark = () => {
+  try {
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches || false;
+  } catch (e) {
+    return false;
+  }
+};
 
 function getInitialMode() {
   try {
     const saved = localStorage.getItem('themeMode');
     if (saved === 'dark' || saved === 'light') return saved === 'dark';
   } catch (e) {}
-  return false;
+  // No explicit choice yet: follow the OS instead of forcing light.
+  return prefersDark();
 }
 
 function applyMode(dark) {
@@ -23,8 +32,9 @@ function applyMode(dark) {
 
 export function AppThemeProvider({ children }) {
   const [darkMode, setDarkModeState] = useState(getInitialMode);
-  // Apply immediately on mount (prevents light flash) and on every change
-  useEffect(() => {
+  // useLayoutEffect applies the attribute before the first paint, so a dark
+  // user no longer sees a light flash on launch.
+  useLayoutEffect(() => {
     applyMode(darkMode);
   }, [darkMode]);
   const setDarkMode = (v) => {

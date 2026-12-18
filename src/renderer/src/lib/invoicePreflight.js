@@ -5,6 +5,29 @@
 
 export const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
+/**
+ * Inter-state decision used by the live preview.
+ * An empty place of supply means "seller state" (the backend defaults it that
+ * way), so it must preview as intra-state (CGST+SGST), not IGST.
+ */
+export function isInterStateSupply(placeOfSupply, sellerStateCode) {
+  const seller = Number(sellerStateCode) || 0;
+  if (!seller) return true; // unknown seller state: keep the conservative backend behaviour
+  const supply = Number(placeOfSupply) || seller;
+  return supply !== seller;
+}
+
+/**
+ * Quantity written to the invoice line.
+ * Explicit zero-quantity free samples stay 0; only a missing/invalid value
+ * falls back to 1 (the old `qty || 1` silently turned 0 into 1).
+ */
+export function normalizeLineQuantity(item = {}) {
+  if (item.free_sample || item.is_free_sample) return 0;
+  const parsed = parseFloat(item.quantity);
+  return Number.isNaN(parsed) ? 1 : parsed;
+}
+
 function isLeapYear(year) {
   const y = Number(year);
   return (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
@@ -71,7 +94,22 @@ export function validateInvoicePreflight({
     });
   }
 
+  // --- 3b. Place of Supply ---
+  // An empty place of supply used to silently fall through as inter-state
+  // (IGST) in the preview while the backend defaulted it to the seller state.
+  const placeOfSupply = String(invoice.place_of_supply || '').trim();
+  if (!placeOfSupply) {
+    errors.push({
+      field: 'place_of_supply',
+      message: 'Place of supply is required.',
+      fixHint: 'Select the state of supply (it defaults to your company / tax unit state).',
+    });
+  }
+
   // --- 4. Items Validation ---
+  const hasFreeSampleLine = Array.isArray(items) && items.some(
+    (it) => (it.free_sample || it.is_free_sample) && Number(it.quantity) === 0
+  );
   if (!Array.isArray(items) || items.length === 0) {
     errors.push({
       field: 'items',
@@ -90,12 +128,16 @@ export function validateInvoicePreflight({
         });
       }
 
+      // Quantity 0 is legal only for an intentional free-sample line.
       const qty = Number(it.quantity);
-      if (isNaN(qty) || qty <= 0) {
+      const isFreeSample = Boolean(it.free_sample || it.is_free_sample);
+      if (isNaN(qty) || qty < 0 || (qty === 0 && !isFreeSample)) {
         errors.push({
           field: `${fieldPrefix}_quantity`,
           message: `Line ${idx + 1}: Quantity must be greater than zero.`,
-          fixHint: 'Enter a positive quantity (e.g. 1, 2.5).',
+          fixHint: isFreeSample
+            ? 'Free samples are saved with quantity 0; a negative quantity is never valid.'
+            : 'Enter a positive quantity (e.g. 1, 2.5) or mark the line as a free sample.',
         });
       }
 
@@ -108,7 +150,8 @@ export function validateInvoicePreflight({
         });
       }
 
-      if (it.status === 'unresolved' || it.needsRate) {
+      // A line whose rate never resolved must not pass with a stale default.
+      if (it.status === 'unresolved' || it.needsRate || it.rate_source === 'unresolved' || it.lookup_error) {
         errors.push({
           field: `${fieldPrefix}_hsn`,
           message: `Line ${idx + 1}: Tax rate is unresolved for classification "${it.hsn_code || 'N/A'}".`,
@@ -125,9 +168,15 @@ export function validateInvoicePreflight({
         });
       }
 
-      // Advisory: large discount
-      const disc = Number(it.discount_percent || it.discount || 0);
-      if (disc > 50) {
+      // Discount bounds: >100% would invert the line total.
+      const disc = Number(it.discount_percent ?? it.discount ?? 0);
+      if (!isNaN(disc) && (disc < 0 || disc > 100)) {
+        errors.push({
+          field: `${fieldPrefix}_discount`,
+          message: `Line ${idx + 1}: Discount must be between 0 and 100%.`,
+          fixHint: 'Enter a discount percentage from 0 to 100.',
+        });
+      } else if (disc > 50) {
         warnings.push({
           field: `${fieldPrefix}_discount`,
           message: `Line ${idx + 1}: Discount exceeds 50%.`,
@@ -174,6 +223,16 @@ export function validateInvoicePreflight({
       field: 'vehicle_no',
       message: 'Invoice total is ₹50,000 or greater with no vehicle or e-way bill reference.',
       fixHint: 'Transporting goods of value ≥ ₹50,000 usually requires an E-way Bill.',
+    });
+  }
+
+  // --- 7b. Non-positive / inverted totals ---
+  const hasGrandTotal = invoice.grand_total !== undefined && invoice.grand_total !== null && invoice.grand_total !== '';
+  if (hasGrandTotal && (grandTotal < 0 || (grandTotal === 0 && !hasFreeSampleLine))) {
+    errors.push({
+      field: 'grand_total',
+      message: 'Invoice total must be greater than zero.',
+      fixHint: 'Check line quantities, rates and discounts (a discount above 100% inverts a line).',
     });
   }
 

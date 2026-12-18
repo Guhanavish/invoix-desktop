@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Menu, Building2, Search, Sun, Moon, Globe, ChevronDown } from 'lucide-react';
 import { useThemeMode } from '../contexts/ThemeContext';
@@ -13,7 +13,31 @@ export default function Header({ onMenuClick, sidebarOpen = true }) {
   const [health, setHealth] = useState(null);
   const [pendingProposalsCount, setPendingProposalsCount] = useState(0);
   const [proposalModalOpen, setProposalModalOpen] = useState(false);
+  const previousPendingRef = useRef(null);
+  const proposalModalOpenRef = useRef(false);
+  proposalModalOpenRef.current = proposalModalOpen;
   const { darkMode, toggleDarkMode } = useThemeMode() || {};
+
+  const loadProposals = useCallback(async () => {
+    try {
+      if (!window.electronAPI?.driveListProposals) return;
+      const res = await window.electronAPI.driveListProposals();
+      if (res?.success) {
+        const pending = (res.proposals || []).filter((p) => p.status === 'pending');
+        setPendingProposalsCount(pending.length);
+        // A newly arrived web proposal asks the user to review it, but a
+        // pre-existing backlog at startup only shows the badge.
+        if (
+          previousPendingRef.current !== null &&
+          pending.length > previousPendingRef.current &&
+          !proposalModalOpenRef.current
+        ) {
+          setProposalModalOpen(true);
+        }
+        previousPendingRef.current = pending.length;
+      }
+    } catch (e) {}
+  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -21,8 +45,12 @@ export default function Header({ onMenuClick, sidebarOpen = true }) {
       if (!storedId) {
         setCompany(null);
       } else {
-        const c = await window.electronAPI?.getCompany(storedId);
-        setCompany(c || null);
+        try {
+          const c = await window.electronAPI?.getCompany(storedId);
+          setCompany(c || null);
+        } catch (e) {
+          setCompany(null);
+        }
       }
       try {
         if (window.electronAPI?.getBackupHealth) {
@@ -30,21 +58,12 @@ export default function Header({ onMenuClick, sidebarOpen = true }) {
           setHealth(h || null);
         }
       } catch (e) {}
-
-      try {
-        if (window.electronAPI?.driveListProposals) {
-          const res = await window.electronAPI.driveListProposals();
-          if (res?.success) {
-            const pending = (res.proposals || []).filter((p) => p.status === 'pending');
-            setPendingProposalsCount(pending.length);
-          }
-        }
-      } catch (e) {}
+      await loadProposals();
     };
     load();
     const id = setInterval(load, 8000);
     return () => clearInterval(id);
-  }, []);
+  }, [loadProposals]);
 
   const dotColor = health?.status === 'green'
     ? 'var(--success)'
@@ -112,9 +131,14 @@ export default function Header({ onMenuClick, sidebarOpen = true }) {
 
         <ProposalReviewModal
           open={proposalModalOpen}
-          onClose={() => setProposalModalOpen(false)}
+          onClose={() => {
+            setProposalModalOpen(false);
+            // A rejected proposal is also resolved: recount instead of
+            // decrementing only on accept.
+            loadProposals();
+          }}
           onApplied={() => {
-            setPendingProposalsCount((c) => Math.max(0, c - 1));
+            loadProposals();
           }}
         />
 

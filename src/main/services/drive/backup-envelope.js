@@ -29,6 +29,7 @@ const scrypt = promisify(crypto.scrypt);
 
 const MAGIC_V1 = Buffer.from('INVOIXBAK1', 'ascii');
 const MAGIC_V2 = Buffer.from('INVOIXBAK2', 'ascii');
+const MAGIC_CAT_V2 = Buffer.from('INVOIXCAT2', 'ascii');
 const MAGIC = MAGIC_V1;
 const MAGIC_TEXT = MAGIC_V1.toString('ascii');
 const FORMAT_VERSION_V1 = 1;
@@ -413,11 +414,120 @@ function isV2Envelope(envelope) {
   );
 }
 
+function isCatalogEnvelope(envelope) {
+  return (
+    Buffer.isBuffer(envelope) &&
+    envelope.length >= MAGIC_CAT_V2.length &&
+    envelope.subarray(0, MAGIC_CAT_V2.length).equals(MAGIC_CAT_V2)
+  );
+}
+
+async function sealCatalog({ catalog, key, meta = {} } = {}) {
+  validateSyncKey(key);
+  const payloadText = typeof catalog === 'string' ? catalog : JSON.stringify(catalog);
+  const plaintext = Buffer.from(payloadText, 'utf8');
+  if (!plaintext.length) {
+    throw envelopeError('E_CATALOG_FORMAT', 'There is no catalog data to seal.');
+  }
+  const iv = crypto.randomBytes(IV_LENGTH);
+  const headerBytes = Buffer.from(
+    JSON.stringify({
+      v: FORMAT_VERSION_V2,
+      alg: 'AES-256-GCM',
+      payload: 'catalog',
+      keyId: syncKeyId(key),
+      keyFingerprint: syncKeyFingerprint(key),
+      iv: iv.toString('base64'),
+      vaultId: String((catalog && catalog.vaultId) || meta.vaultId || ''),
+      revision: Number((catalog && catalog.revision) || meta.revision || 1),
+      updatedAt: String((catalog && catalog.updatedAt) || meta.updatedAt || new Date().toISOString()),
+    }),
+    'utf8'
+  );
+  return frame(MAGIC_CAT_V2, headerBytes, iv, key, plaintext);
+}
+
+function parseCatalogEnvelope(envelope) {
+  if (!Buffer.isBuffer(envelope) || envelope.length < MAGIC_CAT_V2.length + 4 + TAG_LENGTH + 2) {
+    throw envelopeError('E_CATALOG_FORMAT', 'The catalog file is invalid or truncated.');
+  }
+  if (!isCatalogEnvelope(envelope)) {
+    throw envelopeError('E_CATALOG_FORMAT', 'This file is not an Invoix encrypted catalog.');
+  }
+  const headerLength = envelope.readUInt32BE(MAGIC_CAT_V2.length);
+  if (headerLength < 2 || headerLength > MAX_HEADER_LENGTH) {
+    throw envelopeError('E_CATALOG_FORMAT', 'The catalog header is invalid.');
+  }
+  const headerStart = MAGIC_CAT_V2.length + 4;
+  const headerEnd = headerStart + headerLength;
+  const tagEnd = headerEnd + TAG_LENGTH;
+  if (envelope.length <= tagEnd) {
+    throw envelopeError('E_CATALOG_FORMAT', 'The catalog file is truncated.');
+  }
+  let header;
+  try {
+    header = JSON.parse(envelope.subarray(headerStart, headerEnd).toString('utf8'));
+  } catch (e) {
+    throw envelopeError('E_CATALOG_FORMAT', 'The catalog header could not be read.');
+  }
+  if (!header || header.v !== FORMAT_VERSION_V2 || header.alg !== 'AES-256-GCM' || header.payload !== 'catalog') {
+    throw envelopeError('E_CATALOG_FORMAT', 'This catalog was created by an unsupported version of Invoix.');
+  }
+  if (typeof header.keyId !== 'string' || !/^[0-9a-f]{16}$/i.test(header.keyId)) {
+    throw envelopeError('E_CATALOG_FORMAT', 'The catalog header has an invalid key id.');
+  }
+  if (typeof header.keyFingerprint !== 'string' || !/^[0-9a-f]{8}$/i.test(header.keyFingerprint)) {
+    throw envelopeError('E_CATALOG_FORMAT', 'The catalog header has an invalid key fingerprint.');
+  }
+  return {
+    version: header.v,
+    header,
+    iv: decodeBase64(header.iv, IV_LENGTH, 'initialisation vector'),
+    tag: envelope.subarray(headerEnd, tagEnd),
+    ciphertext: envelope.subarray(tagEnd),
+    aad: envelope.subarray(0, headerEnd),
+  };
+}
+
+async function openCatalog({ envelope, key } = {}) {
+  const parsed = parseCatalogEnvelope(envelope);
+  if (!key) {
+    throw envelopeError('E_BACKUP_KEY_REQUIRED', 'Enter your Invoix sync key to unlock the catalog.');
+  }
+  validateSyncKey(key);
+  if (
+    syncKeyId(key) !== String(parsed.header.keyId).toLowerCase() ||
+    syncKeyFingerprint(key) !== String(parsed.header.keyFingerprint).toLowerCase()
+  ) {
+    throw envelopeError(
+      'E_BACKUP_WRONG_KEY',
+      'This catalog was encrypted with a different sync key.'
+    );
+  }
+  let plaintext;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, parsed.iv);
+    decipher.setAAD(parsed.aad);
+    decipher.setAuthTag(parsed.tag);
+    plaintext = Buffer.concat([decipher.update(parsed.ciphertext), decipher.final()]);
+  } catch (e) {
+    throw envelopeError('E_BACKUP_AUTH', 'Wrong sync key, or the catalog file is corrupted.');
+  }
+  let catalog;
+  try {
+    catalog = JSON.parse(plaintext.toString('utf8'));
+  } catch (e) {
+    throw envelopeError('E_CATALOG_FORMAT', 'The decrypted catalog JSON could not be parsed.');
+  }
+  return { catalog, header: parsed.header };
+}
+
 module.exports = {
   MAGIC,
   MAGIC_TEXT,
   MAGIC_V1,
   MAGIC_V2,
+  MAGIC_CAT_V2,
   FORMAT_VERSION,
   FORMAT_VERSION_V1,
   FORMAT_VERSION_V2,
@@ -432,9 +542,13 @@ module.exports = {
   sealBackupWithKey,
   openBackup,
   openBackupWithKey,
+  sealCatalog,
+  openCatalog,
   parseEnvelope,
+  parseCatalogEnvelope,
   isSqliteBuffer,
   isV2Envelope,
+  isCatalogEnvelope,
   normalizePassphrase,
   validatePassphraseForSeal,
   validateSyncKey,

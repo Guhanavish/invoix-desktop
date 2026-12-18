@@ -14,7 +14,10 @@ import {
   Building2,
   MapPin,
   Loader2,
+  AlertTriangle,
+  ArrowRight,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import FolioStrip from '../components/FolioStrip';
 import Toast from '../components/Toast';
@@ -22,8 +25,10 @@ import EmptyState from '../components/EmptyState';
 
 export default function Approvals() {
   const [approvals, setApprovals] = useState(null);
+  const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState('');
   const [toast, setToast] = useState(null);
+  const navigate = useNavigate();
 
   const showToast = (message, severity = 'success') => {
     setToast({ message, severity });
@@ -32,12 +37,14 @@ export default function Approvals() {
 
   const load = useCallback(async () => {
     setBusy('_load');
+    setLoadError('');
     try {
       const list = await window.electronAPI?.getApprovals();
-      setApprovals(list || []);
+      setApprovals(Array.isArray(list) ? list : []);
     } catch (e) {
-      setApprovals([]);
-      showToast(e.message || 'Failed to load approvals', 'error');
+      // Keep the previous list (if any) and surface the failure instead of
+      // pretending there is nothing pending.
+      setLoadError(e.message || 'Failed to load approvals');
     } finally {
       setBusy('');
     }
@@ -49,10 +56,11 @@ export default function Approvals() {
     setBusy(id);
     try {
       const res = await window.electronAPI?.approveApproval(id);
-      if (res && res.status === 'approved') {
+      const approved = res && (res.status === 'approved' || res.success === true);
+      if (approved) {
         showToast('Approved — changes synced to the web portal');
       } else {
-        showToast('Approved');
+        showToast((res && (res.error || res.message)) || 'Approve did not complete', 'error');
       }
     } catch (e) {
       showToast(e.message || 'Approve failed', 'error');
@@ -65,8 +73,12 @@ export default function Approvals() {
   const handleReject = async (id) => {
     setBusy(id);
     try {
-      await window.electronAPI?.rejectApproval(id);
-      showToast('Rejected');
+      const res = await window.electronAPI?.rejectApproval(id);
+      if (res && res.success === false) {
+        showToast(res.error || 'Reject did not complete', 'error');
+      } else {
+        showToast('Rejected');
+      }
     } catch (e) {
       showToast(e.message || 'Reject failed', 'error');
     } finally {
@@ -80,7 +92,7 @@ export default function Approvals() {
       <PageHeader
         icon={ShieldCheck}
         title="Approvals"
-        badge={approvals ? <span className="badge badge-neutral">{approvals.length} pending</span> : null}
+        badge={approvals && approvals.length > 0 ? <span className="badge badge-neutral">{approvals.length} pending</span> : <span className="badge badge-neutral">Retired</span>}
         subtitle="Profile changes requested from the web portal are reviewed and applied here."
         actions={
           <button type="button" className="btn btn-ghost btn-sm" onClick={load} disabled={busy === '_load'}>
@@ -138,22 +150,38 @@ export default function Approvals() {
       <div className="alert alert-info">
         <ShieldCheck size={16} />
         <div>
-          Profile changes requested from the web appear here. <strong>Approve</strong> to apply them to the website and
-          sync them to this app, or <strong>Reject</strong> to discard. Email changes require re-verification.
+          Hosted profile approvals are retired. Web portal edits now travel end-to-end encrypted through your own Google Drive folder. Review them in the Backup &amp; Recovery Centre.
         </div>
       </div>
 
-      {approvals === null ? (
+      {loadError ? (
+        <div className="card card-pad" role="alert">
+          <div className="row" style={{ gap: 8, color: 'var(--danger)', fontWeight: 600, marginBottom: 6 }}>
+            <AlertTriangle size={16} /> Could not load approvals
+          </div>
+          <p className="small text-muted" style={{ marginTop: 0 }}>{loadError}</p>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={load} disabled={busy === '_load'}>
+            <RefreshCw size={14} className={busy === '_load' ? 'spin' : ''} /> Retry
+          </button>
+        </div>
+      ) : approvals === null ? (
         <div className="empty-state" aria-busy="true">
           <Loader2 size={24} className="spin" />
           <div className="empty-title">Loading approvals…</div>
         </div>
       ) : approvals.length === 0 ? (
-        <EmptyState
-          icon={Clock}
-          title="No pending approvals"
-          subtitle="When you edit your profile on the website, the request appears here for verification."
-        />
+        <div className="stack">
+          <EmptyState
+            icon={Clock}
+            title="No pending approvals"
+            subtitle="Hosted profile approvals are retired. Review encrypted web edits in the Backup & Recovery Centre instead."
+          />
+          <div style={{ display: 'flex', justifyContent: 'center' }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('/backup-centre')}>
+              Open Backup Centre <ArrowRight size={14} />
+            </button>
+          </div>
+        </div>
       ) : (
         <div className="stack">
           {approvals.map((approval) => (

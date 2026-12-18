@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Globe, Key, Webhook, Shield, Bell, Send, Copy, Check,
+  Globe, Key, Webhook, Shield, Bell, Send, Copy,
   ExternalLink, AlertTriangle, CheckCircle, RefreshCw, Plus, Trash2, Clock
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
@@ -39,6 +39,7 @@ export default function Platform() {
   const [webhooks, setWebhooks] = useState([]);
   const [webhookDeliveries, setWebhookDeliveries] = useState([]);
   const [webhookModalOpen, setWebhookModalOpen] = useState(false);
+  const [webhookDeleteTarget, setWebhookDeleteTarget] = useState(null);
   const [webhookForm, setWebhookForm] = useState({
     targetUrl: '',
     events: ['invoice.created', 'payment.received']
@@ -50,18 +51,21 @@ export default function Platform() {
   // --- Messaging & Notifications State ---
   const [notifications, setNotifications] = useState([]);
   const [messageLogs, setMessageLogs] = useState([]);
+  const [companyName, setCompanyName] = useState('');
   const [msgForm, setMsgForm] = useState({
     channel: 'whatsapp',
     template: 'invoice_dispatch',
+    invoiceId: '',
     recipient: '',
-    invoiceNo: '',
-    customerName: '',
-    amount: ''
   });
+  const [msgPreview, setMsgPreview] = useState(null);
+  const [linkBusy, setLinkBusy] = useState(false);
   const [isQuiet, setIsQuiet] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   // Load all platform data
   const loadData = useCallback(async () => {
+    setLoadError('');
     try {
       if (window.electronAPI) {
         // Payment Links
@@ -91,9 +95,12 @@ export default function Platform() {
         setNotifications(notifs || []);
         const logs = await window.electronAPI.getMessageLogs?.(companyId, 25);
         setMessageLogs(logs || []);
+        const company = await window.electronAPI.getCompany?.(companyId);
+        setCompanyName(company?.name || '');
       }
     } catch (e) {
       console.error('Failed to load platform data:', e);
+      setLoadError(e.message || 'Could not load platform data.');
     }
   }, [companyId]);
 
@@ -119,6 +126,10 @@ export default function Platform() {
         kind: linkForm.kind,
         expiresAt: linkForm.expiresAt || null
       });
+      if (!res?.token) {
+        showToast(res?.error || 'Could not create the payment link', true);
+        return;
+      }
       showToast(`Payment link created: /pay/${res.token.slice(0, 8)}...`);
       setLinkModalOpen(false);
       setLinkForm({ invoiceId: '', amount: '', kind: 'PAYMENT', expiresAt: '' });
@@ -141,6 +152,10 @@ export default function Platform() {
         name: keyForm.name,
         scopes: keyForm.scopes
       });
+      if (!res?.apiKey) {
+        showToast(res?.error || 'Could not generate the API key', true);
+        return;
+      }
       setNewlyCreatedKey(res.apiKey);
       setKeyModalOpen(false);
       setKeyForm({ name: '', scopes: ['*'] });
@@ -164,6 +179,18 @@ export default function Platform() {
   };
 
   // --- Webhook Actions ---
+  const handleDeleteWebhook = async () => {
+    if (!webhookDeleteTarget) return;
+    try {
+      await window.electronAPI?.deleteWebhook?.(webhookDeleteTarget.id, companyId);
+      showToast('Webhook endpoint deleted');
+      setWebhookDeleteTarget(null);
+      loadData();
+    } catch (err) {
+      showToast(err.message || 'Could not delete the webhook endpoint.', true);
+    }
+  };
+
   const handleCreateWebhook = async (e) => {
     e.preventDefault();
     if (!webhookForm.targetUrl) {
@@ -186,30 +213,131 @@ export default function Platform() {
   };
 
   // --- Messaging Actions ---
-  const handleSendMessage = async (e) => {
-    e.preventDefault();
+  // Mirrors MESSAGE_TEMPLATES in packages/invoix-core/src/accounting/messaging.js.
+  // This screen only renders a preview: no messaging provider is wired up, so
+  // nothing is sent and nothing is logged as SENT.
+  const MESSAGE_TEMPLATE_TEXT = {
+    invoice_dispatch:
+      'Hello {{customer_name}}, your invoice {{invoice_no}} for ₹{{grand_total}} has been generated. Due date: {{due_date}}. View and pay online: {{payment_url}}',
+    payment_receipt:
+      'Thank you {{customer_name}}! We have received your payment of ₹{{amount}} (Ref: {{payment_ref}}). Receipt No: {{receipt_no}}.',
+    payment_reminder:
+      'Dear {{customer_name}}, invoice {{invoice_no}} is overdue by {{overdue_days}} days. Balance due: ₹{{amount_due}}. Please settle here: {{payment_url}}',
+    daily_summary:
+      "📊 Daily Summary for {{company_name}}:\nToday's Sales: ₹{{today_sales}}\nOutstanding Receivables: ₹{{outstanding_total}}\nOverdue Invoices: {{overdue_count}}",
+  };
+
+  const formatInr = (value) => Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+  const selectedMsgInvoice = invoicesList.find((inv) => String(inv.id) === String(msgForm.invoiceId)) || null;
+  const selectedMsgLink = selectedMsgInvoice
+    ? paymentLinks.find((link) => Number(link.invoice_id) === Number(selectedMsgInvoice.id))
+    : null;
+
+  const buildMessageVars = () => {
+    if (msgForm.template === 'daily_summary') {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const todaySales = invoicesList
+        .filter((inv) => String(inv.invoice_date || '').slice(0, 10) === todayStr)
+        .reduce((sum, inv) => sum + Number(inv.grand_total || 0), 0);
+      const outstanding = invoicesList.reduce(
+        (sum, inv) => sum + Math.max(0, Number(inv.grand_total || 0) - Number(inv.paid_amount || 0)),
+        0
+      );
+      const overdueCount = invoicesList.filter(
+        (inv) =>
+          inv.due_date &&
+          new Date(inv.due_date).getTime() < Date.now() &&
+          Number(inv.grand_total || 0) > Number(inv.paid_amount || 0)
+      ).length;
+      return {
+        company_name: companyName || 'your company',
+        today_sales: formatInr(todaySales),
+        outstanding_total: formatInr(outstanding),
+        overdue_count: String(overdueCount),
+      };
+    }
+    const invoice = selectedMsgInvoice;
+    const dueDate = invoice?.due_date || invoice?.invoice_date || '';
+    const dueMs = dueDate ? new Date(dueDate).getTime() : NaN;
+    const overdueDays = Number.isFinite(dueMs) ? Math.max(0, Math.floor((Date.now() - dueMs) / 86400000)) : '';
+    const balance = Math.max(0, Number(invoice?.grand_total || 0) - Number(invoice?.paid_amount || 0));
+    return {
+      customer_name: invoice?.customer_name || 'Customer',
+      invoice_no: invoice?.invoice_no || '',
+      grand_total: formatInr(invoice?.grand_total),
+      amount: formatInr(msgForm.template === 'payment_reminder' ? balance : invoice?.grand_total),
+      amount_due: formatInr(balance),
+      due_date: dueDate || 'not set',
+      overdue_days: String(overdueDays),
+      payment_url: selectedMsgLink?.token
+        ? `https://invoix.app/pay/${selectedMsgLink.token}`
+        : 'not available — create a payment link first',
+      // There is no payment/receipt picker on this screen, so these stay
+      // explicit rather than invented.
+      payment_ref: 'not recorded',
+      receipt_no: 'not recorded',
+    };
+  };
+
+  const handleInvoicePick = async (value) => {
+    const invoice = invoicesList.find((inv) => String(inv.id) === value);
+    let customer = null;
+    if (invoice?.customer_id) {
+      try {
+        customer = await window.electronAPI?.getCustomer?.(invoice.customer_id);
+      } catch (err) {}
+    }
+    setMsgForm((current) => ({
+      ...current,
+      invoiceId: value,
+      recipient: customer?.phone || customer?.email || current.recipient,
+    }));
+  };
+
+  const handleCreateLinkForInvoice = async () => {
+    if (!selectedMsgInvoice) return;
+    setLinkBusy(true);
     try {
-      const res = await window.electronAPI?.sendMessage?.({
+      const res = await window.electronAPI?.createPaymentLink?.({
         companyId,
-        channel: msgForm.channel,
-        recipient: msgForm.recipient,
-        template: msgForm.template,
-        vars: {
-          customer_name: msgForm.customerName,
-          invoice_no: msgForm.invoiceNo,
-          grand_total: msgForm.amount,
-          amount: msgForm.amount,
-          due_date: '2026-11-01',
-          payment_url: `https://invoix.app/pay/sim_${Date.now()}`
-        }
+        invoiceId: Number(selectedMsgInvoice.id),
+        kind: 'PAYMENT',
       });
-      if (res.success) {
-        showToast(`Message dispatched via ${msgForm.channel.toUpperCase()} (Ref: ${res.providerRef})`);
-        loadData();
+      if (res?.token) {
+        showToast('Payment link created for this invoice');
+        await loadData();
+      } else {
+        showToast(res?.error || 'Could not create a payment link', true);
       }
     } catch (err) {
       showToast(err.message, true);
+    } finally {
+      setLinkBusy(false);
     }
+  };
+
+  const handleSendMessage = async (e) => {
+    e.preventDefault();
+    if (!msgForm.recipient.trim()) {
+      showToast('Recipient is required', true);
+      return;
+    }
+    if (msgForm.template !== 'daily_summary' && !selectedMsgInvoice) {
+      showToast('Pick an invoice so the message uses real data', true);
+      return;
+    }
+    const template = MESSAGE_TEMPLATE_TEXT[msgForm.template];
+    if (!template) {
+      showToast('Unknown message template', true);
+      return;
+    }
+    const vars = buildMessageVars();
+    const text = Object.entries(vars).reduce(
+      (out, [key, value]) => out.replace(new RegExp(`{{\\s*${key}\\s*}}`, 'g'), String(value ?? '')),
+      template
+    );
+    setMsgPreview({ text, channel: msgForm.channel, recipient: msgForm.recipient });
   };
 
   const handleGenerateAlerts = async () => {
@@ -226,12 +354,19 @@ export default function Platform() {
     try {
       await window.electronAPI?.markNotificationRead?.(id);
       loadData();
-    } catch (err) {}
+    } catch (err) {
+      showToast(err.message || 'Could not mark the alert as read', true);
+    }
   };
 
-  const copyText = (txt) => {
-    navigator.clipboard?.writeText(txt);
-    showToast('Copied to clipboard!');
+  const copyText = async (txt) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard is not available');
+      await navigator.clipboard.writeText(txt);
+      showToast('Copied to clipboard!');
+    } catch (err) {
+      showToast(`Could not copy: ${err.message}`, true);
+    }
   };
 
   return (
@@ -249,6 +384,16 @@ export default function Platform() {
       />
 
       <Toast message={toast?.msg} type={toast?.isErr ? 'error' : 'success'} />
+
+      {loadError && (
+        <div className="alert alert-warn" role="alert" style={{ marginBottom: 16 }}>
+          <AlertTriangle size={15} />
+          <span style={{ flex: 1 }}>Could not load platform data: {loadError}</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={loadData}>
+            <RefreshCw size={13} /> Retry
+          </button>
+        </div>
+      )}
 
       <FolioStrip
         items={[
@@ -513,14 +658,45 @@ export default function Platform() {
                       <td colSpan={4} className="tbl-empty">No webhooks configured yet.</td>
                     </tr>
                   ) : (
-                    webhooks.map((hook) => (
-                      <tr key={hook.id}>
-                        <td className="mono">{hook.url}</td>
-                        <td>{Array.isArray(hook.events) ? hook.events.join(', ') : hook.events || 'all'}</td>
-                        <td><span className="badge badge-success">Active</span></td>
-                        <td className="mono small text-muted">whsec_{hook.secret?.slice(0, 10)}…</td>
-                      </tr>
-                    ))
+                    webhooks.map((hook) => {
+                      let events = [];
+                      try {
+                        const parsed = JSON.parse(hook.events_json || '[]');
+                        events = Array.isArray(parsed) ? parsed : [];
+                      } catch (err) {
+                        events = [];
+                      }
+                      const lastDelivery = webhookDeliveries.find((d) => Number(d.endpoint_id) === Number(hook.id));
+                      const enabled = hook.is_active !== 0;
+                      return (
+                        <tr key={hook.id}>
+                          <td className="mono">{hook.url}</td>
+                          <td>{events.length > 0 ? events.join(', ') : '—'}</td>
+                          <td>
+                            <span className={`badge ${enabled ? 'badge-success' : 'badge-neutral'}`}>
+                              {enabled ? 'Enabled' : 'Disabled'}
+                            </span>
+                            <div className="small text-muted" style={{ marginTop: 2 }}>
+                              {lastDelivery
+                                ? `Last delivery: ${lastDelivery.status || 'unknown'}${lastDelivery.status_code ? ` (HTTP ${lastDelivery.status_code})` : ''}`
+                                : 'No deliveries yet'}
+                            </div>
+                          </td>
+                          <td className="mono small text-muted">
+                            {hook.secret ? `whsec_${hook.secret.slice(0, 10)}…` : '—'}
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ color: 'var(--danger)', marginLeft: 8 }}
+                              aria-label={`Delete webhook ${hook.url}`}
+                              onClick={() => setWebhookDeleteTarget(hook)}
+                            >
+                              <Trash2 size={13} /> Delete
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -550,14 +726,14 @@ export default function Platform() {
                   ) : (
                     webhookDeliveries.map((delivery) => (
                       <tr key={delivery.id}>
-                        <td className="strong">{delivery.event_type}</td>
+                        <td className="strong">{delivery.event_type || delivery.event || '—'}</td>
                         <td>
-                          <span className={`badge ${delivery.status === 'DELIVERED' ? 'badge-success' : 'badge-danger'}`}>
-                            {delivery.status}
+                          <span className={`badge ${delivery.status === 'DELIVERED' ? 'badge-success' : delivery.status === 'FAILED' ? 'badge-danger' : 'badge-neutral'}`}>
+                            {delivery.status || 'unknown'}
                           </span>
                         </td>
-                        <td className="num mono">{delivery.status_code || 200}</td>
-                        <td className="small text-muted">{delivery.delivered_at || delivery.created_at}</td>
+                        <td className="num mono">{delivery.status_code ?? '—'}</td>
+                        <td className="small text-muted">{delivery.delivered_at || delivery.created_at || '—'}</td>
                       </tr>
                     ))
                   )}
@@ -568,76 +744,90 @@ export default function Platform() {
         </div>
       )}
 
-      {activeTab === 'roles' && (
-        <div className="stack">
-          <div className="section-head">
-            <div>
-              <h2 className="section-title">Roles &amp; Permissions Matrix</h2>
-              <p className="section-sub">
-                Enforced across desktop IPC operations and web portal endpoints.
-              </p>
+      {activeTab === 'roles' && (() => {
+        const roleNames = roleMatrix?.roles ? Object.values(roleMatrix.roles) : [];
+        const permissionMatrix = roleMatrix?.matrix || {};
+        const descriptionOf = {
+          'vouchers.read': 'View Day Book & Vouchers',
+          'vouchers.write': 'Create / Cancel Vouchers',
+          'reports.read': 'Run P&L, Trial Balance, GSTR',
+          'masters.read': 'Read Ledgers & Cost Centres',
+          'masters.write': 'Create Ledgers & Cost Centres',
+          'settlements.write': 'Allocate Payments to Bills',
+          'invoices.read': 'Read Sales Invoices',
+          'invoices.write': 'Create / Update Sales Invoices',
+          'audit.read': 'Access Full Audit Log & Trail',
+          'settings.write': 'Company & Security Settings',
+          'customers.read': 'Read Customers',
+          'customers.write': 'Create / Update Customers',
+          'products.read': 'Read Products',
+          'products.write': 'Create / Update Products',
+          'inventory.read': 'Read Inventory',
+          'inventory.write': 'Adjust Inventory',
+        };
+        const scopes = Array.from(new Set(Object.values(permissionMatrix).flat().filter((p) => p !== '*'))).sort();
+        const allows = (role, scope) => {
+          const perms = permissionMatrix[role] || [];
+          if (perms.includes('*') || perms.includes(scope)) return true;
+          const [resource, action] = scope.split('.');
+          return Boolean((action && perms.includes(`*.${action}`)) || (resource && perms.includes(`${resource}.*`)));
+        };
+        return (
+          <div className="stack">
+            <div className="section-head">
+              <div>
+                <h2 className="section-title">Roles &amp; Permissions Matrix</h2>
+                <p className="section-sub">
+                  Read live from the app&apos;s permission service (core defaults). Per-install overrides in the
+                  role_permissions table may differ.
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="table-card">
-            <div className="table-wrap">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>Permission Scope</th>
-                    <th className="center">Owner</th>
-                    <th className="center">Accountant</th>
-                    <th className="center">Sales</th>
-                    <th className="center">Viewer</th>
-                    <th className="center">Auditor</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[
-                    { scope: 'vouchers.read', desc: 'View Day Book & Vouchers' },
-                    { scope: 'vouchers.write', desc: 'Create / Cancel Vouchers' },
-                    { scope: 'reports.read', desc: 'Run P&L, Trial Balance, GSTR' },
-                    { scope: 'masters.write', desc: 'Create Ledgers & Cost Centres' },
-                    { scope: 'settlements.write', desc: 'Allocate Payments to Bills' },
-                    { scope: 'invoices.write', desc: 'Create / Update Sales Invoices' },
-                    { scope: 'audit.read', desc: 'Access Full Audit Log & Trail' },
-                    { scope: 'settings.write', desc: 'Company & Security Settings' },
-                  ].map((row) => {
-                    const checkRole = (role) => {
-                      if (role === 'Owner') return true;
-                      if (role === 'Accountant') {
-                        return ['vouchers.read', 'vouchers.write', 'reports.read', 'masters.write', 'settlements.write', 'invoices.write'].includes(row.scope);
-                      }
-                      if (role === 'Sales') return ['invoices.write', 'vouchers.read'].includes(row.scope);
-                      if (role === 'Viewer') return ['vouchers.read', 'reports.read'].includes(row.scope);
-                      if (role === 'Auditor') return ['vouchers.read', 'reports.read', 'audit.read'].includes(row.scope);
-                      return false;
-                    };
-
-                    return (
-                      <tr key={row.scope}>
-                        <td>
-                          <div className="strong mono">{row.scope}</div>
-                          <div className="small text-muted">{row.desc}</div>
-                        </td>
-                        {['Owner', 'Accountant', 'Sales', 'Viewer', 'Auditor'].map((role) => (
-                          <td key={role} className="center">
-                            {checkRole(role) ? (
-                              <span className="text-success strong" aria-label="Allowed">✓</span>
-                            ) : (
-                              <span className="text-danger" aria-label="Denied">✕</span>
-                            )}
-                          </td>
+            <div className="table-card">
+              <div className="table-wrap">
+                {roleNames.length === 0 || scopes.length === 0 ? (
+                  <div className="empty-state">
+                    <AlertTriangle size={24} />
+                    <div className="empty-title">Permission matrix unavailable</div>
+                    <div className="empty-sub">The app did not return a role matrix. Nothing is assumed here.</div>
+                  </div>
+                ) : (
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>Permission Scope</th>
+                        {roleNames.map((role) => (
+                          <th key={role} className="center">{role}</th>
                         ))}
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                    </thead>
+                    <tbody>
+                      {scopes.map((scope) => (
+                        <tr key={scope}>
+                          <td>
+                            <div className="strong mono">{scope}</div>
+                            {descriptionOf[scope] && <div className="small text-muted">{descriptionOf[scope]}</div>}
+                          </td>
+                          {roleNames.map((role) => (
+                            <td key={role} className="center">
+                              {allows(role, scope) ? (
+                                <span className="text-success strong" aria-label="Allowed">✓</span>
+                              ) : (
+                                <span className="text-danger" aria-label="Denied">✕</span>
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {activeTab === 'messaging' && (
         <div className="grid-2">
@@ -693,14 +883,22 @@ export default function Platform() {
             <div className="section-head">
               <div>
                 <h2 className="section-title">Multi-Channel Dispatcher</h2>
-                <p className="section-sub">WhatsApp, SMS, Telegram, and email dispatch.</p>
+                <p className="section-sub">Compose WhatsApp, SMS, Telegram, and email messages from real invoice data.</p>
               </div>
+            </div>
+
+            <div className="alert alert-info">
+              <AlertTriangle size={14} />
+              <span>
+                No messaging provider is configured in this build. The action below is a
+                <b> simulation</b>: it renders the exact message and sends nothing.
+              </span>
             </div>
 
             {isQuiet && (
               <div className="alert alert-warn">
                 <Clock size={14} />
-                <span>Quiet hours active (21:00 to 09:00). Marketing messages are paused.</span>
+                <span>Quiet hours are active (21:00 to 09:00). Dispatching is disabled until 09:00.</span>
               </div>
             )}
 
@@ -727,7 +925,7 @@ export default function Platform() {
                     id="platform-template"
                     className="select"
                     value={msgForm.template}
-                    onChange={(e) => setMsgForm({ ...msgForm, template: e.target.value })}
+                    onChange={(e) => { setMsgForm({ ...msgForm, template: e.target.value }); setMsgPreview(null); }}
                   >
                     <option value="invoice_dispatch">Invoice Dispatch</option>
                     <option value="payment_receipt">Payment Receipt</option>
@@ -735,6 +933,42 @@ export default function Platform() {
                     <option value="daily_summary">Daily Summary</option>
                   </select>
                 </div>
+
+                {msgForm.template !== 'daily_summary' && (
+                  <div className="field">
+                    <label htmlFor="platform-invoice">Invoice (fills the template with real data) *</label>
+                    <select
+                      id="platform-invoice"
+                      className="select"
+                      value={msgForm.invoiceId}
+                      onChange={(e) => handleInvoicePick(e.target.value)}
+                    >
+                      <option value="">— Choose Invoice —</option>
+                      {invoicesList.map((invoice) => (
+                        <option key={invoice.id} value={invoice.id}>
+                          {invoice.invoice_no} · {invoice.customer_name} · ₹{Number(invoice.grand_total || 0).toFixed(2)}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedMsgInvoice && (
+                      <div className="small text-muted" style={{ marginTop: 6 }}>
+                        Due {selectedMsgInvoice.due_date || 'not set'} · Balance ₹
+                        {Math.max(0, Number(selectedMsgInvoice.grand_total || 0) - Number(selectedMsgInvoice.paid_amount || 0)).toFixed(2)}
+                        {selectedMsgLink ? ' · payment link ready' : (
+                          <button
+                            type="button"
+                            className="btn btn-link"
+                            style={{ padding: 0, marginLeft: 6 }}
+                            onClick={handleCreateLinkForInvoice}
+                            disabled={linkBusy}
+                          >
+                            {linkBusy ? 'Creating link…' : 'Create payment link'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="field">
                   <label htmlFor="platform-recipient">Recipient</label>
@@ -744,12 +978,42 @@ export default function Platform() {
                     className="input"
                     value={msgForm.recipient}
                     onChange={(e) => setMsgForm({ ...msgForm, recipient: e.target.value })}
+                    placeholder="Phone number or email"
                   />
                 </div>
 
-                <button type="submit" className="btn btn-primary btn-block">
-                  <Send size={14} /> Dispatch Message
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-block"
+                  disabled={isQuiet}
+                  title={isQuiet ? 'Disabled during quiet hours (21:00 - 09:00)' : 'Render the message without sending it'}
+                >
+                  <Send size={14} /> Simulate dispatch
                 </button>
+                {isQuiet && (
+                  <span className="small text-muted">
+                    Dispatch is disabled during quiet hours. Schedule it after 09:00 instead.
+                  </span>
+                )}
+
+                {msgPreview && (
+                  <div className="panel-inset stack" aria-live="polite">
+                    <div className="row between">
+                      <span className="small text-muted">
+                        Preview · {msgPreview.channel.toUpperCase()} → {msgPreview.recipient}
+                      </span>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText(msgPreview.text)}>
+                        <Copy size={13} /> Copy
+                      </button>
+                    </div>
+                    <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-body)', fontSize: 13 }}>
+                      {msgPreview.text}
+                    </pre>
+                    <div className="small text-muted">
+                      Nothing was sent and no message log entry was written.
+                    </div>
+                  </div>
+                )}
               </div>
             </form>
           </div>
@@ -759,26 +1023,25 @@ export default function Platform() {
       <Modal
         open={Boolean(previewLink)}
         onClose={() => setPreviewLink(null)}
-        title="Client Payment Portal"
+        title="Client Payment Portal (preview)"
         subtitle={previewLink ? `Token: ${previewLink.token?.slice(0, 16)}…` : ''}
         size="modal-lg"
         footer={
-          previewLink ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => {
-                showToast('Payment simulation successful. Settlement booked directly into the books.');
-                setPreviewLink(null);
-              }}
-            >
-              Pay ₹{Number(previewLink.amount).toFixed(2)} Now
-            </button>
-          ) : null
+          <button type="button" className="btn btn-secondary" onClick={() => setPreviewLink(null)}>
+            Close preview
+          </button>
         }
       >
         {previewLink && (
           <div className="stack">
+            <div className="alert alert-info">
+              <AlertTriangle size={14} />
+              <span>
+                This is a read-only preview of the client portal. No payment is processed here and nothing is
+                posted to your books.
+              </span>
+            </div>
+
             <div className="panel-inset stack">
               <div className="row between">
                 <span className="small text-muted">Invoice Reference</span>
@@ -795,16 +1058,12 @@ export default function Platform() {
             </div>
 
             <div className="field">
-              <span className="label">Select Payment Method</span>
+              <span className="label">Payment methods the client would see</span>
               <div className="choice-grid">
-                {['UPI (GPay / PhonePe)', 'Credit / Debit Card', 'Net Banking'].map((mode, index) => (
-                  <button
-                    type="button"
-                    key={mode}
-                    className={`choice-card ${index === 0 ? 'is-selected' : ''}`}
-                  >
+                {['UPI (GPay / PhonePe)', 'Credit / Debit Card', 'Net Banking'].map((mode) => (
+                  <div key={mode} className="choice-card" aria-disabled="true" style={{ cursor: 'default' }}>
                     {mode}
-                  </button>
+                  </div>
                 ))}
               </div>
             </div>
@@ -996,6 +1255,20 @@ export default function Platform() {
         danger
         onConfirm={handleRevokeApiKey}
         onCancel={() => setRevokeTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(webhookDeleteTarget)}
+        title="Delete webhook endpoint?"
+        message={
+          webhookDeleteTarget
+            ? `${webhookDeleteTarget.url} and its delivery history will be permanently removed. Integrations pointing at it will stop receiving events.`
+            : ''
+        }
+        confirmLabel="Delete endpoint"
+        danger
+        onConfirm={handleDeleteWebhook}
+        onCancel={() => setWebhookDeleteTarget(null)}
       />
     </div>
   );

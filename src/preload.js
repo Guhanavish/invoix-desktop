@@ -48,8 +48,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAgingReport: (companyId) => ipcRenderer.invoke('reports:aging', companyId),
 
   // PDF
-  generateInvoicePdf: (invoiceId) => ipcRenderer.invoke('pdf:generateInvoice', invoiceId),
-  printInvoicePdf: (invoiceId) => ipcRenderer.invoke('pdf:printInvoice', invoiceId),
+  generateInvoicePdf: (invoiceId, options) => ipcRenderer.invoke('pdf:generateInvoice', invoiceId, options),
+  printInvoicePdf: (invoiceId, options) => ipcRenderer.invoke('pdf:printInvoice', invoiceId, options),
 
   // Bill theme (per-company invoice colors + section layout)
   getBillThemeMeta: () => ipcRenderer.invoke('billTheme:getMeta'),
@@ -71,7 +71,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Backup & Restore
   exportBackup: (companyId) => ipcRenderer.invoke('backup:export', companyId),
-  importBackup: () => ipcRenderer.invoke('backup:import'),
+  importBackup: (opts) => ipcRenderer.invoke('backup:import', opts || {}),
+  restoreCompanyBackup: (opts) => ipcRenderer.invoke('backup:restoreCompany', opts || {}),
 
   // Ledger
   getLedgerEntries: (filters) => ipcRenderer.invoke('ledger:getAll', filters),
@@ -100,24 +101,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
   collectionsGetWorkspace: (params) => ipcRenderer.invoke('collections:getWorkspace', params),
   collectionsGetCustomerStatement: (params) => ipcRenderer.invoke('collections:getCustomerStatement', params),
 
-  // Portal auth gate (login once, powers sync + updates + web connections)
-  authLogin: (data) => ipcRenderer.invoke('auth:login', data),
+  // Identity & Workspace entry (Google OAuth + Offline Guest)
   authStatus: () => ipcRenderer.invoke('auth:status'),
   authLogout: () => ipcRenderer.invoke('auth:logout'),
   authSetRemember: (remember, credentials) => ipcRenderer.invoke('auth:setRemember', { remember, credentials }),
   authGoogle: (remember) => ipcRenderer.invoke('auth:google', { remember: remember !== false }),
-  authSignup: (page) => ipcRenderer.invoke('auth:signup', { page: page || 'register' }),
+  authContinueOffline: () => ipcRenderer.invoke('auth:continueOffline'),
+  authLinkWorkspaceChoice: (choice) => ipcRenderer.invoke('auth:linkWorkspaceChoice', { choice }),
 
   // Google Drive backup
   driveStatus: () => ipcRenderer.invoke('drive:status'),
   driveHealth: () => ipcRenderer.invoke('drive:health'),
   driveConnect: (data) => ipcRenderer.invoke('drive:connect', data || {}),
+  driveCancelConnect: () => ipcRenderer.invoke('drive:cancelConnect'),
   driveDisconnect: (data) => ipcRenderer.invoke('drive:disconnect', data || {}),
   driveList: () => ipcRenderer.invoke('drive:list'),
   driveBackup: () => ipcRenderer.invoke('drive:backup'),
+  driveCancelBackup: () => ipcRenderer.invoke('drive:cancelBackup'),
   driveRestore: (data) => ipcRenderer.invoke('drive:restore', data || {}),
   drivePreviewRestore: (data) => ipcRenderer.invoke('drive:previewRestore', data || {}),
   driveListSafetyCopies: () => ipcRenderer.invoke('drive:listSafetyCopies'),
+  showSafetyCopyLocation: (file) => ipcRenderer.invoke('drive:showSafetyCopyLocation', { file }),
+  deleteSafetyCopy: (file) => ipcRenderer.invoke('drive:deleteSafetyCopy', { file }),
   driveListProposals: () => ipcRenderer.invoke('drive:listProposals'),
   driveFetchProposal: (data) => ipcRenderer.invoke('drive:fetchProposal', data || {}),
   driveAcceptProposal: (data) => ipcRenderer.invoke('drive:acceptProposal', data || {}),
@@ -131,6 +136,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   driveResolveKeyConflict: (data) => ipcRenderer.invoke('drive:resolveKeyConflict', data || {}),
   driveMigrateLegacyBackup: (data) => ipcRenderer.invoke('drive:migrateLegacyBackup', data || {}),
   driveResolveConflict: (action) => ipcRenderer.invoke('drive:resolveConflict', action),
+  driveUnlockVault: (data) => ipcRenderer.invoke('drive:unlockVault', data || {}),
+  driveInitializeVault: (data) => ipcRenderer.invoke('drive:initializeVault', data || {}),
+  driveCancelVaultSetup: () => ipcRenderer.invoke('drive:cancelVaultSetup'),
+  driveSetupRecoveryKey: (data) => ipcRenderer.invoke('drive:setupRecoveryKey', data || {}),
+  driveRetryPendingPublish: () => ipcRenderer.invoke('drive:retryPendingPublish'),
+  driveGetCatalog: () => ipcRenderer.invoke('drive:getCatalog'),
+  driveUpdateCatalogProfile: (data) => ipcRenderer.invoke('drive:updateCatalogProfile', data || {}),
   driveRestart: () => ipcRenderer.invoke('drive:restart'),
   driveSetCustomClientConfig: (data) => ipcRenderer.invoke('drive:setCustomClientConfig', data || {}),
   driveClearCustomClientConfig: () => ipcRenderer.invoke('drive:clearCustomClientConfig'),
@@ -163,6 +175,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   applyUpdate: () => ipcRenderer.invoke('update:apply'),
+  setUpdateChannel: (channel) => ipcRenderer.invoke('update:setChannel', channel),
   dismissUpdate: (version) => ipcRenderer.invoke('update:dismiss', version),
   onUpdateEvent: (cb) => {
     const listener = (_e, payload) => { try { cb(payload); } catch (err) {} };
@@ -284,6 +297,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   revokeApiKey: (keyId, companyId) => ipcRenderer.invoke('apiKeys:revoke', { keyId, companyId }),
   listWebhooks: (companyId) => ipcRenderer.invoke('webhooks:list', { companyId }),
   createWebhook: (data) => ipcRenderer.invoke('webhooks:create', data || {}),
+  deleteWebhook: (id, companyId) => ipcRenderer.invoke('webhooks:delete', { id, companyId }),
   getWebhookDeliveries: (limit) => ipcRenderer.invoke('webhooks:getDeliveries', { limit }),
   sendMessage: (data) => ipcRenderer.invoke('messaging:send', data || {}),
   getMessageLogs: (companyId, limit) => ipcRenderer.invoke('messaging:getLogs', { companyId, limit }),

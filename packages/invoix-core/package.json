@@ -1,6 +1,6 @@
 {
   "name": "@invoix/core",
-  "version": "2.1.5",
+  "version": "3.0.0",
   "description": "Shared accounting engine, GST tax rules, and statutory compliance for Invoix",
   "main": "src/index.js",
   "module": "src/index.js",

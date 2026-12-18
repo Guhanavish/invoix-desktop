@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   ShieldAlert, Sparkles, FileText, ArrowLeftRight, GitMerge,
   CheckCircle, RefreshCw, Download, Search, Check, HardDrive,
@@ -9,11 +10,13 @@ import FolioStrip from '../components/FolioStrip';
 import Tabs from '../components/Tabs';
 import Toast from '../components/Toast';
 import EmptyState from '../components/EmptyState';
+import { todayLocal } from '../lib/date';
 
 export default function Insights() {
   const [activeTab, setActiveTab] = useState('audit');
   const [toast, setToast] = useState(null);
   const companyId = Number(localStorage.getItem('activeCompanyId') || 1);
+  const navigate = useNavigate();
 
   const showToast = (msg, isErr = false) => {
     setToast({ msg, isErr });
@@ -24,18 +27,28 @@ export default function Insights() {
   const [anomalies, setAnomalies] = useState([]);
   const [loadingAudit, setLoadingAudit] = useState(false);
   const [auditFilter, setAuditFilter] = useState('ALL');
+  const [auditStatus, setAuditStatus] = useState('idle'); // idle | running | done | error
+  const [auditError, setAuditError] = useState('');
 
   const runAuditScan = useCallback(async () => {
     setLoadingAudit(true);
+    setAuditStatus('running');
+    setAuditError('');
     try {
       if (window.electronAPI?.scanAnomalies) {
         const res = await window.electronAPI.scanAnomalies({ companyId });
         setAnomalies(Array.isArray(res) ? res : []);
+        setAuditStatus('done');
+        showToast('Continuous audit scan completed successfully.');
       } else {
         setAnomalies([]);
+        setAuditStatus('error');
+        setAuditError('The auditor IPC is not available in this build.');
       }
-      showToast('Continuous audit scan completed successfully.');
     } catch (err) {
+      setAnomalies([]);
+      setAuditStatus('error');
+      setAuditError(err.message || 'Audit scan failed.');
       showToast(err.message, true);
     } finally {
       setLoadingAudit(false);
@@ -48,6 +61,7 @@ export default function Insights() {
   const [nlResult, setNlResult] = useState(null);
 
   const handleNlQuery = async (queryText) => {
+    if (nlLoading) return;
     const q = queryText || nlQuery;
     if (!q.trim()) return;
     setNlLoading(true);
@@ -83,6 +97,17 @@ export default function Insights() {
   const [docExtracting, setDocExtracting] = useState(false);
   const [docExtracted, setDocExtracted] = useState(null);
   const [docDraft, setDocDraft] = useState(null);
+  const [docPosting, setDocPosting] = useState(false);
+
+  /** Robust money label: never render ₹NaN for a formatted/blank value. */
+  const moneyLabel = (value) => {
+    const n = typeof value === 'number'
+      ? value
+      : Number(String(value ?? '').replace(/[₹,\s]/g, ''));
+    return Number.isFinite(n)
+      ? `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : String(value ?? '');
+  };
 
   const sampleBillText = `TAX INVOICE
 Supplier: Apex Industrial Supplies Pvt Ltd
@@ -106,13 +131,49 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
     setDocExtracting(true);
     try {
       if (window.electronAPI?.extractDocumentAi) {
+        // No server-side draft is auto-created: the review card below is local,
+        // so Dismiss really discards it.
         const res = await window.electronAPI.extractDocumentAi({
           companyId,
           text: docText,
-          autoCreateDraft: true
+          autoCreateDraft: false
         });
-        setDocExtracted(res.extracted);
-        setDocDraft(res.draft);
+        const extracted = res?.extracted || null;
+        setDocExtracted(extracted);
+
+        let draft = null;
+        if (extracted && extracted.confidence >= 0.2) {
+          let supplier = null;
+          if (extracted.supplierGstin) {
+            try {
+              const customers = await window.electronAPI.getCustomers();
+              supplier = (customers || []).find(c => String(c.gstin || '').toUpperCase() === String(extracted.supplierGstin).toUpperCase()) || null;
+            } catch (e) {
+              supplier = null;
+            }
+          }
+          const grandTotal = Number(extracted.grandTotal || 0);
+          const taxAmount = Number(extracted.taxAmount || 0);
+          const invoiceDate = /^\d{4}-\d{2}-\d{2}$/.test(String(extracted.invoiceDate || ''))
+            ? extracted.invoiceDate
+            : todayLocal();
+          draft = {
+            isDraft: true,
+            status: 'DRAFT_FOR_REVIEW',
+            voucherType: 'PURCHASE',
+            voucherNo: extracted.invoiceNo || `DRAFT-${Date.now().toString().slice(-6)}`,
+            voucherDate: invoiceDate,
+            partyId: supplier?.id || 0,
+            partyName: supplier?.name || 'Unknown supplier',
+            supplierGstin: extracted.supplierGstin || '',
+            taxableAmount: Math.max(0, grandTotal - taxAmount),
+            taxAmount,
+            grandTotal,
+            confidence: extracted.confidence,
+            narration: `Draft purchase voucher from document scan (${Math.round(extracted.confidence * 100)}% confidence). Review before posting.`,
+          };
+        }
+        setDocDraft(draft);
       } else {
         setDocExtracted(null);
         setDocDraft(null);
@@ -122,6 +183,53 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
       showToast(err.message, true);
     } finally {
       setDocExtracting(false);
+    }
+  };
+
+  const handlePostDocDraft = async () => {
+    const draft = docDraft;
+    if (!draft || docPosting || draft.status === 'POSTED') return;
+    if (!draft.partyId) {
+      showToast('Match the supplier GSTIN to a customer before posting.', true);
+      return;
+    }
+    if (!(Number(draft.grandTotal) > 0)) {
+      showToast('Cannot post: no grand total was extracted from the document.', true);
+      return;
+    }
+    if (!window.confirm(`Post purchase voucher ${draft.voucherNo} for ₹${Number(draft.grandTotal).toFixed(2)}?`)) return;
+    setDocPosting(true);
+    try {
+      const taxable = Number(draft.taxableAmount) || 0;
+      const tax = Number(draft.taxAmount) || 0;
+      const gstRate = taxable > 0 ? Math.round((tax / taxable) * 10000) / 100 : 0;
+      const res = await window.electronAPI.createVoucher({
+        company_id: companyId,
+        voucher_type_key: 'PURCHASE',
+        voucher_date: draft.voucherDate,
+        party_id: Number(draft.partyId),
+        grand_total: Number(draft.grandTotal),
+        narration: draft.narration,
+        items: [{
+          description: `Purchase from document ${draft.voucherNo}`,
+          quantity: 1,
+          rate: taxable,
+          gst_rate: gstRate,
+          godown_id: 1,
+        }],
+      });
+      if (!res) throw new Error('No response from the accounting service.');
+      setDocDraft(prev => prev ? {
+        ...prev,
+        status: 'POSTED',
+        postedVoucherNo: res.voucher_no,
+        postedVoucherId: res.id || res.voucher_id,
+      } : prev);
+      showToast(`Purchase voucher ${res.voucher_no} posted.`);
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      setDocPosting(false);
     }
   };
 
@@ -135,27 +243,25 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
   const handleTallyLiveImport = async () => {
     setTallySyncing(true);
     try {
-      if (window.electronAPI?.tallyImportLive) {
-        const res = await window.electronAPI.tallyImportLive({
-          companyId,
-          host: tallyHost,
-          port: Number(tallyPort),
-          xmlData: tallyXmlPaste.trim() || ''
-        });
-        setTallyJobResult(res);
-      } else {
-        setTallyJobResult({
-          jobId: 101,
-          status: 'COMPLETED',
-          totalRows: 48,
-          createdRows: 45,
-          skippedRows: 3,
-          errorCount: 0,
-          errors: []
-        });
+      if (!window.electronAPI?.tallyImportLive) {
+        setTallyJobResult({ status: 'FAILED', errors: ['Tally import IPC is not available in this build.'] });
+        showToast('Tally import is not available in this build.', true);
+        return;
       }
-      showToast('Tally import completed.');
+      const res = await window.electronAPI.tallyImportLive({
+        companyId,
+        host: tallyHost,
+        port: Number(tallyPort),
+        xmlData: tallyXmlPaste.trim() || ''
+      });
+      setTallyJobResult(res || { status: 'FAILED', errors: ['No response from Tally import.'] });
+      if (res?.status === 'FAILED' || res?.error) {
+        showToast('Tally import failed. See the import job audit for errors.', true);
+      } else {
+        showToast('Tally import completed.');
+      }
     } catch (err) {
+      setTallyJobResult({ status: 'FAILED', errors: [err.message || 'Tally import failed.'] });
       showToast(err.message, true);
     } finally {
       setTallySyncing(false);
@@ -187,19 +293,24 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
 
   // --- Tab 5: Sync Conflicts & Offline Counter State ---
   const [conflicts, setConflicts] = useState([]);
-  const [counterBatchCount, setCounterBatchCount] = useState(0);
+  const [conflictsError, setConflictsError] = useState('');
+  const counterSyncKey = `invoix_counter_synced_${companyId}_${todayLocal()}`;
+  const [counterBatchCount, setCounterBatchCount] = useState(() => Number(localStorage.getItem(`invoix_counter_synced_${companyId}_${todayLocal()}`) || 0));
   const [counterProcessing, setCounterProcessing] = useState(false);
 
   const loadConflicts = useCallback(async () => {
     try {
+      setConflictsError('');
       if (window.electronAPI?.listSyncConflicts) {
         const res = await window.electronAPI.listSyncConflicts({ companyId, status: 'ALL' });
         setConflicts(Array.isArray(res) ? res : []);
       } else {
         setConflicts([]);
+        setConflictsError('The sync conflict API is not available in this build.');
       }
     } catch (err) {
-      console.error(err);
+      setConflicts([]);
+      setConflictsError(err?.message || 'Failed to load sync conflicts.');
     }
   }, [companyId]);
 
@@ -225,9 +336,14 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
       }
       if (window.electronAPI?.processCounterBatch) {
         const res = await window.electronAPI.processCounterBatch({ companyId, batch: storedQueue });
-        setCounterBatchCount((prev) => prev + (res.processedCount || storedQueue.length));
+        const processed = res.processedCount || storedQueue.length;
+        const nextTotal = Number(localStorage.getItem(counterSyncKey) || 0) + processed;
+        localStorage.setItem(counterSyncKey, String(nextTotal));
+        setCounterBatchCount(nextTotal);
         localStorage.removeItem(`invoix_counter_queue_${companyId}`);
-        showToast(`Successfully processed ${res.processedCount || storedQueue.length} offline counter transactions.`);
+        showToast(`Successfully processed ${processed} offline counter transactions.`);
+      } else {
+        showToast('Offline counter sync is not available in this build.', true);
       }
     } catch (err) {
       showToast(err.message, true);
@@ -288,14 +404,16 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
               items={[
                 {
                   label: 'Total risk flags',
-                  value: anomalies.length,
+                  value: auditStatus === 'done' ? anomalies.length : '—',
                   meta: 'Across 6 statutory rules',
                   icon: ShieldAlert,
                   accent: true,
                 },
                 {
                   label: 'Critical & high',
-                  value: anomalies.filter((a) => a.severity === 'CRITICAL' || a.severity === 'HIGH').length,
+                  value: auditStatus === 'done'
+                    ? anomalies.filter((a) => a.severity === 'CRITICAL' || a.severity === 'HIGH').length
+                    : '—',
                   meta: 'Needs CA review',
                   icon: AlertOctagon,
                 },
@@ -347,7 +465,21 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredAnomalies.length === 0 ? (
+                    {auditStatus === 'error' ? (
+                      <tr>
+                        <td colSpan={6} className="tbl-empty">
+                          <AlertOctagon size={24} className="text-danger" />
+                          <div>Audit scan failed: {auditError}</div>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={runAuditScan}>Retry scan</button>
+                        </td>
+                      </tr>
+                    ) : auditStatus !== 'done' ? (
+                      <tr>
+                        <td colSpan={6} className="tbl-empty">
+                          {loadingAudit ? 'Running audit scan…' : 'Audit scan has not run yet.'}
+                        </td>
+                      </tr>
+                    ) : filteredAnomalies.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="tbl-empty">
                           <CheckCircle size={24} className="text-success" />
@@ -363,29 +495,35 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
                               ? 'badge-warn'
                               : 'badge-info';
                         return (
-                          <tr key={item.id}>
+                          <tr key={item.id || `${item.ruleId}-${item.voucherId}-${item.refNo}`}>
                             <td>
                               <div className="row">
                                 <span className="badge badge-neutral mono">{item.ruleId}</span>
-                                <span className="strong">{item.ruleName}</span>
+                                <span className="strong">{item.ruleName || item.title || item.ruleId}</span>
                               </div>
                             </td>
                             <td>
                               <span className={`badge ${severityClass}`}>{item.severity}</span>
                             </td>
                             <td>
-                              <div className="strong">{item.voucherNo}</div>
+                              <div className="strong">{item.voucherNo || item.refNo || '—'}</div>
                               <div className="small text-muted">{item.partyName || 'General Ledger'}</div>
                             </td>
                             <td className="num mono">
-                              ₹{(item.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                              {moneyLabel(item.amount || 0)}
                             </td>
-                            <td className="small text-muted evidence-cell">{item.evidence}</td>
+                            <td className="small text-muted evidence-cell">{item.evidence || item.detail || '—'}</td>
                             <td className="num">
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-sm"
-                                onClick={() => showToast(`Opening inspection for voucher ${item.voucherNo}`)}
+                                onClick={() => {
+                                  if (item.voucherId) {
+                                    navigate(`/accounting?tab=vouchers&voucherId=${item.voucherId}`);
+                                  } else {
+                                    showToast('This finding has no linked voucher to inspect.', true);
+                                  }
+                                }}
                               >
                                 Inspect
                               </button>
@@ -511,11 +649,7 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
                                     const isMoney = /total|amount|balance/i.test(key);
                                     return (
                                       <td key={key} className={`mono ${isMoney ? 'num' : ''}`.trim()}>
-                                        {isMoney
-                                          ? `₹${Number(value || 0).toLocaleString('en-IN', {
-                                              minimumFractionDigits: 2,
-                                            })}`
-                                          : String(value)}
+                                        {isMoney ? moneyLabel(value) : String(value)}
                                       </td>
                                     );
                                   })}
@@ -600,9 +734,9 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
                           <span className="mono strong">{docExtracted.invoiceDate}</span>
                         </div>
                         <div className="panel-inset">
-                          <span className="label">Tax Breakdown</span>
+                          <span className="label">Tax Breakdown ({docExtracted.taxType || 'UNKNOWN'})</span>
                           <span className="mono strong">
-                            CGST: ₹{docExtracted.cgst} | SGST: ₹{docExtracted.sgst}
+                            Tax: {moneyLabel(docExtracted.taxAmount || 0)}
                           </span>
                         </div>
                       </div>
@@ -610,7 +744,7 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
                       <div className="total-row">
                         <span className="strong">Grand Total</span>
                         <span className="amount-lg">
-                          ₹{(docExtracted.grandTotal || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          {moneyLabel(docExtracted.grandTotal || 0)}
                         </span>
                       </div>
                     </div>
@@ -621,7 +755,9 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
                       <div className="card-head">
                         <div>
                           <div className="row">
-                            <span className="badge badge-info">Unposted Draft</span>
+                            <span className={`badge ${docDraft.status === 'POSTED' ? 'badge-success' : 'badge-info'}`}>
+                              {docDraft.status === 'POSTED' ? 'Posted' : 'Unposted Draft'}
+                            </span>
                             <h4 className="card-title">Purchase Voucher: {docDraft.voucherNo}</h4>
                           </div>
                           <p className="card-sub">{docDraft.narration}</p>
@@ -632,9 +768,20 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
                         <button
                           type="button"
                           className="btn btn-primary"
-                          onClick={() => showToast('Draft purchase voucher approved and posted to live ledger.')}
+                          onClick={handlePostDocDraft}
+                          disabled={docPosting || docDraft.status === 'POSTED' || !docDraft.partyId || !(Number(docDraft.grandTotal) > 0)}
+                          title={
+                            docDraft.status === 'POSTED'
+                              ? `Already posted as ${docDraft.postedVoucherNo || 'voucher'}`
+                              : !docDraft.partyId
+                                ? 'Supplier GSTIN is not matched to a customer'
+                                : !(Number(docDraft.grandTotal) > 0)
+                                  ? 'No grand total was extracted'
+                                  : undefined
+                          }
                         >
-                          <Check size={14} /> Approve &amp; Post Voucher
+                          {docPosting ? <RefreshCw size={14} className="spin" /> : <Check size={14} />}
+                          {docDraft.status === 'POSTED' ? 'Posted' : docPosting ? 'Posting…' : 'Approve & Post Voucher'}
                         </button>
                         <button
                           type="button"
@@ -754,29 +901,41 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
                 <div className="card-head">
                   <div className="row">
                     <h3 className="card-title">Import Job Audit</h3>
-                    <span className="badge badge-success mono">{tallyJobResult.status}</span>
+                    <span className={`badge ${tallyJobResult.status === 'FAILED' ? 'badge-danger' : 'badge-success'} mono`}>
+                      {tallyJobResult.status || 'UNKNOWN'}
+                    </span>
                   </div>
-                  <span className="small mono text-muted">Job ID: #{tallyJobResult.jobId}</span>
+                  <span className="small mono text-muted">Job ID: #{tallyJobResult.jobId ?? '—'}</span>
                 </div>
                 <div className="card-body">
                   <div className="grid-4">
                     <div className="stat-card">
                       <div className="stat-label">Total Entities</div>
-                      <div className="stat-value">{tallyJobResult.totalRows}</div>
+                      <div className="stat-value">{tallyJobResult.totalRows ?? '—'}</div>
                     </div>
                     <div className="stat-card">
                       <div className="stat-label">Created / Migrated</div>
-                      <div className="stat-value text-success">{tallyJobResult.createdRows}</div>
+                      <div className="stat-value text-success">{tallyJobResult.createdRows ?? '—'}</div>
                     </div>
                     <div className="stat-card">
                       <div className="stat-label">Skipped (Existed)</div>
-                      <div className="stat-value">{tallyJobResult.skippedRows}</div>
+                      <div className="stat-value">{tallyJobResult.skippedRows ?? '—'}</div>
                     </div>
                     <div className="stat-card stat-card-danger">
                       <div className="stat-label">Row Errors</div>
-                      <div className="stat-value">{tallyJobResult.errorCount}</div>
+                      <div className="stat-value">{tallyJobResult.errorCount ?? (tallyJobResult.errors || []).length}</div>
                     </div>
                   </div>
+                  {(tallyJobResult.errors || []).length > 0 && (
+                    <div className="alert alert-danger" style={{ marginTop: 12 }}>
+                      <AlertOctagon size={16} />
+                      <div>
+                        {(tallyJobResult.errors || []).map((err, i) => (
+                          <div key={i} className="small">{typeof err === 'string' ? err : JSON.stringify(err)}</div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -824,7 +983,13 @@ Bank Account: HDFC Bank 50200012345678 IFSC HDFC0000123`;
                 <span className="small text-muted">{conflicts.length} {conflicts.length === 1 ? 'conflict record' : 'conflict records'}</span>
               </div>
               <div className="card-body stack">
-                {conflicts.length === 0 ? (
+                {conflictsError ? (
+                  <div className="alert alert-danger" role="alert">
+                    <AlertOctagon size={16} />
+                    <span>{conflictsError}</span>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={loadConflicts}>Retry</button>
+                  </div>
+                ) : conflicts.length === 0 ? (
                   <EmptyState
                     icon={CheckCircle}
                     title="No open concurrent edit conflicts"

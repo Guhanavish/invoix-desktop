@@ -1,5 +1,172 @@
-const { ipcMain, dialog } = require('electron');
-const { getDatabase, saveDatabase } = require('./database');
+const electron = require('electron');
+const { dialog } = electron;
+const path = require('path');
+const database = require('./database');
+const { getDatabase, saveDatabase } = database;
+
+const DEV_ORIGINS = Object.freeze(['http://127.0.0.1:5173', 'http://localhost:5173']);
+
+/**
+ * IPC calls may only come from the app's own renderer. A remote frame that ends
+ * up in a BrowserWindow must never be able to invoke privileged handlers.
+ * `file://` covers the packaged app, the dev origins cover Vite. about:blank is
+ * only a transient frame (popups created by the app) and never a remote origin.
+ */
+function isTrustedIpcUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  const url = rawUrl.trim();
+  if (url === 'about:blank') return true;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'file:') return true;
+    if (parsed.protocol === 'http:') {
+      return DEV_ORIGINS.some((origin) => {
+        try {
+          const allowed = new URL(origin);
+          return parsed.hostname.toLowerCase() === allowed.hostname.toLowerCase() && parsed.port === allowed.port;
+        } catch (_) {
+          return false;
+        }
+      });
+    }
+  } catch (_) {}
+  return false;
+}
+
+function senderUrlFromEvent(event) {
+  try {
+    const frameUrl = event && event.senderFrame && event.senderFrame.url;
+    if (typeof frameUrl === 'string') return frameUrl;
+  } catch (_) {}
+  try {
+    const webContentsUrl = event && event.sender && typeof event.sender.getURL === 'function'
+      ? event.sender.getURL()
+      : '';
+    return typeof webContentsUrl === 'string' ? webContentsUrl : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function isTrustedIpcSender(event) {
+  return isTrustedIpcUrl(senderUrlFromEvent(event));
+}
+
+/**
+ * Wrap every ipcMain.handle registration in one place, so no handler can forget
+ * to validate the invoking frame.
+ */
+function createGuardedIpcMain(base) {
+  const target = base && typeof base.handle === 'function' ? base : { handle: () => {} };
+  return {
+    handle(channel, listener) {
+      return target.handle(channel, (event, ...args) => {
+        if (!isTrustedIpcSender(event)) {
+          const err = new Error(`IPC channel ${channel} rejected: untrusted sender origin`);
+          err.code = 'E_IPC_FORBIDDEN_ORIGIN';
+          throw err;
+        }
+        return listener(event, ...args);
+      });
+    },
+  };
+}
+
+const ipcMain = createGuardedIpcMain(electron.ipcMain);
+
+function pathForbidden(message = 'Path is outside the application data directory') {
+  const err = new Error(message);
+  err.code = 'E_IPC_PATH_FORBIDDEN';
+  return err;
+}
+
+function isPathInside(candidate, root) {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+/** Resolve a renderer-supplied path and require it to stay under `root`. */
+function resolveUnder(root, candidate, label) {
+  if (typeof candidate !== 'string' || !candidate.trim()) throw pathForbidden(`${label} is required`);
+  const resolved = path.resolve(candidate);
+  if (!isPathInside(resolved, root)) throw pathForbidden(`${label} is outside the application data directory`);
+  return resolved;
+}
+
+function isLiveDatabasePath(resolvedPath) {
+  try {
+    const live = path.resolve(database.getDbPath());
+    return resolvedPath.toLowerCase() === live.toLowerCase();
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Only real Invoix backup frames are accepted from an arbitrary user-chosen path. */
+function isRealBackupFile(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const head = Buffer.alloc(16);
+    let read = 0;
+    try {
+      read = fs.readSync(fd, head, 0, head.length, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const magic = head.subarray(0, read).toString('ascii');
+    return magic.startsWith('INVOIXBAK1') || magic.startsWith('INVOIXBAK2') || magic.startsWith('INVOIXDB1');
+  } catch (_) {
+    return false;
+  }
+}
+
+function resolveRestoreSource(file) {
+  if (typeof file !== 'string' || !file.trim()) throw pathForbidden('A backup file is required');
+  const resolved = path.resolve(file);
+  const userData = path.resolve(database.getUserDataDir());
+  if (isPathInside(resolved, userData)) {
+    if (isLiveDatabasePath(resolved)) throw pathForbidden('The live database cannot be used as a restore source');
+    if (!/\.(db|db\.enc|invb|zip|json)(?:\.\d+)?$/i.test(path.basename(resolved))) {
+      throw pathForbidden('Unsupported backup file type');
+    }
+    return resolved;
+  }
+  // A user-chosen file from a native dialog may live anywhere, but only real
+  // Invoix backup envelopes with a backup extension may reach the restore path.
+  // Loose .db paths are never accepted outside the app's own data directory.
+  if (!/\.(invb|zip)$/i.test(path.basename(resolved))) {
+    throw pathForbidden('Unsupported backup file type');
+  }
+  if (!fs.existsSync(resolved) || !isRealBackupFile(resolved)) {
+    throw pathForbidden('The selected file is not an Invoix backup');
+  }
+  return resolved;
+}
+
+function resolveDiagnosticsDestination(outPath) {
+  if (!outPath) return ''; // the diagnostics service uses its own trusted default
+  const userData = path.resolve(database.getUserDataDir());
+  const resolved = resolveUnder(userData, outPath, 'Diagnostics output path');
+  if (isLiveDatabasePath(resolved) || !/\.(zip|json)$/i.test(resolved)) {
+    throw pathForbidden('Diagnostics output must be a zip/json file outside the live database');
+  }
+  return resolved;
+}
+
+function resolveCrashPath(filePath) {
+  if (!filePath) return '';
+  const userData = path.resolve(database.getUserDataDir());
+  const resolved = path.resolve(filePath);
+  const allowedRoots = [
+    path.join(userData, 'logs'),
+    path.join(userData, 'Crashpad', 'pending'),
+  ];
+  if (!allowedRoots.some((root) => isPathInside(resolved, root))) {
+    throw pathForbidden('Crash report path is outside the application log directory');
+  }
+  return resolved;
+}
+
 const invoiceService = require('./services/invoice-service');
 const draftService = require('./services/draft-service');
 const pdfGenerator = require('./services/pdf-generator');
@@ -15,6 +182,338 @@ const { listBackups, restoreBackup, restorePremigrationSnapshot } = require('./d
 const core = require('../../packages/invoix-core/src');
 const XLSX = require('xlsx');
 const fs = require('fs');
+
+function toPositiveInt(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+/**
+ * Mutations must name their company. There is no "active workspace" in the main
+ * process, so silently falling back to company 1 would write into the wrong books.
+ */
+function requireCompanyId(value, channel) {
+  const id = toPositiveInt(value);
+  if (!id) {
+    const err = new Error(`${channel}: companyId is required.`);
+    err.code = 'E_COMPANY_REQUIRED';
+    throw err;
+  }
+  return id;
+}
+
+/** Accepts is_default or isDefault (1/0, true/false, "1"/"0"). null = not supplied. */
+function normalizeDefaultFlag(data = {}) {
+  const raw = data.is_default !== undefined ? data.is_default : data.isDefault;
+  if (raw === undefined || raw === null || raw === '') return null;
+  return raw === true || raw === 1 || raw === '1' || String(raw).toLowerCase() === 'true' ? 1 : 0;
+}
+
+const IMPORT_ENTITY_TYPES = new Set(['customers', 'products']);
+
+function importBatchError(rowNumber, identifier, message) {
+  return { rowNumber, identifier, message };
+}
+
+/**
+ * Applies a planned customer/product import as one SQLite transaction.
+ * Every row is validated before the transaction starts, and any SQL failure
+ * rolls the whole batch back - the caller never sees a partial commit.
+ */
+function executeImportBatch(db, { entityType, planned = [] } = {}) {
+  const errors = [];
+  const failedResult = () => ({
+    success: false,
+    created: 0,
+    updated: 0,
+    skipped: 0,
+    failed: errors.length || 1,
+    errors,
+  });
+
+  if (!IMPORT_ENTITY_TYPES.has(entityType)) {
+    errors.push(importBatchError(0, 'Batch', `Unsupported entity type: ${entityType}`));
+    return failedResult();
+  }
+  if (!Array.isArray(planned)) {
+    errors.push(importBatchError(0, 'Batch', 'planned must be an array of rows.'));
+    return failedResult();
+  }
+  if (planned.length === 0) {
+    return { success: true, created: 0, updated: 0, skipped: 0, failed: 0, errors: [] };
+  }
+
+  const prepared = [];
+  planned.forEach((item, index) => {
+    const rowNumber = Number(item?.rowNumber) || index + 1;
+    const action = item?.action === 'skip' ? 'skip' : item?.action === 'update' ? 'update' : 'create';
+    const data = item?.data || {};
+
+    if (action === 'skip') {
+      prepared.push({ action, rowNumber });
+      return;
+    }
+    if (!String(data.name || '').trim()) {
+      errors.push(importBatchError(rowNumber, `Row ${rowNumber}`, 'Name is required.'));
+      return;
+    }
+    if (action === 'update' && !toPositiveInt(item?.existing?.id)) {
+      errors.push(importBatchError(rowNumber, data.name, 'Update row is missing the existing record id.'));
+      return;
+    }
+    if (entityType === 'products') {
+      const priceText = String(data.price == null ? '' : data.price).trim();
+      const price = Number(priceText);
+      if (!priceText || isNaN(price) || price < 0) {
+        errors.push(importBatchError(rowNumber, data.name, 'A valid non-negative unit price is required.'));
+        return;
+      }
+    }
+    prepared.push({
+      action,
+      rowNumber,
+      data,
+      existingId: action === 'update' ? Number(item.existing.id) : 0,
+    });
+  });
+
+  if (errors.length > 0) return failedResult();
+
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+  let inTransaction = false;
+
+  try {
+    db.exec('BEGIN');
+    inTransaction = true;
+    for (const item of prepared) {
+      if (item.action === 'skip') {
+        skipped++;
+        continue;
+      }
+      const d = item.data;
+      if (entityType === 'customers') {
+        if (item.action === 'update') {
+          db.prepare(`
+            UPDATE customers SET
+              name = ?, gstin = ?, address = ?, city = ?, state = ?, state_code = ?,
+              pincode = ?, phone = ?, email = ?, bank_name = ?, bank_account = ?, bank_ifsc = ?
+            WHERE id = ?
+          `).run(
+            d.name, d.gstin || '', d.address || '', d.city || '', d.state || '', Number(d.state_code) || 0,
+            d.pincode || '', d.phone || '', d.email || '', d.bank_name || '', d.bank_account || '', d.bank_ifsc || '',
+            item.existingId
+          );
+          updated++;
+        } else {
+          db.prepare(`
+            INSERT INTO customers (name, gstin, address, city, state, state_code, pincode, phone, email, bank_name, bank_account, bank_ifsc)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            d.name, d.gstin || '', d.address || '', d.city || '', d.state || '', Number(d.state_code) || 0,
+            d.pincode || '', d.phone || '', d.email || '', d.bank_name || '', d.bank_account || '', d.bank_ifsc || ''
+          );
+          created++;
+        }
+      } else if (item.action === 'update') {
+        db.prepare(`
+          UPDATE products SET
+            name = ?, description = ?, hsn_code = ?, barcode = ?, unit = ?, price = ?,
+            gst_rate = ?, cess = ?, stock_quantity = ?
+          WHERE id = ?
+        `).run(
+          d.name, d.description || '', d.hsn_code || '', d.barcode || '', d.unit || 'Nos',
+          Number(d.price) || 0, Number(d.gst_rate) || 0, Number(d.cess) || 0, Number(d.stock_quantity) || 0,
+          item.existingId
+        );
+        updated++;
+      } else {
+        db.prepare(`
+          INSERT INTO products (name, description, hsn_code, barcode, unit, price, gst_rate, cess, is_service, stock_quantity)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          d.name, d.description || '', d.hsn_code || '', d.barcode || '', d.unit || 'Nos',
+          Number(d.price) || 0, Number(d.gst_rate) || 0, Number(d.cess) || 0, 0, Number(d.stock_quantity) || 0
+        );
+        created++;
+      }
+    }
+    db.exec('COMMIT');
+    inTransaction = false;
+  } catch (err) {
+    if (inTransaction) {
+      try { db.exec('ROLLBACK'); } catch (_) {}
+    }
+    errors.push(importBatchError(0, 'Batch', err.message));
+    return failedResult();
+  }
+
+  return { success: true, created, updated, skipped, failed: 0, errors: [] };
+}
+
+/**
+ * Runs `fn` inside one SQLite transaction; rolls back and rethrows on any error.
+ */
+function withTransaction(db, fn) {  let inTransaction = false;
+  try {
+    db.exec('BEGIN');
+    inTransaction = true;
+    const result = fn();
+    db.exec('COMMIT');
+    inTransaction = false;
+    return result;
+  } catch (err) {
+    if (inTransaction) {
+      try { db.exec('ROLLBACK'); } catch (_) {}
+    }
+    throw err;
+  }
+}
+
+/**
+ * Makes one tax unit the company default (or clears it) and un-defaults every
+ * sibling in the same company. Caller owns the surrounding transaction.
+ */
+function setTaxUnitDefault(db, { id, companyId, isDefault }) {
+  const unitId = toPositiveInt(id);
+  const cid = toPositiveInt(companyId);
+  if (!unitId || !cid) throw new Error('setTaxUnitDefault requires a tax unit id and companyId.');
+  if (isDefault) {
+    db.prepare('UPDATE tax_units SET is_default = 0 WHERE company_id = ? AND id <> ?').run(cid, unitId);
+  }
+  db.prepare('UPDATE tax_units SET is_default = ? WHERE id = ? AND company_id = ?')
+    .run(isDefault ? 1 : 0, unitId, cid);
+  return db.prepare('SELECT * FROM tax_units WHERE company_id = ? ORDER BY id ASC').all(cid);
+}
+
+/**
+ * Resolves a GST state code for a tax unit.
+ * - undefined: the caller did not send the field -> fall back to the supplied state
+ * - '' / null / blank: explicitly unset -> stored as NULL
+ * - 1..99: validated and stored
+ * Anything else (0, 100+, decimals, non-numeric) is rejected.
+ */
+function resolveStateCode(value, fallback = null) {
+  if (value === undefined) {
+    if (fallback === undefined || fallback === null || String(fallback).trim() === '') return null;
+    const fb = Number(fallback);
+    return Number.isInteger(fb) && fb >= 1 && fb <= 99 ? fb : null;
+  }
+  const raw = String(value == null ? '' : value).trim();
+  if (raw === '') return null;
+  const code = Number(raw);
+  if (!Number.isInteger(code) || code < 1 || code > 99) {
+    throw new Error(`Invalid state code: "${value}". Expected a GST state code between 1 and 99, or blank to leave it unset.`);
+  }
+  return code;
+}
+
+/** Inserts a tax unit; an omitted state_code inherits the company state, '' stays unset. */
+function createTaxUnit(db, { companyId, data = {} } = {}) {
+  const cid = requireCompanyId(companyId, 'taxUnits:create');
+  const name = String(data.name || '').trim();
+  if (!name) throw new Error('Tax unit name is required.');
+  const company = db.prepare('SELECT state_code FROM company WHERE id = ?').get(cid) || {};
+  const stateCode = resolveStateCode(data.state_code, company.state_code);
+  const defaultFlag = normalizeDefaultFlag(data) === 1 ? 1 : 0;
+
+  return withTransaction(db, () => {
+    db.prepare(`
+      INSERT INTO tax_units (
+        company_id, name, gstin, pan, state_code, address, city, district, state, pincode, is_default, is_active,
+        portal_base_url, portal_auth_mode, portal_app_key, portal_sandbox, valid_from, valid_to
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+    `).run(
+      cid,
+      name,
+      data.gstin || '',
+      data.pan || '',
+      stateCode,
+      data.address || '',
+      data.city || '',
+      data.district || '',
+      data.state || '',
+      data.pincode || '',
+      defaultFlag,
+      data.portal_base_url || '',
+      data.portal_auth_mode || '',
+      data.portal_app_key || '',
+      data.portal_sandbox !== undefined ? (data.portal_sandbox ? 1 : 0) : 1,
+      data.valid_from || '',
+      data.valid_to || ''
+    );
+    const id = db.prepare('SELECT last_insert_rowid() AS id').get()?.id || 0;
+    if (defaultFlag === 1) {
+      setTaxUnitDefault(db, { id, companyId: cid, isDefault: 1 });
+    }
+    return { id, unit: db.prepare('SELECT * FROM tax_units WHERE id = ?').get(id) || null };
+  });
+}
+
+/** Updates a tax unit; an omitted state_code keeps the unit/company state, '' clears it. */
+function updateTaxUnit(db, { id, data = {} } = {}) {
+  const unitId = toPositiveInt(id);
+  if (!unitId) throw new Error('Tax unit id is required.');
+  const unit = db.prepare('SELECT * FROM tax_units WHERE id = ?').get(unitId);
+  if (!unit) throw new Error(`Tax unit #${unitId} not found.`);
+
+  const requestedCompany = toPositiveInt(data.companyId !== undefined ? data.companyId : data.company_id);
+  const companyId = requestedCompany || Number(unit.company_id) || 0;
+  if (!companyId) throw new Error('Unable to determine the company for this tax unit.');
+  if (Number(unit.company_id) !== companyId) throw new Error('Tax unit does not belong to the selected company.');
+  const company = db.prepare('SELECT state_code FROM company WHERE id = ?').get(companyId) || {};
+
+  const stateCode = resolveStateCode(data.state_code, unit.state_code || company.state_code);
+  const defaultFlag = normalizeDefaultFlag(data);
+
+  return withTransaction(db, () => {
+    db.prepare(`
+      UPDATE tax_units
+      SET name = ?, gstin = ?, pan = ?, state_code = ?, address = ?, city = ?, district = ?, state = ?, pincode = ?, valid_from = ?, valid_to = ?
+      WHERE id = ? AND company_id = ?
+    `).run(
+      data.name !== undefined ? data.name : unit.name,
+      data.gstin !== undefined ? (data.gstin || '') : (unit.gstin || ''),
+      data.pan !== undefined ? (data.pan || '') : (unit.pan || ''),
+      stateCode,
+      data.address !== undefined ? (data.address || '') : (unit.address || ''),
+      data.city !== undefined ? (data.city || '') : (unit.city || ''),
+      data.district !== undefined ? (data.district || '') : (unit.district || ''),
+      data.state !== undefined ? (data.state || '') : (unit.state || ''),
+      data.pincode !== undefined ? (data.pincode || '') : (unit.pincode || ''),
+      data.valid_from !== undefined ? data.valid_from : (unit.valid_from || ''),
+      data.valid_to !== undefined ? data.valid_to : (unit.valid_to || ''),
+      unitId,
+      companyId
+    );
+    if (defaultFlag !== null) {
+      setTaxUnitDefault(db, { id: unitId, companyId, isDefault: defaultFlag });
+    }
+    const units = db.prepare('SELECT * FROM tax_units WHERE company_id = ? ORDER BY id ASC').all(companyId);
+    return { unit: units.find((u) => Number(u.id) === unitId) || null, units };
+  });
+}
+
+/**
+ * Parses MT940 / CSV statement text into the line shape the accounting service
+ * accepts (statement_date, description, reference, debit, credit, balance).
+ */
+function parseStatementText(fileContent, format = 'MT940') {
+  const text = String(fileContent || '');
+  const fmt = String(format || 'MT940').toUpperCase();
+  const parsed = fmt.includes('MT') || fmt === '940' ? core.parseMT940(text) : core.parseBankCsv(text);
+  const lines = (parsed.lines || []).map((l) => ({
+    statement_date: l.statement_date || l.statementDate || l.date || '',
+    value_date: l.value_date || l.valueDate || '',
+    description: l.description || l.narration || '',
+    reference: l.reference || l.ref || '',
+    debit: Number(l.debit) || 0,
+    credit: Number(l.credit) || 0,
+    balance: Number(l.balance) || 0,
+  }));
+  return { format: fmt, lines, errors: parsed.errors || [] };
+}
 
 function registerIpcHandlers() {
   const { app } = require('electron');
@@ -109,14 +608,24 @@ function registerBackupHandlers() {
     return backupService.exportCompany(companyId, result.filePath);
   });
 
-  ipcMain.handle('backup:import', async () => {
+  ipcMain.handle('backup:import', async (_, opts = {}) => {
     const result = await dialog.showOpenDialog({
       title: 'Restore Company Backup',
       properties: ['openFile'],
       filters: [{ name: 'Invoix Backup', extensions: ['zip', 'json'] }],
     });
     if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true };
-    return backupService.importCompany(result.filePaths[0]);
+    return backupService.importCompany(result.filePaths[0], opts);
+  });
+
+  ipcMain.handle('backup:restoreCompany', async (_, opts = {}) => {
+    const result = await dialog.showOpenDialog({
+      title: 'Restore Single-Company Backup (Preserves Other Companies)',
+      properties: ['openFile'],
+      filters: [{ name: 'Invoix Company Zip', extensions: ['zip', 'json'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true };
+    return backupService.restoreCompany(result.filePaths[0], { mode: 'replace', ...opts });
   });
 
   ipcMain.handle('backup:health', async () => {
@@ -128,7 +637,22 @@ function registerBackupHandlers() {
   });
 
   ipcMain.handle('backup:restore', async (_, { file } = {}) => {
-    return restoreBackup(file);
+    // restoreBackup validates the file, keeps a pre-restore safety copy and
+    // discards the in-memory database so a pending save cannot write the old
+    // books back over the restored file.
+    restoreBackup(resolveRestoreSource(file));
+    const electronApp = electron.app;
+    const canRelaunch = electronApp && typeof electronApp.relaunch === 'function';
+    if (canRelaunch) {
+      // Restart from the main process instead of trusting a renderer timer.
+      setTimeout(() => {
+        try {
+          electronApp.relaunch();
+          electronApp.exit(0);
+        } catch (_) {}
+      }, 250);
+    }
+    return { success: true, restarting: canRelaunch };
   });
 
   ipcMain.handle('backup:now', async () => {
@@ -148,7 +672,7 @@ function registerDiagnosticsHandlers() {
   });
 
   ipcMain.handle('diagnostics:export', async (_, { outPath = '', companyId = 1, redact = true } = {}) => {
-    return diagnosticsService.exportDiagnostics(outPath, { companyId, redact });
+    return diagnosticsService.exportDiagnostics(resolveDiagnosticsDestination(outPath), { companyId, redact });
   });
 
   ipcMain.handle('crash:list', async () => {
@@ -157,8 +681,10 @@ function registerDiagnosticsHandlers() {
 
   ipcMain.handle('crash:openLocation', async (_, { filePath } = {}) => {
     const { shell } = require('electron');
-    if (filePath && fs.existsSync(filePath)) {
-      shell.showItemInFolder(filePath);
+    const { app } = require('electron');
+    const resolved = resolveCrashPath(filePath);
+    if (resolved && fs.existsSync(resolved)) {
+      shell.showItemInFolder(resolved);
       return true;
     }
     const pendingDir = path.join(app.getPath('userData'), 'Crashpad', 'pending');
@@ -209,19 +735,42 @@ function registerImportExportHandlers() {
     const rows = normalizeKeys(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]));
     const db = getDatabase();
     let imported = 0;
-    for (const row of rows) {
-      const name = String(row.name || '').trim();
-      if (!name) continue;
-      db.prepare(`
-        INSERT INTO customers (name, gstin, address, city, state, state_code, pincode, phone, email)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(name, String(row.gstin || ''), String(row.address || ''), String(row.city || ''),
-        String(row.state || ''), Number(row.state_code) || 0, String(row.pincode || ''),
-        String(row.phone || ''), String(row.email || ''));
-      imported++;
+    let skipped = 0;
+    const errors = [];
+    let inTransaction = false;
+    try {
+      db.exec('BEGIN');
+      inTransaction = true;
+      rows.forEach((row, idx) => {
+        const name = String(row.name || '').trim();
+        if (!name) { skipped++; return; }
+        try {
+          db.prepare(`
+            INSERT INTO customers (name, gstin, address, city, state, state_code, pincode, phone, email)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(name, String(row.gstin || ''), String(row.address || ''), String(row.city || ''),
+            String(row.state || ''), Number(row.state_code) || 0, String(row.pincode || ''),
+            String(row.phone || ''), String(row.email || ''));
+          imported++;
+        } catch (err) {
+          errors.push({ rowNumber: idx + 2, identifier: name, message: err.message });
+        }
+      });
+      if (errors.length > 0) {
+        db.exec('ROLLBACK');
+        inTransaction = false;
+        return { success: false, imported: 0, skipped, failed: errors.length, errors };
+      }
+      db.exec('COMMIT');
+      inTransaction = false;
+    } catch (err) {
+      if (inTransaction) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+      }
+      return { success: false, imported: 0, skipped, failed: 1, errors: [{ message: err.message }] };
     }
     saveDatabase();
-    return { success: true, imported };
+    return { success: true, imported, skipped, failed: 0, errors: [] };
   });
 
   ipcMain.handle('export:customers', async () => {
@@ -254,20 +803,43 @@ function registerImportExportHandlers() {
     const rows = normalizeKeys(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]));
     const db = getDatabase();
     let imported = 0;
-    for (const row of rows) {
-      const name = String(row.name || '').trim();
-      if (!name) continue;
-      db.prepare(`
-        INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(name, String(row.description || ''), String(row.hsn_code || row.hsn || ''),
-        String(row.unit || 'Nos'), Number(row.price) || 0, Number(row.gst_rate || row.gst) || 0,
-        Number(row.cess) || 0, String(row.is_service).toLowerCase() === 'yes' || row.is_service === 1 ? 1 : 0,
-        Number(row.stock_quantity || row.stock) || 0);
-      imported++;
+    let skipped = 0;
+    const errors = [];
+    let inTransaction = false;
+    try {
+      db.exec('BEGIN');
+      inTransaction = true;
+      rows.forEach((row, idx) => {
+        const name = String(row.name || '').trim();
+        if (!name) { skipped++; return; }
+        try {
+          db.prepare(`
+            INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(name, String(row.description || ''), String(row.hsn_code || row.hsn || ''),
+            String(row.unit || 'Nos'), Number(row.price) || 0, Number(row.gst_rate || row.gst) || 0,
+            Number(row.cess) || 0, String(row.is_service).toLowerCase() === 'yes' || row.is_service === 1 ? 1 : 0,
+            Number(row.stock_quantity || row.stock) || 0);
+          imported++;
+        } catch (err) {
+          errors.push({ rowNumber: idx + 2, identifier: name, message: err.message });
+        }
+      });
+      if (errors.length > 0) {
+        db.exec('ROLLBACK');
+        inTransaction = false;
+        return { success: false, imported: 0, skipped, failed: errors.length, errors };
+      }
+      db.exec('COMMIT');
+      inTransaction = false;
+    } catch (err) {
+      if (inTransaction) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+      }
+      return { success: false, imported: 0, skipped, failed: 1, errors: [{ message: err.message }] };
     }
     saveDatabase();
-    return { success: true, imported };
+    return { success: true, imported, skipped, failed: 0, errors: [] };
   });
 
   ipcMain.handle('export:products', async () => {
@@ -307,89 +879,15 @@ function registerImportExportHandlers() {
       fileName: path.basename(filePath),
       headers,
       rows: rawRows.slice(0, 5000),
+      totalRows: rawRows.length,
+      truncated: rawRows.length > 5000,
     };
   });
 
-  ipcMain.handle('import:executeBatch', async (_, { entityType, planned = [] }) => {
-    const db = getDatabase();
-    let created = 0;
-    let updated = 0;
-    let skipped = 0;
-    const errors = [];
-
-    for (const item of planned) {
-      if (item.action === 'skip') {
-        skipped++;
-        continue;
-      }
-      try {
-        if (entityType === 'customers') {
-          const d = item.data;
-          if (item.action === 'update' && item.existing?.id) {
-            db.prepare(`
-              UPDATE customers SET
-                name = ?, gstin = ?, address = ?, city = ?, state = ?, state_code = ?,
-                pincode = ?, phone = ?, email = ?, bank_name = ?, bank_account = ?, bank_ifsc = ?
-              WHERE id = ?
-            `).run(
-              d.name, d.gstin || '', d.address || '', d.city || '', d.state || '', Number(d.state_code) || 0,
-              d.pincode || '', d.phone || '', d.email || '', d.bank_name || '', d.bank_account || '', d.bank_ifsc || '',
-              item.existing.id
-            );
-            updated++;
-          } else {
-            db.prepare(`
-              INSERT INTO customers (name, gstin, address, city, state, state_code, pincode, phone, email, bank_name, bank_account, bank_ifsc)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `).run(
-              d.name, d.gstin || '', d.address || '', d.city || '', d.state || '', Number(d.state_code) || 0,
-              d.pincode || '', d.phone || '', d.email || '', d.bank_name || '', d.bank_account || '', d.bank_ifsc || ''
-            );
-            created++;
-          }
-        } else if (entityType === 'products') {
-          const d = item.data;
-          if (item.action === 'update' && item.existing?.id) {
-            db.prepare(`
-              UPDATE products SET
-                name = ?, description = ?, hsn_code = ?, barcode = ?, unit = ?, price = ?,
-                gst_rate = ?, cess = ?, stock_quantity = ?
-              WHERE id = ?
-            `).run(
-              d.name, d.description || '', d.hsn_code || '', d.barcode || '', d.unit || 'Nos',
-              Number(d.price) || 0, Number(d.gst_rate) || 0, Number(d.cess) || 0, Number(d.stock_quantity) || 0,
-              item.existing.id
-            );
-            updated++;
-          } else {
-            db.prepare(`
-              INSERT INTO products (name, description, hsn_code, barcode, unit, price, gst_rate, cess, is_service, stock_quantity)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `).run(
-              d.name, d.description || '', d.hsn_code || '', d.barcode || '', d.unit || 'Nos',
-              Number(d.price) || 0, Number(d.gst_rate) || 0, Number(d.cess) || 0, 0, Number(d.stock_quantity) || 0
-            );
-            created++;
-          }
-        }
-      } catch (err) {
-        errors.push({
-          rowNumber: item.rowNumber,
-          identifier: item.data?.name || `Row ${item.rowNumber}`,
-          message: err.message,
-        });
-      }
-    }
-
-    saveDatabase();
-    return {
-      success: errors.length === 0,
-      created,
-      updated,
-      skipped,
-      failed: errors.length,
-      errors,
-    };
+  ipcMain.handle('import:executeBatch', async (_, payload = {}) => {
+    const result = executeImportBatch(getDatabase(), payload || {});
+    if (result.success) saveDatabase();
+    return result;
   });
 
 }
@@ -414,10 +912,6 @@ function registerSyncHandlers() {
 
   // Startup login gate (CompanySwitcher): portal credentials, remember-me,
   // logout and signup redirect. Powers sync + updates + all web connections.
-  ipcMain.handle('auth:login', async (_, data) => {
-    return syncService.loginWithPassword(data || {});
-  });
-
   ipcMain.handle('auth:status', async () => {
     return syncService.getStatus();
   });
@@ -432,23 +926,20 @@ function registerSyncHandlers() {
 
   ipcMain.handle('auth:google', async (_, data) => {
     const result = await syncService.googleLogin(!data || data.remember !== false);
-    console.log('[auth-google] result:', JSON.stringify(result));
     return result;
   });
 
-  ipcMain.handle('auth:googleIdToken', async (_, data) => {
-    return syncService.handoffGoogleIdToken(data && data.idToken, {
-      remember: !data || data.remember !== false,
-    });
+  ipcMain.handle('auth:continueOffline', async () => {
+    return syncService.continueOffline();
   });
 
-  ipcMain.handle('auth:signup', async (_, data) => {
-    const { shell } = require('electron');
-    const page = data && data.page === 'login' ? 'login' : 'register';
-    const portal = (syncService.loadConfig().serverUrl || syncService.PRODUCTION_PORTAL || 'https://invoixweb.vercel.app').replace(/\/+$/, '');
-    await shell.openExternal(`${portal}/${page}`);
-    return { success: true };
+  ipcMain.handle('auth:linkWorkspaceChoice', async (_, data) => {
+    return syncService.resolveWorkspaceLinkChoice(data && data.choice);
   });
+
+  // Legacy User-ID auth handlers (auth:login, auth:googleIdToken, auth:signup)
+  // were removed: signup is retired and the other two were never exposed in
+  // preload. Account entry is auth:google / auth:continueOffline above.
 
   ipcMain.handle('sync:signOut', async () => {
     return syncService.signOut();
@@ -458,28 +949,38 @@ function registerSyncHandlers() {
     return syncService.getStatus();
   });
 
-  ipcMain.handle('pending:list', async () => {
-    return pendingService.listPending();
+  ipcMain.handle('pending:list', async () => []);
+
+  ipcMain.handle('pending:approve', async () => {
+    throw new Error('Portal pending invoices have been retired. Review Drive proposals in Backup Centre.');
   });
 
-  ipcMain.handle('pending:approve', async (_, id) => {
-    return pendingService.approvePending(id);
-  });
-
-  ipcMain.handle('pending:reject', async (_, id) => {
-    return pendingService.rejectPending(id);
+  ipcMain.handle('pending:reject', async () => {
+    throw new Error('Portal pending invoices have been retired. Review Drive proposals in Backup Centre.');
   });
 
   ipcMain.handle('approvals:list', async () => {
-    return approvalsService.listApprovals();
+    const result = await approvalsService.listApprovals();
+    return result.success ? result.approvals : [];
   });
 
   ipcMain.handle('approvals:approve', async (_, id) => {
-    return approvalsService.approveApproval(id);
+    if (!toPositiveInt(id)) throw new Error('An approval id is required.');
+    const result = await approvalsService.approveApproval(id);
+    // Surface failures as errors so no UI can mistake them for success.
+    if (!result.success || result.status !== 'approved') {
+      throw new Error(result.error || `Approval was not applied (status: ${result.status}).`);
+    }
+    return result;
   });
 
   ipcMain.handle('approvals:reject', async (_, id) => {
-    return approvalsService.rejectApproval(id);
+    if (!toPositiveInt(id)) throw new Error('An approval id is required.');
+    const result = await approvalsService.rejectApproval(id);
+    if (!result.success || result.status !== 'rejected') {
+      throw new Error(result.error || `Rejection was not applied (status: ${result.status}).`);
+    }
+    return result;
   });
 
   ipcMain.handle('update:status', async () => {
@@ -501,12 +1002,17 @@ function registerSyncHandlers() {
   ipcMain.handle('update:dismiss', async (_, version) => {
     return updateService.dismissVersion(version);
   });
+
+  ipcMain.handle('update:setChannel', async (_, channel) => {
+    return updateService.setChannel(channel);
+  });
 }
 
 function registerDriveHandlers() {
   ipcMain.handle('drive:status', () => driveService.getStatus());
   ipcMain.handle('drive:health', () => driveService.getBackupHealth());
   ipcMain.handle('drive:connect', async (_, data) => driveService.connect(data || {}));
+  ipcMain.handle('drive:cancelConnect', () => driveService.cancelConnect());
   ipcMain.handle('drive:disconnect', async (_, data) => driveService.disconnect(data || {}));
   ipcMain.handle('drive:list', async () => {
     try {
@@ -522,9 +1028,49 @@ function registerDriveHandlers() {
     } catch (e) {}
     return driveService.backupNow({ reason: 'manual' });
   });
+  ipcMain.handle('drive:cancelBackup', () => driveService.cancelBackup());
   ipcMain.handle('drive:restore', async (_, data) => driveService.restore(data || {}));
   ipcMain.handle('drive:previewRestore', async (_, data) => driveService.previewRestore(data || {}));
   ipcMain.handle('drive:listSafetyCopies', () => database.listSafetyCopies());
+
+  // Safety copies are the rollback path after a bad restore. Deleting one is
+  // irreversible, so only exact pre-restore generations inside userData may be
+  // touched, never an arbitrary renderer-supplied path.
+  const resolveSafetyCopy = (file) => {
+    const fs = require('fs');
+    const pathMod = require('path');
+    const userData = pathMod.resolve(database.getUserDataDir());
+    const resolved = pathMod.resolve(String(file || ''));
+    if (pathMod.dirname(resolved) !== userData) {
+      throw new Error('Safety copy must live in the Invoix data folder.');
+    }
+    if (!/^pre-restore-.*\.db\.enc$/.test(pathMod.basename(resolved))) {
+      throw new Error('Not a pre-restore safety copy.');
+    }
+    if (!fs.existsSync(resolved)) throw new Error('Safety copy no longer exists.');
+    return resolved;
+  };
+
+  ipcMain.handle('drive:showSafetyCopyLocation', (_, { file } = {}) => {
+    try {
+      const { shell } = require('electron');
+      shell.showItemInFolder(resolveSafetyCopy(file));
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('drive:deleteSafetyCopy', (_, { file } = {}) => {
+    try {
+      const fs = require('fs');
+      const resolved = resolveSafetyCopy(file);
+      fs.unlinkSync(resolved);
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
   ipcMain.handle('drive:listProposals', async () => driveService.listProposals());
   ipcMain.handle('drive:fetchProposal', async (_, data) => driveService.fetchProposal(data || {}));
   ipcMain.handle('drive:acceptProposal', async (_, data) => driveService.acceptProposal(data || {}));
@@ -539,6 +1085,13 @@ function registerDriveHandlers() {
   ipcMain.handle('drive:resolveKeyConflict', async (_, data) => driveService.resolveKeyConflict(data || {}));
   ipcMain.handle('drive:migrateLegacyBackup', async (_, data) => driveService.migrateLegacyBackup(data || {}));
   ipcMain.handle('drive:resolveConflict', (_, action) => driveService.resolveConflict(action));
+  ipcMain.handle('drive:unlockVault', async (_, data) => driveService.unlockVault(data || {}));
+  ipcMain.handle('drive:initializeVault', async (_, data) => driveService.initializeVault(data || {}));
+  ipcMain.handle('drive:cancelVaultSetup', async () => driveService.cancelVaultSetup());
+  ipcMain.handle('drive:setupRecoveryKey', async (_, data) => driveService.setupRecoveryKey(data || {}));
+  ipcMain.handle('drive:retryPendingPublish', async () => driveService.retryPendingPublish());
+  ipcMain.handle('drive:getCatalog', async () => driveService.getCatalog());
+  ipcMain.handle('drive:updateCatalogProfile', async (_, data) => driveService.updateCatalogProfile(data || {}));
   ipcMain.handle('drive:setCustomClientConfig', async (_, data) => driveService.setCustomClientConfig(data || {}));
   ipcMain.handle('drive:clearCustomClientConfig', async () => driveService.clearCustomClientConfig());
   ipcMain.handle('drive:restart', () => driveService.restartApp());
@@ -561,30 +1114,37 @@ function registerCompanyHandlers() {
     return themeColors(theme);
   });
   ipcMain.handle('company:get', (_, id) => {
+    const st = syncService.getStatus();
+    if (st.mode === 'unset' && st.boundSub) return null;
     const db = getDatabase();
     if (id) return db.prepare('SELECT * FROM company WHERE id = ?').get(id);
     return db.prepare('SELECT * FROM company ORDER BY id LIMIT 1').get();
   });
 
   ipcMain.handle('company:getAll', () => {
+    const st = syncService.getStatus();
+    if (st.mode === 'unset' && st.boundSub) return [];
     const db = getDatabase();
     return db.prepare('SELECT * FROM company ORDER BY name').all();
   });
 
   ipcMain.handle('company:create', (_, data) => {
     const db = getDatabase();
+    const logoData = data.logo_data || backupService.readLogoDataFallback(data);
     const result = db.prepare(`
       INSERT INTO company (name, gstin, pan, address, city, state, state_code, pincode,
         phone, email, website, bank_name, bank_account, bank_branch, bank_ifsc,
-        invoice_prefix, invoice_last_number, pdf_path)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        logo_path, logo_data, invoice_prefix, invoice_last_number, pdf_path)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.name || 'New Company', data.gstin || '', data.pan || '',
       data.address || '', data.city || '', data.state || '', data.state_code || 0,
       data.pincode || '', data.phone || '', data.email || '', data.website || '',
       data.bank_name || '', data.bank_account || '', data.bank_branch || '', data.bank_ifsc || '',
+      data.logo_path || '', logoData || '',
       data.invoice_prefix || 'INV-', data.invoice_last_number || 0, data.pdf_path || ''
     );
+    db.exec(`UPDATE company SET stable_uid = 'cmp-' || id || '-' || lower(hex(randomblob(6))) WHERE id = ${Number(result.lastInsertRowid)} AND (stable_uid IS NULL OR stable_uid = '')`);
     saveDatabase();
     return db.prepare('SELECT * FROM company WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -592,10 +1152,20 @@ function registerCompanyHandlers() {
   ipcMain.handle('company:update', (_, data) => {
     const db = getDatabase();
     const id = data.id || 1;
-    const fields = Object.keys(data).filter(k => k !== 'id');
-    const setClause = fields.map(f => `${f} = ?`).join(', ');
-    const values = fields.map(f => data[f]);
-    db.prepare(`UPDATE company SET ${setClause} WHERE id = ?`).run(...values, id);
+    const payload = { ...data };
+    if (payload.logo_path && !payload.logo_data) {
+      const embedded = backupService.readLogoDataFallback(payload);
+      if (embedded) payload.logo_data = embedded;
+    } else if (payload.logo_path === '' && payload.logo_data === undefined) {
+      payload.logo_data = '';
+    }
+    const cols = new Set(db.prepare('PRAGMA table_info(company)').all().map((c) => c.name));
+    const fields = Object.keys(payload).filter((k) => k !== 'id' && cols.has(k));
+    if (fields.length > 0) {
+      const setClause = fields.map((f) => `${f} = ?`).join(', ');
+      const values = fields.map((f) => payload[f]);
+      db.prepare(`UPDATE company SET ${setClause} WHERE id = ?`).run(...values, id);
+    }
     saveDatabase();
     return db.prepare('SELECT * FROM company WHERE id = ?').get(id);
   });
@@ -645,20 +1215,32 @@ function registerCustomerHandlers() {
 
   ipcMain.handle('customers:create', (_, data) => {
     const db = getDatabase();
+    const cols = new Set(db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name));
+    const fields = ['name', 'gstin', 'address', 'city', 'district', 'state', 'state_code', 'pincode',
+      'phone', 'alt_phone', 'email', 'bank_name', 'bank_account', 'bank_branch', 'bank_ifsc',
+      'shipping_name', 'shipping_gstin', 'shipping_address', 'shipping_city', 'shipping_district',
+      'shipping_state', 'shipping_state_code', 'shipping_pincode'].filter((f) => cols.has(f));
+    const vals = fields.map((f) => (f === 'state_code' || f === 'shipping_state_code' ? (Number(data[f]) || 0) : (data[f] || '')));
     const result = db.prepare(
-      `INSERT INTO customers (name, gstin, address, city, state, state_code, pincode, phone, email)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(data.name, data.gstin, data.address, data.city, data.state, data.state_code, data.pincode, data.phone, data.email);
+      `INSERT INTO customers (${fields.join(', ')}) VALUES (${fields.map(() => '?').join(', ')})`
+    ).run(...vals);
     saveDatabase();
     return db.prepare('SELECT * FROM customers WHERE id = ?').get(result.lastInsertRowid);
   });
 
   ipcMain.handle('customers:update', (_, id, data) => {
     const db = getDatabase();
-    db.prepare(
-      `UPDATE customers SET name=?, gstin=?, address=?, city=?, state=?, state_code=?, pincode=?, phone=?, email=? WHERE id=?`
-    ).run(data.name, data.gstin, data.address, data.city, data.state, data.state_code, data.pincode, data.phone, data.email, id);
-    saveDatabase();
+    const cols = new Set(db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name));
+    const allowed = ['name', 'gstin', 'address', 'city', 'district', 'state', 'state_code', 'pincode',
+      'phone', 'alt_phone', 'email', 'bank_name', 'bank_account', 'bank_branch', 'bank_ifsc',
+      'shipping_name', 'shipping_gstin', 'shipping_address', 'shipping_city', 'shipping_district',
+      'shipping_state', 'shipping_state_code', 'shipping_pincode'].filter((f) => cols.has(f) && data[f] !== undefined);
+    if (allowed.length > 0) {
+      const setClause = allowed.map((f) => `${f} = ?`).join(', ');
+      const vals = allowed.map((f) => (f === 'state_code' || f === 'shipping_state_code' ? (Number(data[f]) || 0) : data[f]));
+      db.prepare(`UPDATE customers SET ${setClause} WHERE id = ?`).run(...vals, id);
+      saveDatabase();
+    }
     return db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
   });
 
@@ -695,9 +1277,9 @@ function registerProductHandlers() {
   ipcMain.handle('products:create', (_, data) => {
     const db = getDatabase();
     const result = db.prepare(
-      `INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity, barcode)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(data.name, data.description, data.hsn_code, data.unit, data.price, data.gst_rate, data.cess, data.is_service ? 1 : 0, data.stock_quantity || 0, data.barcode || '');
+      `INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity, barcode, mrp_marginal)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(data.name, data.description || '', data.hsn_code || '', data.unit || 'Nos', data.price || 0, data.gst_rate || 0, data.cess || 0, data.is_service ? 1 : 0, data.stock_quantity || 0, data.barcode || '', data.mrp_marginal || '');
     saveDatabase();
     return db.prepare('SELECT * FROM products WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -705,8 +1287,8 @@ function registerProductHandlers() {
   ipcMain.handle('products:update', (_, id, data) => {
     const db = getDatabase();
     db.prepare(
-      `UPDATE products SET name=?, description=?, hsn_code=?, unit=?, price=?, gst_rate=?, cess=?, is_service=?, stock_quantity=?, barcode=? WHERE id=?`
-    ).run(data.name, data.description, data.hsn_code, data.unit, data.price, data.gst_rate, data.cess, data.is_service ? 1 : 0, data.stock_quantity || 0, data.barcode || '', id);
+      `UPDATE products SET name=?, description=?, hsn_code=?, unit=?, price=?, gst_rate=?, cess=?, is_service=?, stock_quantity=?, barcode=?, mrp_marginal=? WHERE id=?`
+    ).run(data.name, data.description || '', data.hsn_code || '', data.unit || 'Nos', data.price || 0, data.gst_rate || 0, data.cess || 0, data.is_service ? 1 : 0, data.stock_quantity || 0, data.barcode || '', data.mrp_marginal || '', id);
     saveDatabase();
     return db.prepare('SELECT * FROM products WHERE id = ?').get(id);
   });
@@ -730,6 +1312,169 @@ function registerProductHandlers() {
     saveDatabase();
     return { success: true, stock_quantity: newQty };
   });
+}
+
+/** Latest e-way row, preferring a real portal number over an empty placeholder. */
+function getPreferredEwayBill(db, invoiceId) {
+  return db.prepare(`
+    SELECT * FROM eway_bills
+    WHERE invoice_id = ?
+    ORDER BY (CASE WHEN COALESCE(eway_bill_no, '') <> '' THEN 0 ELSE 1 END), id DESC
+    LIMIT 1
+  `).get(invoiceId) || null;
+}
+
+/**
+ * Upsert the single e-way row for an invoice.
+ *
+ * A row is only ever created with a real portal-issued number: an offline
+ * attempt lives in statutory_jobs and must not insert an empty placeholder
+ * that shadows the real row for `ORDER BY id DESC LIMIT 1` readers.
+ */
+function upsertEwayBillForInvoice(db, invoiceId, data = {}) {
+  const id = toPositiveInt(invoiceId);
+  if (!id) throw new Error('Invoice id is required.');
+  const ewayNo = String(data.eway_bill_no || '').trim();
+  const existing = getPreferredEwayBill(db, id);
+
+  if (existing) {
+    db.prepare(`
+      UPDATE eway_bills SET
+        eway_bill_no = COALESCE(NULLIF(?, ''), eway_bill_no),
+        eway_bill_date = COALESCE(NULLIF(?, ''), eway_bill_date),
+        valid_from = COALESCE(NULLIF(?, ''), valid_from),
+        valid_to = COALESCE(NULLIF(?, ''), valid_to),
+        part_a_json = COALESCE(NULLIF(?, ''), part_a_json),
+        part_b_json = COALESCE(NULLIF(?, ''), part_b_json),
+        transporter_name = COALESCE(NULLIF(?, ''), transporter_name),
+        transporter_id = COALESCE(NULLIF(?, ''), transporter_id),
+        vehicle_no = COALESCE(NULLIF(?, ''), vehicle_no),
+        distance = CASE WHEN ? > 0 THEN ? ELSE distance END
+      WHERE id = ?
+    `).run(
+      ewayNo,
+      String(data.eway_bill_date || ''),
+      String(data.valid_from || ''),
+      String(data.valid_to || ''),
+      String(data.part_a_json || ''),
+      String(data.part_b_json || ''),
+      String(data.transporter_name || ''),
+      String(data.transporter_id || ''),
+      String(data.vehicle_no || ''),
+      Number(data.distance) || 0,
+      Number(data.distance) || 0,
+      existing.id
+    );
+    // Empty placeholders must never shadow a real number for id-desc readers.
+    if (ewayNo) {
+      db.prepare("DELETE FROM eway_bills WHERE invoice_id = ? AND id <> ? AND COALESCE(eway_bill_no, '') = ''").run(id, existing.id);
+    }
+    return existing.id;
+  }
+
+  if (!ewayNo) return null;
+  const res = db.prepare(`
+    INSERT INTO eway_bills (
+      invoice_id, eway_bill_no, eway_bill_date, valid_from, valid_to,
+      part_a_json, part_b_json, transporter_name, transporter_id, vehicle_no, distance
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    ewayNo,
+    String(data.eway_bill_date || ''),
+    String(data.valid_from || ''),
+    String(data.valid_to || ''),
+    String(data.part_a_json || ''),
+    String(data.part_b_json || ''),
+    String(data.transporter_name || ''),
+    String(data.transporter_id || ''),
+    String(data.vehicle_no || ''),
+    Number(data.distance) || 0
+  );
+  return res.lastInsertRowid;
+}
+
+/**
+ * Delete an invoice and everything derived from it in one transaction.
+ *
+ * eway_bills is removed first (FK to invoices), ledger projections by their
+ * invoice-owned reference types, product stock is restored, then the items and
+ * the invoice itself. Allocations/settlements block the delete: removing them
+ * silently would corrupt the payment history.
+ */
+function deleteInvoiceCascade(db, id) {
+  const invoiceId = toPositiveInt(id);
+  if (!invoiceId) throw new Error('Invoice id is required.');
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+  if (!invoice) throw new Error(`Invoice #${invoiceId} not found.`);
+
+  const settled = db.prepare('SELECT COUNT(*) as c FROM settlements WHERE invoice_id = ?').get(invoiceId);
+  const settlementCount = Number(settled?.c) || 0;
+  if (settlementCount > 0) {
+    throw new Error(
+      `Invoice #${invoiceId} has ${settlementCount} settlement(s) allocated to it. Unallocate them before deleting the invoice.`
+    );
+  }
+
+  const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(invoiceId);
+  const isPurchase = String(invoice.type || '').toLowerCase() === 'purchase';
+
+  let inTransaction = false;
+  try {
+    db.exec('BEGIN');
+    inTransaction = true;
+
+    // 1. Statutory artefacts. eway_bills has a FK to invoices and would
+    // otherwise abort the delete; queued jobs are keyed by local_ref (and the
+    // legacy payload shape) so no portal retry can resurrect the invoice.
+    db.prepare('DELETE FROM eway_bills WHERE invoice_id = ?').run(invoiceId);
+    try {
+      const marker = `"invoiceId":${invoiceId}`;
+      db.prepare(
+        `DELETE FROM statutory_jobs
+         WHERE local_ref = ? OR payload_json LIKE ? OR payload_json LIKE ?`
+      ).run(`invoice:${invoiceId}`, `%${marker}}%`, `%${marker},%`);
+    } catch (_) {}
+
+    // 2. Ledger projections written for this invoice (sale + counter payment).
+    // Only invoice-owned reference types are touched: voucher entries reuse
+    // reference_id for voucher ids and must never be deleted here.
+    db.prepare(
+      "DELETE FROM ledger_entries WHERE reference_id = ? AND reference_type IN ('invoice', 'payment')"
+    ).run(invoiceId);
+
+    // 3. Stock. Invoice creation adjusts products.stock_quantity directly and
+    // never writes stock_ledger/batches (those are voucher-owned), so the
+    // product balance is the only invoice-owned stock state to restore.
+    for (const item of items) {
+      const productId = toPositiveInt(item.product_id);
+      const qty = Number(item.quantity) || 0;
+      if (!productId || !qty) continue;
+      const undo = isPurchase ? -qty : qty;
+      db.prepare('UPDATE products SET stock_quantity = COALESCE(stock_quantity, 0) + ? WHERE id = ?').run(undo, productId);
+    }
+
+    db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(invoiceId);
+    db.prepare('DELETE FROM invoices WHERE id = ?').run(invoiceId);
+    db.exec('COMMIT');
+    inTransaction = false;
+  } catch (err) {
+    if (inTransaction) {
+      try { db.exec('ROLLBACK'); } catch (_) {}
+    }
+    throw err;
+  }
+  return { success: true, id: invoiceId };
+}
+
+/** Invoice row plus its line items for the statutory portal handlers. */
+function getInvoiceRecord(db, invoiceId) {
+  const id = toPositiveInt(invoiceId);
+  if (!id) throw new Error('Invoice id is required.');
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id);
+  if (!invoice) throw new Error('Invoice not found');
+  invoice.items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(id);
+  return invoice;
 }
 
 function registerInvoiceHandlers() {
@@ -769,12 +1514,20 @@ function registerInvoiceHandlers() {
     const db = getDatabase();
     const invoice = db.prepare(
       `SELECT i.*, c.name as customer_name, c.gstin as customer_gstin, c.address as customer_address,
-       c.city as customer_city, c.state as customer_state, c.state_code as customer_state_code,
-       c.pincode as customer_pincode, c.phone as customer_phone, c.email as customer_email
-       FROM invoices i JOIN customers c ON i.customer_id = c.id WHERE i.id = ?`
+       c.city as customer_city, c.district as customer_district, c.state as customer_state, c.state_code as customer_state_code,
+       c.pincode as customer_pincode, c.phone as customer_phone, c.alt_phone as customer_alt_phone, c.email as customer_email
+       FROM invoices i LEFT JOIN customers c ON i.customer_id = c.id WHERE i.id = ?`
     ).get(id);
     if (invoice) {
       invoice.items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(id);
+      invoice.company = invoice.company_id
+        ? db.prepare('SELECT * FROM company WHERE id = ?').get(invoice.company_id) || null
+        : null;
+      try {
+        invoice.eway_bill = getPreferredEwayBill(db, id);
+      } catch (e) {
+        invoice.eway_bill = null;
+      }
     }
     return invoice;
   });
@@ -792,29 +1545,60 @@ function registerInvoiceHandlers() {
 
   ipcMain.handle('invoices:updatePayment', (_, id, paidAmount) => {
     const db = getDatabase();
-    db.prepare('UPDATE invoices SET paid_amount = ? WHERE id = ?').run(paidAmount, id);
+    const invoiceId = toPositiveInt(id);
+    if (!invoiceId) throw new Error('Invoice id is required.');
+    const paid = Number(paidAmount);
+    if (!Number.isFinite(paid) || paid < 0) throw new Error('paidAmount must be a non-negative number.');
+    const result = db.prepare('UPDATE invoices SET paid_amount = ? WHERE id = ?').run(paid, invoiceId);
+    if (result.changes === 0) throw new Error(`Invoice #${invoiceId} not found.`);
     saveDatabase();
-    return db.prepare('SELECT * FROM invoices WHERE id = ?').get(id);
+    return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
   });
 
   ipcMain.handle('invoices:delete', (_, id) => {
     const db = getDatabase();
-    db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(id);
-    db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
+    const result = deleteInvoiceCascade(db, id);
     saveDatabase();
-    return { success: true };
+    return result;
   });
 
   ipcMain.handle('invoices:getDraft', (_, companyId, options) => {
     return draftService.getDraft(companyId, options);
   });
 
-  ipcMain.handle('invoices:saveDraft', (_, { companyId, data, options }) => {
-    return draftService.saveDraft(companyId, data, options);
+  ipcMain.handle('invoices:saveDraft', (_, { companyId, data, options } = {}) => {
+    const cid = toPositiveInt(companyId);
+    if (!cid) return { success: false, error: 'COMPANY_REQUIRED', message: 'companyId is required to save a draft.' };
+    return draftService.saveDraft(cid, data || {}, options || {});
   });
 
-  ipcMain.handle('invoices:clearDraft', (_, companyId, options) => {
-    return draftService.clearDraft(companyId, options);
+  // Accepts the legacy (companyId, options) call and the newer ({ userId }) shape.
+  ipcMain.handle('invoices:clearDraft', (_, companyIdOrOptions, maybeOptions) => {
+    let companyId = companyIdOrOptions;
+    let options = maybeOptions || {};
+    if (companyIdOrOptions && typeof companyIdOrOptions === 'object') {
+      options = companyIdOrOptions;
+      companyId = options.companyId !== undefined ? options.companyId : options.company_id;
+    }
+    let cid = toPositiveInt(companyId);
+    if (!cid && options.userId !== undefined && options.userId !== null) {
+      // Only the user is known: resolve the per-user draft file(s) on disk.
+      const matches = draftService.listDraftsForUser(options.userId);
+      if (matches.length === 1) {
+        cid = matches[0].companyId;
+      } else if (matches.length > 1) {
+        return {
+          success: false,
+          error: 'COMPANY_REQUIRED',
+          message: 'Multiple company drafts exist for this user; pass companyId.',
+          companies: matches.map((m) => m.companyId),
+        };
+      } else {
+        return { success: true, removed: [], note: 'No draft found for this user.' };
+      }
+    }
+    if (!cid) return { success: false, error: 'COMPANY_REQUIRED', message: 'companyId is required to clear a draft.' };
+    return draftService.clearDraft(cid, options);
   });
 
   ipcMain.handle('invoices:nextNo', (_, companyId) => {
@@ -978,12 +1762,54 @@ function registerReportHandlers() {
 }
 
 function registerPdfHandlers() {
-  ipcMain.handle('pdf:generateInvoice', async (_, invoiceId) => {
-    return pdfGenerator.generateInvoice(invoiceId);
+  ipcMain.handle('pdf:generateInvoice', async (_, invoiceId, options) => {
+    return pdfGenerator.generateInvoice(invoiceId, options);
   });
-  ipcMain.handle('pdf:printInvoice', async (_, invoiceId) => {
-    return pdfGenerator.printInvoice(invoiceId);
+  ipcMain.handle('pdf:printInvoice', async (_, invoiceId, options) => {
+    return pdfGenerator.printInvoice(invoiceId, options);
   });
+}
+
+/**
+ * Merge portal-issued e-invoice identifiers into the invoice.
+ *
+ * Only fields the portal actually returned are written: an unavailable portal
+ * must never wipe an IRN/ack/QR that is already registered. Returns the merged
+ * identifiers so the caller can report them.
+ */
+function mergeEinvoiceIdentifiers(db, invoiceId, portalResult = {}) {
+  const id = toPositiveInt(invoiceId);
+  if (!id) throw new Error('Invoice id is required.');
+  const existing = db.prepare('SELECT irn, ack_no, ack_date, signed_qr FROM invoices WHERE id = ?').get(id);
+  if (!existing) throw new Error(`Invoice #${id} not found.`);
+
+  const incoming = {
+    irn: String(portalResult.irn || ''),
+    ack_no: String(portalResult.ackNo || ''),
+    ack_date: String(portalResult.ackDate || ''),
+    signed_qr: String(portalResult.signedQr || '')
+  };
+  const columns = Object.keys(incoming).filter((col) => incoming[col]);
+  if (columns.length) {
+    db.prepare(`UPDATE invoices SET ${columns.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`)
+      .run(...columns.map((c) => incoming[c]), id);
+  }
+  const merged = {};
+  for (const col of Object.keys(incoming)) merged[col] = incoming[col] || existing[col] || '';
+  return merged;
+}
+
+/** GSTR-1 data for the portal payload, using the real company table and report engine. */
+function buildGstr1PortalPayload(db, { companyId = 1, period = '062026', from = '', to = '' } = {}) {
+  const company = db.prepare('SELECT * FROM company WHERE id = ?').get(companyId) || {};
+  const defaultTaxUnit = db.prepare('SELECT * FROM tax_units WHERE company_id = ? AND is_default = 1').get(companyId);
+  const gstin = defaultTaxUnit?.gstin || company.gstin || '';
+
+  // ReportEngine.generateGstr1Report is the real method (generateGstr1 does not exist on the engine).
+  const reportRes = core.reportEngine.generateGstr1Report(db, { companyId, fp: period, from, to });
+  const payload = core.buildPortalGstr1(reportRes.data, { gstin, fp: period });
+  const validation = core.validateGstr1PortalPayload(payload);
+  return { payload, validation, gstin, period };
 }
 
 function registerAccountingHandlers() {
@@ -994,8 +1820,43 @@ function registerAccountingHandlers() {
   });
 
   // Vouchers
-  ipcMain.handle('vouchers:create', (_, data) => {
-    return accountingService.createVoucher(data);
+  ipcMain.handle('vouchers:create', (_, data = {}) => {
+    if (!data || typeof data !== 'object') throw new Error('Voucher payload is required.');
+    const db = getDatabase();
+    const companyId = requireCompanyId(data.company_id, 'vouchers:create');
+    if (!data.voucher_type_id && !data.voucher_type_key) {
+      throw new Error('voucher_type_id or voucher_type_key is required.');
+    }
+    const payload = { ...data, company_id: companyId };
+
+    // Resolve the voucher type key from the id when the caller only sent an id.
+    let voucherTypeKey = String(payload.voucher_type_key || '').toUpperCase();
+    if (!voucherTypeKey && payload.voucher_type_id) {
+      const vt = db.prepare('SELECT internal_key FROM voucher_types WHERE id = ? AND company_id = ?')
+        .get(payload.voucher_type_id, companyId);
+      voucherTypeKey = vt ? String(vt.internal_key || '').toUpperCase() : '';
+    }
+
+    // Journals accept journal_entries OR items OR entries, but never zero lines.
+    if (voucherTypeKey === 'JOURNAL') {
+      const rawLines = payload.journal_entries || payload.items || payload.entries || [];
+      const lines = (Array.isArray(rawLines) ? rawLines : []).filter((line) =>
+        line && toPositiveInt(line.ledger_id) && (Number(line.debit) > 0 || Number(line.credit) > 0)
+      );
+      if (lines.length === 0) {
+        throw new Error('A journal voucher needs at least one line with a ledger and a debit or credit amount.');
+      }
+      const debit = lines.reduce((sum, l) => sum + (Number(l.debit) || 0), 0);
+      const credit = lines.reduce((sum, l) => sum + (Number(l.credit) || 0), 0);
+      if (Math.abs(debit - credit) > 0.01) {
+        throw new Error(`Journal is not balanced: debits ${debit.toFixed(2)} != credits ${credit.toFixed(2)}.`);
+      }
+      payload.journal_entries = lines;
+    }
+
+    const result = accountingService.createVoucher(payload);
+    // id is canonical; voucher_id is kept for existing callers.
+    return { ...result, voucher_id: result.id };
   });
   ipcMain.handle('vouchers:getAll', (_, filters) => {
     return accountingService.getVouchers(filters);
@@ -1004,6 +1865,7 @@ function registerAccountingHandlers() {
     return accountingService.getVoucherById(id);
   });
   ipcMain.handle('vouchers:cancel', (_, { voucherId, reason } = {}) => {
+    if (!toPositiveInt(voucherId)) throw new Error('voucherId is required to cancel a voucher.');
     return accountingService.cancelVoucher(voucherId, reason);
   });
 
@@ -1037,12 +1899,14 @@ function registerAccountingHandlers() {
 
   ipcMain.handle('ledgers:update', (_, { id, data } = {}) => {
     const db = getDatabase();
-    db.prepare(`
+    if (!toPositiveInt(id)) throw new Error('Ledger id is required.');
+    if (!data || typeof data !== 'object') throw new Error('Ledger update payload is required.');
+    const result = db.prepare(`
       UPDATE ledgers SET name = ?, group_id = ?, kind = ?, opening_balance = ?
       WHERE id = ? AND is_system = 0
     `).run(data.name, data.group_id, data.kind || 'GENERAL', data.opening_balance || 0, id);
     saveDatabase();
-    return { success: true };
+    return { success: result.changes > 0, id };
   });
 
   ipcMain.handle('ledgers:delete', (_, id) => {
@@ -1062,14 +1926,16 @@ function registerAccountingHandlers() {
     return db.prepare('SELECT * FROM godowns WHERE company_id = ? AND is_active = 1').all(companyId || 1);
   });
 
-  ipcMain.handle('godowns:create', (_, data) => {
+  ipcMain.handle('godowns:create', (_, data = {}) => {
     const db = getDatabase();
-    db.prepare(`
+    const companyId = requireCompanyId(data.company_id, 'godowns:create');
+    if (!String(data.name || '').trim()) throw new Error('Godown name is required.');
+    const result = db.prepare(`
       INSERT INTO godowns (company_id, name, location, is_default, is_active)
       VALUES (?, ?, ?, ?, 1)
-    `).run(data.company_id || 1, data.name, data.location || '', data.is_default ? 1 : 0);
+    `).run(companyId, String(data.name).trim(), data.location || '', data.is_default ? 1 : 0);
     saveDatabase();
-    return { success: true };
+    return { success: true, id: result.lastInsertRowid, company_id: companyId };
   });
 
   ipcMain.handle('batches:getByItem', (_, { companyId, itemId } = {}) => {
@@ -1148,7 +2014,7 @@ function registerAccountingHandlers() {
 
   ipcMain.handle('returns:ewaybillApply', async (_, { invoiceId, transporterDetails }) => {
     const db = getDatabase();
-    const invoice = invoiceService.getInvoiceById(invoiceId);
+    const invoice = getInvoiceRecord(db, invoiceId);
     if (!invoice) throw new Error('Invoice not found');
     const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(invoice.company_id || 1) || {};
     const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(invoice.customer_id) || {};
@@ -1188,24 +2054,18 @@ function registerAccountingHandlers() {
 
     const now = new Date().toISOString();
 
-    db.prepare(`
-      INSERT INTO eway_bills (
-        invoice_id, eway_bill_no, eway_bill_date, valid_from, valid_to,
-        part_a_json, part_b_json, transporter_name, transporter_id, vehicle_no, distance
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      invoiceId,
-      ewbNo,
-      ewbNo ? now.slice(0, 10) : '',
-      ewbPayload.validFrom,
-      ewbPayload.validTo,
-      JSON.stringify(ewbPayload.partA),
-      JSON.stringify(ewbPayload.partB),
-      (transporterDetails && transporterDetails.transporterName) || '',
-      (transporterDetails && transporterDetails.transporterId) || '',
-      (transporterDetails && transporterDetails.vehicleNo) || '',
-      ewbPayload.distance
-    );
+    upsertEwayBillForInvoice(db, invoiceId, {
+      eway_bill_no: ewbNo,
+      eway_bill_date: ewbNo ? now.slice(0, 10) : '',
+      valid_from: ewbPayload.validFrom || '',
+      valid_to: ewbPayload.validTo || '',
+      part_a_json: JSON.stringify(ewbPayload.partA),
+      part_b_json: JSON.stringify(ewbPayload.partB),
+      transporter_name: (transporterDetails && transporterDetails.transporterName) || '',
+      transporter_id: (transporterDetails && transporterDetails.transporterId) || '',
+      vehicle_no: (transporterDetails && transporterDetails.vehicleNo) || '',
+      distance: ewbPayload.distance
+    });
 
     if (ewbNo) {
       db.prepare('UPDATE invoices SET eway_bill_no = ?, eway_bill_date = ? WHERE id = ?')
@@ -1215,10 +2075,11 @@ function registerAccountingHandlers() {
     // Queue in statutory_jobs if offline
     if (!ewbNo) {
       try {
+        db.prepare("DELETE FROM statutory_jobs WHERE local_ref = ? AND status = 'QUEUED'").run(`invoice:${invoiceId}`);
         db.prepare(`
-          INSERT INTO statutory_jobs (company_id, job_type, entity_id, payload_json, status)
-          VALUES (?, 'EWAY_BILL', ?, ?, 'QUEUED')
-        `).run(invoice.company_id || 1, invoiceId, JSON.stringify(ewbPayload));
+          INSERT INTO statutory_jobs (company_id, voucher_id, kind, payload_json, local_ref, status)
+          VALUES (?, 0, 'EWAY_BILL', ?, ?, 'QUEUED')
+        `).run(invoice.company_id || 1, JSON.stringify({ ...ewbPayload, invoiceId }), `invoice:${invoiceId}`);
       } catch (e) {}
     }
 
@@ -1228,7 +2089,7 @@ function registerAccountingHandlers() {
 
   ipcMain.handle('returns:einvoiceGenerate', async (_, invoiceId) => {
     const db = getDatabase();
-    const invoice = invoiceService.getInvoiceById(invoiceId);
+    const invoice = getInvoiceRecord(db, invoiceId);
     if (!invoice) throw new Error('Invoice not found');
     const comp = db.prepare('SELECT * FROM company WHERE id = ?').get(invoice.company_id || 1) || {};
     const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(invoice.customer_id) || {};
@@ -1250,69 +2111,70 @@ function registerAccountingHandlers() {
       place_of_supply_code: invoice.place_of_supply || customer.state_code
     };
     const einvResult = core.generateEinvoicePayload(merged, comp);
-    let finalIrn = einvResult.irn || '';
-    let finalAckNo = einvResult.ackNo || '';
-    let finalAckDate = einvResult.ackDate || '';
-    let finalQr = einvResult.qrString || '';
-    let status = 'QUEUED';
+    const existing = db.prepare('SELECT irn, ack_no, ack_date, signed_qr FROM invoices WHERE id = ?').get(invoiceId) || {};
 
+    let portalResult = null;
+    let portalError = null;
     const portalConfigured = Boolean(process.env.INVOIX_PORTAL_USER && process.env.INVOIX_PORTAL_PASS);
     if (portalConfigured && core.StatutoryPortalClient) {
       try {
         const portal = new core.StatutoryPortalClient();
         const portalRes = await portal.registerEinvoice(einvResult.payload);
         if (portalRes && portalRes.irn) {
-          finalIrn = portalRes.irn;
-          finalAckNo = portalRes.ackNo;
-          finalAckDate = portalRes.ackDate;
-          finalQr = portalRes.signedQr;
-          status = 'REGISTERED';
+          portalResult = portalRes;
+        } else {
+          portalError = 'The portal did not return an IRN.';
         }
       } catch (err) {
-        console.warn('[returns:einvoiceGenerate] Portal call failed, queueing offline:', err.message);
+        portalError = err.message || String(err);
+        console.warn('[returns:einvoiceGenerate] Portal call failed, keeping existing identifiers:', portalError);
       }
     }
 
-    db.prepare(`
-      UPDATE invoices
-      SET irn = ?, ack_no = ?, ack_date = ?, signed_qr = ?
-      WHERE id = ?
-    `).run(finalIrn, finalAckNo, finalAckDate, finalQr, invoiceId);
+    // Only successfully obtained fields are written; existing identifiers survive.
+    const identifiers = mergeEinvoiceIdentifiers(db, invoiceId, portalResult || {});
+    const status = portalResult ? 'REGISTERED' : (portalConfigured ? 'FAILED' : 'QUEUED');
 
     // Queue job if offline / not registered
-    if (!finalIrn) {
+    if (!identifiers.irn) {
       try {
+        db.prepare("DELETE FROM statutory_jobs WHERE local_ref = ? AND status = 'QUEUED'").run(`invoice:${invoiceId}`);
         db.prepare(`
-          INSERT INTO statutory_jobs (company_id, job_type, entity_id, payload_json, status)
-          VALUES (?, 'EINVOICE_REGISTRATION', ?, ?, 'QUEUED')
-        `).run(invoice.company_id || 1, invoiceId, JSON.stringify(einvResult.payload));
+          INSERT INTO statutory_jobs (company_id, voucher_id, kind, payload_json, local_ref, status)
+          VALUES (?, 0, 'EINVOICE_REGISTRATION', ?, ?, 'QUEUED')
+        `).run(invoice.company_id || 1, JSON.stringify({ ...einvResult.payload, invoiceId }), `invoice:${invoiceId}`);
       } catch (e) {}
     }
 
     saveDatabase();
     return {
       ...einvResult,
-      irn: finalIrn,
-      ackNo: finalAckNo,
-      ackDate: finalAckDate,
-      qrString: finalQr,
-      status
+      irn: identifiers.irn,
+      ackNo: identifiers.ack_no,
+      ackDate: identifiers.ack_date,
+      qrString: identifiers.signed_qr,
+      status,
+      error: portalError,
+      preservedExisting: Boolean(existing.irn)
     };
   });
 
   // Banking & Reconciliation
-  ipcMain.handle('banking:importStatement', (_, { companyId, bankAccountId, fileContent, format = 'MT940' } = {}) => {
+  ipcMain.handle('banking:importStatement', (_, payload = {}) => {
     const db = getDatabase();
-    const cid = companyId || 1;
-    let parsedLines = [];
-    if (format === 'MT940') {
-      const parsed = core.parseMT940(fileContent);
-      parsedLines = parsed.lines;
-    } else {
-      const parsed = core.parseBankCsv(fileContent);
-      parsedLines = parsed.lines;
+    const { companyId, bankAccountId, fileContent, format = 'MT940' } = payload || {};
+    const cid = requireCompanyId(companyId, 'banking:importStatement');
+    const accountId = toPositiveInt(bankAccountId);
+    if (!accountId) throw new Error('bankAccountId is required.');
+    const account = db.prepare('SELECT id FROM bank_accounts WHERE id = ? AND company_id = ?').get(accountId, cid);
+    if (!account) return { ok: false, imported: 0, parsed: 0, error: `Bank account #${accountId} not found for this company.` };
+
+    const { lines, errors } = parseStatementText(fileContent, format);
+    if (!lines.length) {
+      return { ok: false, imported: 0, parsed: 0, error: errors[0] || 'No statement lines could be parsed.' };
     }
 
+    const today = new Date().toISOString().slice(0, 10);
     const stmt = db.prepare(`
       INSERT INTO bank_statement_lines (
         company_id, bank_account_id, statement_date, description, reference,
@@ -1321,22 +2183,34 @@ function registerAccountingHandlers() {
     `);
 
     let count = 0;
-    for (const l of parsedLines) {
-      stmt.run(
-        cid,
-        bankAccountId,
-        l.statementDate,
-        l.description || '',
-        l.reference || '',
-        l.debit || 0,
-        l.credit || 0,
-        l.balance || 0,
-        format
-      );
-      count++;
+    let inTransaction = false;
+    try {
+      db.exec('BEGIN');
+      inTransaction = true;
+      for (const l of lines) {
+        stmt.run(
+          cid,
+          accountId,
+          l.statement_date || today,
+          l.description || '',
+          l.reference || '',
+          l.debit || 0,
+          l.credit || 0,
+          l.balance || 0,
+          format
+        );
+        count++;
+      }
+      db.exec('COMMIT');
+      inTransaction = false;
+    } catch (err) {
+      if (inTransaction) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+      }
+      return { ok: false, imported: 0, parsed: lines.length, error: err.message };
     }
     saveDatabase();
-    return { importedCount: count };
+    return { ok: true, imported: count, parsed: lines.length, error: null };
   });
 
   ipcMain.handle('banking:getStatementLines', (_, { companyId, bankAccountId } = {}) => {
@@ -1375,7 +2249,7 @@ function registerAccountingHandlers() {
   // Legacy XML Interoperability
   ipcMain.handle('interop:importLegacyXml', (_, { companyId, xmlContent } = {}) => {
     const db = getDatabase();
-    const cid = companyId || 1;
+    const cid = requireCompanyId(companyId, 'interop:importLegacyXml');
     const parsed = core.parseLegacyXml(xmlContent);
     if (!parsed || !parsed.root) throw new Error('Invalid XML format');
 
@@ -1384,50 +2258,54 @@ function registerAccountingHandlers() {
     const godowns = core.mapLegacyGodowns(parsed.root, cid);
     const vouchers = core.mapLegacyVouchers(parsed.root, cid);
 
-    db.prepare(`
-      INSERT INTO import_jobs (company_id, source, status, total_rows, started_at)
-      VALUES (?, 'TALLY', 'RUNNING', ?, datetime('now','localtime'))
-    `).run(cid, ledgers.length + products.length + vouchers.length);
-    const jobId = db.prepare('SELECT last_insert_rowid() AS id').get().id;
+    const result = withTransaction(db, () => {
+      db.prepare(`
+        INSERT INTO import_jobs (company_id, source, status, total_rows, started_at)
+        VALUES (?, 'TALLY', 'RUNNING', ?, datetime('now','localtime'))
+      `).run(cid, ledgers.length + products.length + vouchers.length);
+      const jobId = db.prepare('SELECT last_insert_rowid() AS id').get().id;
 
-    let createdCount = 0;
-    for (const l of ledgers) {
-      const existing = db.prepare('SELECT id FROM ledgers WHERE company_id = ? AND name = ?').get(cid, l.name);
-      if (!existing) {
-        db.prepare(`
-          INSERT INTO ledgers (company_id, name, group_id, is_group, kind, opening_balance, is_system)
-          VALUES (?, ?, 1, ?, ?, ?, 0)
-        `).run(cid, l.name, l.is_group, l.kind, l.opening_balance);
-        createdCount++;
+      let createdCount = 0;
+      for (const l of ledgers) {
+        const existing = db.prepare('SELECT id FROM ledgers WHERE company_id = ? AND name = ?').get(cid, l.name);
+        if (!existing) {
+          db.prepare(`
+            INSERT INTO ledgers (company_id, name, group_id, is_group, kind, opening_balance, is_system)
+            VALUES (?, ?, 1, ?, ?, ?, 0)
+          `).run(cid, l.name, l.is_group, l.kind, l.opening_balance);
+          createdCount++;
+        }
       }
-    }
 
-    for (const p of products) {
-      const existing = db.prepare('SELECT id FROM products WHERE name = ?').get(p.name);
-      if (!existing) {
-        db.prepare(`
-          INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(p.name, p.description, p.hsn_code, p.unit, p.price, p.gst_rate, p.cess, p.is_service, p.stock_quantity);
-        createdCount++;
+      for (const p of products) {
+        const existing = db.prepare('SELECT id FROM products WHERE name = ?').get(p.name);
+        if (!existing) {
+          db.prepare(`
+            INSERT INTO products (name, description, hsn_code, unit, price, gst_rate, cess, is_service, stock_quantity)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(p.name, p.description, p.hsn_code, p.unit, p.price, p.gst_rate, p.cess, p.is_service, p.stock_quantity);
+          createdCount++;
+        }
       }
-    }
 
-    db.prepare(`
-      UPDATE import_jobs
-      SET status = 'COMPLETED', processed_rows = ?, created_rows = ?, finished_at = datetime('now','localtime')
-      WHERE id = ?
-    `).run(ledgers.length + products.length, createdCount, jobId);
+      db.prepare(`
+        UPDATE import_jobs
+        SET status = 'COMPLETED', processed_rows = ?, created_rows = ?, finished_at = datetime('now','localtime')
+        WHERE id = ?
+      `).run(ledgers.length + products.length, createdCount, jobId);
+
+      return {
+        jobId,
+        ledgersCount: ledgers.length,
+        productsCount: products.length,
+        godownsCount: godowns.length,
+        vouchersCount: vouchers.length,
+        createdCount
+      };
+    });
 
     saveDatabase();
-    return {
-      jobId,
-      ledgersCount: ledgers.length,
-      productsCount: products.length,
-      godownsCount: godowns.length,
-      vouchersCount: vouchers.length,
-      createdCount
-    };
+    return result;
   });
 
   ipcMain.handle('interop:exportLegacyXml', (_, { companyId, entity = 'ledgers' } = {}) => {
@@ -1461,7 +2339,8 @@ function registerAccountingHandlers() {
 
   // Settlements & Invoice Allocations
   ipcMain.handle('settlements:allocate', (_, params = {}) => {
-    return accountingService.allocatePayment(params.companyId || 1, params);
+    const companyId = requireCompanyId(params.companyId, 'settlements:allocate');
+    return accountingService.allocatePayment(companyId, { ...params, companyId });
   });
   ipcMain.handle('settlements:unallocate', (_, { settlementId } = {}) => {
     return accountingService.unallocate(settlementId);
@@ -1477,22 +2356,66 @@ function registerAccountingHandlers() {
   ipcMain.handle('bankRecon:listAccounts', (_, { companyId = 1 } = {}) => {
     return accountingService.listBankAccounts(companyId);
   });
-  ipcMain.handle('bankRecon:createAccount', (_, { companyId = 1, ...data } = {}) => {
-    return accountingService.createBankAccount(companyId, data);
+  ipcMain.handle('bankRecon:createAccount', (_, { companyId, ...data } = {}) => {
+    const cid = requireCompanyId(companyId, 'bankRecon:createAccount');
+    return accountingService.createBankAccount(cid, data);
   });
-  ipcMain.handle('bankRecon:importStatement', (_, { companyId = 1, bankAccountId, lines = [] } = {}) => {
-    return accountingService.importBankStatement(companyId, bankAccountId, lines);
+  // Accepts { companyId, bankAccountId, lines } AND { companyId, bankAccountId, fileContent, format }.
+  ipcMain.handle('bankRecon:importStatement', (_, payload = {}) => {
+    const db = getDatabase();
+    const { companyId, bankAccountId, lines, fileContent, format } = payload || {};
+    let cid;
+    try {
+      cid = requireCompanyId(companyId, 'bankRecon:importStatement');
+    } catch (err) {
+      return { ok: false, imported: 0, parsed: 0, error: err.message };
+    }
+    const accountId = toPositiveInt(bankAccountId);
+    if (!accountId) return { ok: false, imported: 0, parsed: 0, error: 'bankAccountId is required.' };
+    const account = db.prepare('SELECT id FROM bank_accounts WHERE id = ? AND company_id = ?').get(accountId, cid);
+    if (!account) return { ok: false, imported: 0, parsed: 0, error: `Bank account #${accountId} not found for this company.` };
+
+    let normalizedLines = Array.isArray(lines) ? lines : [];
+    let parseErrors = [];
+    if (normalizedLines.length === 0 && typeof fileContent === 'string' && fileContent.trim()) {
+      const parsed = parseStatementText(fileContent, format);
+      normalizedLines = parsed.lines;
+      parseErrors = parsed.errors;
+    }
+    if (normalizedLines.length === 0) {
+      return { ok: false, imported: 0, parsed: 0, error: parseErrors[0] || 'No statement lines to import.' };
+    }
+
+    const result = accountingService.importBankStatement(cid, accountId, normalizedLines);
+    return {
+      ok: result?.ok !== false,
+      imported: Number(result?.imported) || 0,
+      parsed: normalizedLines.length,
+      error: result?.error || null,
+    };
   });
-  ipcMain.handle('bankRecon:reconcile', (_, { companyId = 1, bankAccountId, from, to } = {}) => {
-    return accountingService.reconcileBank(companyId, { bankAccountId, from, to });
+  ipcMain.handle('bankRecon:reconcile', (_, { companyId, bankAccountId, from, to } = {}) => {
+    const cid = requireCompanyId(companyId, 'bankRecon:reconcile');
+    return accountingService.reconcileBank(cid, { bankAccountId, from, to });
   });
 
   // PDC Register & Cheques
-  ipcMain.handle('pdc:list', (_, { companyId = 1, status = '', from = '', to = '' } = {}) => {
-    return accountingService.listPdcCheques(companyId, { status, from, to });
+  ipcMain.handle('pdc:list', (_, { companyId, status = '', from = '', to = '' } = {}) => {
+    const cid = requireCompanyId(companyId, 'pdc:list');
+    return accountingService.listPdcCheques(cid, { status, from, to });
   });
-  ipcMain.handle('pdc:updateStatus', (_, { companyId = 1, settlementId, status, clearedDate = '' } = {}) => {
-    return accountingService.updateChequeStatus(companyId, settlementId, status, clearedDate);
+  ipcMain.handle('pdc:updateStatus', (_, { companyId, settlementId, status, clearedDate = '' } = {}) => {
+    const db = getDatabase();
+    const sid = toPositiveInt(settlementId);
+    if (!sid) throw new Error('settlementId is required.');
+    const settlement = db.prepare('SELECT id, company_id FROM settlements WHERE id = ?').get(sid);
+    if (!settlement) throw new Error(`Cheque settlement #${sid} not found.`);
+    const requested = toPositiveInt(companyId);
+    if (requested && requested !== Number(settlement.company_id)) {
+      throw new Error('Cheque settlement does not belong to the selected company.');
+    }
+    // Company comes from the settlement record - never from a company-1 default.
+    return accountingService.updateChequeStatus(Number(settlement.company_id), sid, status, clearedDate);
   });
   ipcMain.handle('pdc:printCheque', async (_, { settlement } = {}) => {
     return pdfGenerator.printCheque(settlement);
@@ -1505,8 +2428,9 @@ function registerAccountingHandlers() {
   ipcMain.handle('voucherTemplates:list', (_, { companyId = 1 } = {}) => {
     return accountingService.listVoucherTemplates(companyId);
   });
-  ipcMain.handle('voucherTemplates:save', (_, { companyId = 1, ...data } = {}) => {
-    return accountingService.saveVoucherTemplate(companyId, data);
+  ipcMain.handle('voucherTemplates:save', (_, { companyId, ...data } = {}) => {
+    const cid = requireCompanyId(companyId, 'voucherTemplates:save');
+    return accountingService.saveVoucherTemplate(cid, data);
   });
   ipcMain.handle('voucherTemplates:get', (_, { companyId = 1, templateId } = {}) => {
     return accountingService.getVoucherTemplate(companyId, templateId);
@@ -1554,57 +2478,33 @@ function registerAccountingHandlers() {
     const db = getDatabase();
     return db.prepare('SELECT * FROM tax_units WHERE company_id = ? ORDER BY id ASC').all(companyId);
   });
-  ipcMain.handle('taxUnits:create', (_, { companyId = 1, ...data } = {}) => {
+  ipcMain.handle('taxUnits:create', (_, { companyId, ...data } = {}) => {
     const db = getDatabase();
-    db.prepare(`
-      INSERT INTO tax_units (
-        company_id, name, gstin, pan, state_code, address, is_default, is_active,
-        portal_base_url, portal_auth_mode, portal_app_key, portal_sandbox, valid_from, valid_to
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
-    `).run(
-      companyId,
-      data.name,
-      data.gstin || '',
-      data.pan || '',
-      Number(data.state_code || 27),
-      data.address || '',
-      data.is_default ? 1 : 0,
-      data.portal_base_url || '',
-      data.portal_auth_mode || '',
-      data.portal_app_key || '',
-      data.portal_sandbox !== undefined ? (data.portal_sandbox ? 1 : 0) : 1,
-      data.valid_from || '',
-      data.valid_to || ''
-    );
+    const result = createTaxUnit(db, { companyId, data });
     saveDatabase();
-    const id = db.prepare('SELECT last_insert_rowid() AS id').get()?.id || 0;
-    return { id, ok: true };
+    return { ok: true, id: result.id, unit: result.unit, ...(result.unit || {}) };
   });
   ipcMain.handle('taxUnits:update', (_, { id, ...data } = {}) => {
     const db = getDatabase();
-    db.prepare(`
-      UPDATE tax_units
-      SET name = ?, gstin = ?, pan = ?, state_code = ?, address = ?, is_default = ?, valid_from = ?, valid_to = ?
-      WHERE id = ?
-    `).run(
-      data.name,
-      data.gstin || '',
-      data.pan || '',
-      Number(data.state_code || 27),
-      data.address || '',
-      data.is_default ? 1 : 0,
-      data.valid_from !== undefined ? data.valid_from : '',
-      data.valid_to !== undefined ? data.valid_to : '',
-      id
-    );
+    const result = updateTaxUnit(db, { id, data });
     saveDatabase();
-    return { ok: true };
+    return {
+      ok: true,
+      id: toPositiveInt(id),
+      is_default: result.unit ? result.unit.is_default : 0,
+      unit: result.unit,
+      units: result.units,
+    };
   });
   ipcMain.handle('taxUnits:delete', (_, { id } = {}) => {
     const db = getDatabase();
-    db.prepare('DELETE FROM tax_units WHERE id = ?').run(id);
+    const unitId = toPositiveInt(id);
+    if (!unitId) throw new Error('Tax unit id is required.');
+    const unit = db.prepare('SELECT * FROM tax_units WHERE id = ?').get(unitId);
+    if (!unit) throw new Error(`Tax unit #${unitId} not found.`);
+    db.prepare('DELETE FROM tax_units WHERE id = ?').run(unitId);
     saveDatabase();
-    return { ok: true };
+    return { ok: true, id: unitId, companyId: unit.company_id };
   });
   ipcMain.handle('taxUnits:getStates', () => {
     return core.INDIAN_STATES;
@@ -1613,21 +2513,7 @@ function registerAccountingHandlers() {
   // Wave 2: Statutory & Compliance IPC handlers (§25-29)
   ipcMain.handle('statutory:getGstr1PortalPayload', (_, { companyId = 1, period = '062026', from = '', to = '' } = {}) => {
     const db = getDatabase();
-    const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) || {};
-    const defaultTaxUnit = db.prepare('SELECT * FROM tax_units WHERE company_id = ? AND is_default = 1').get(companyId);
-    const gstin = defaultTaxUnit?.gstin || company.gstin || '';
-
-    // Generate GSTR-1 return data using ReportEngine
-    const reportRes = core.reportEngine.generateGstr1(db, { companyId, from, to });
-    const payload = core.buildPortalGstr1(reportRes.data, { gstin, fp: period });
-    const validation = core.validateGstr1PortalPayload(payload);
-
-    return {
-      payload,
-      validation,
-      gstin,
-      period,
-    };
+    return buildGstr1PortalPayload(db, { companyId, period, from, to });
   });
 
   ipcMain.handle('statutory:validateGstr1Payload', (_, { payload = {} } = {}) => {
@@ -1694,14 +2580,16 @@ function registerAccountingHandlers() {
     return db.prepare('SELECT * FROM godowns WHERE company_id = ? ORDER BY is_default DESC, name ASC').all(companyId);
   });
 
-  ipcMain.handle('inventory:createGodown', (_, { companyId = 1, name = '', location = '', isDefault = 0 } = {}) => {
+  ipcMain.handle('inventory:createGodown', (_, { companyId, name = '', location = '', isDefault = 0 } = {}) => {
     const db = getDatabase();
+    const cid = requireCompanyId(companyId, 'inventory:createGodown');
+    if (!String(name).trim()) throw new Error('Godown name is required.');
     const res = db.prepare(`
       INSERT INTO godowns (company_id, name, location, is_default, is_active)
       VALUES (?, ?, ?, ?, 1)
-    `).run(companyId, name, location, isDefault ? 1 : 0);
+    `).run(cid, String(name).trim(), location, isDefault ? 1 : 0);
     saveDatabase();
-    return { id: res.lastInsertRowid, company_id: companyId, name, location };
+    return { id: res.lastInsertRowid, company_id: cid, name, location };
   });
 
   ipcMain.handle('inventory:getStockLedger', (_, { companyId = 1, itemId = null, godownId = null, limit = 100 } = {}) => {
@@ -1776,15 +2664,17 @@ function registerAccountingHandlers() {
     return core.listPrintTemplates(db, companyId);
   });
 
-  ipcMain.handle('company:updateValuationPolicy', (_, { companyId = 1, valuationMethod = 'FIFO', allowNegativeStock = 0 } = {}) => {
+  ipcMain.handle('company:updateValuationPolicy', (_, { companyId, valuationMethod = 'FIFO', allowNegativeStock = 0 } = {}) => {
     const db = getDatabase();
-    db.prepare(`
+    const cid = requireCompanyId(companyId, 'company:updateValuationPolicy');
+    const result = db.prepare(`
       UPDATE company
       SET valuation_method = ?, allow_negative_stock = ?
       WHERE id = ?
-    `).run(valuationMethod, allowNegativeStock ? 1 : 0, companyId);
+    `).run(valuationMethod, allowNegativeStock ? 1 : 0, cid);
+    if (result.changes === 0) throw new Error(`Company #${cid} not found.`);
     saveDatabase();
-    return { companyId, valuationMethod, allowNegativeStock };
+    return { companyId: cid, valuationMethod, allowNegativeStock };
   });
 }
 
@@ -1860,6 +2750,13 @@ function registerPlatformHandlers() {
   ipcMain.handle('webhooks:create', (_, data = {}) => {
     const db = getDatabase();
     const res = core.createWebhookEndpoint(db, data);
+    saveDatabase();
+    return res;
+  });
+
+  ipcMain.handle('webhooks:delete', (_, { id, companyId } = {}) => {
+    const db = getDatabase();
+    const res = core.deleteWebhookEndpoint(db, id, companyId);
     saveDatabase();
     return res;
   });
@@ -1963,9 +2860,10 @@ function registerDifferentiationHandlers() {
   });
 
   // Wave 5: Counter PWA (§49)
-  ipcMain.handle('counter:processBatch', (_, { companyId = 1, batch = [] } = {}) => {
+  ipcMain.handle('counter:processBatch', (_, { companyId, batch = [] } = {}) => {
     const db = getDatabase();
-    const res = core.processCounterBatch(db, companyId, batch);
+    const cid = requireCompanyId(companyId, 'counter:processBatch');
+    const res = core.processCounterBatch(db, cid, batch);
     saveDatabase();
     return res;
   });
@@ -1998,7 +2896,7 @@ function registerRecurringHandlers() {
 
   ipcMain.handle('recurring:createSchedule', (_, data) => {
     const db = getDatabase();
-    const cid = data.company_id || 1;
+    const cid = requireCompanyId(data.company_id, 'recurring:createSchedule');
     const templateJson = typeof data.template === 'string'
       ? data.template
       : JSON.stringify(data.template || {});
@@ -2081,10 +2979,11 @@ function registerRecurringHandlers() {
     return db.prepare(sql).all(...params);
   });
 
-  ipcMain.handle('recurring:generateDrafts', (_, { companyId = 1, asOfDate } = {}) => {
+  ipcMain.handle('recurring:generateDrafts', (_, { companyId, asOfDate } = {}) => {
     const db = getDatabase();
+    const cid = requireCompanyId(companyId, 'recurring:generateDrafts');
     const dateToCheck = asOfDate || new Date().toISOString().slice(0, 10);
-    const schedules = db.prepare('SELECT * FROM recurring_schedules WHERE company_id = ? AND is_paused = 0').all(companyId);
+    const schedules = db.prepare('SELECT * FROM recurring_schedules WHERE company_id = ? AND is_paused = 0').all(cid);
     const generated = [];
 
     for (const sched of schedules) {
@@ -2238,5 +3137,28 @@ function registerCollectionsHandlers() {
   });
 }
 
-module.exports = { registerIpcHandlers };
+module.exports = {
+  registerIpcHandlers,
+  isTrustedIpcUrl,
+  isTrustedIpcSender,
+  isPathInside,
+  resolveRestoreSource,
+  resolveDiagnosticsDestination,
+  resolveCrashPath,
+  // Exported for regression tests (pure helpers over an injected sql.js db).
+  executeImportBatch,
+  withTransaction,
+  setTaxUnitDefault,
+  resolveStateCode,
+  createTaxUnit,
+  updateTaxUnit,
+  parseStatementText,
+  requireCompanyId,
+  normalizeDefaultFlag,
+  deleteInvoiceCascade,
+  upsertEwayBillForInvoice,
+  getPreferredEwayBill,
+  mergeEinvoiceIdentifiers,
+  buildGstr1PortalPayload,
+};
 

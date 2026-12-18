@@ -6,131 +6,137 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 
-// Set isolated profile path before loading sync-service
 const testUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'invoix-auth-test-'));
 process.env.INVOIX_USER_DATA = testUserData;
+process.env.INVOIX_DB_KEY = 'test-auth-isolation-key';
 
+const database = require('../src/main/database');
 const syncService = require('../src/main/services/sync-service');
 
-test('syncService: handoffGoogleIdToken rejects empty or missing token', async () => {
-  const r1 = await syncService.handoffGoogleIdToken('');
-  assert.equal(r1.success, false);
-  assert.match(r1.error, /no id token/i);
+test('Desktop Guest Mode, Google-Only Identity & Shared-PC Isolation (§4)', async (t) => {
+  await database.initDatabase();
 
-  const r2 = await syncService.handoffGoogleIdToken(null);
-  assert.equal(r2.success, false);
-  assert.match(r2.error, /no id token/i);
-});
-
-test('syncService: handoffGoogleIdToken handles NEEDS_USER_ID (409) for new Google accounts', async () => {
-  const mockFetch = async (url, opts) => {
-    if (url.includes('/api/auth/google')) {
-      const body = JSON.parse(opts.body);
-      assert.equal(body.id_token, 'mock-new-google-token');
-      return {
-        ok: false,
-        status: 409,
-        json: async () => ({
-          success: false,
-          code: 'NEEDS_USER_ID',
-          suggestedUserId: 'rahul-sharma',
-          email: 'rahul@example.com',
-          name: 'Rahul Sharma',
-          error: 'Pick a user id to finish creating your Google account.',
-        }),
-      };
-    }
-    throw new Error('Unexpected URL: ' + url);
-  };
-
-  const res = await syncService.handoffGoogleIdToken('mock-new-google-token', {
-    fetchImpl: mockFetch,
+  t.after(() => {
+    database.closeDatabase();
+    try { fs.rmSync(testUserData, { recursive: true, force: true }); } catch (_) {}
   });
 
-  assert.equal(res.success, false);
-  assert.equal(res.code, 'NEEDS_USER_ID');
-  assert.equal(res.suggestedUserId, 'rahul-sharma');
-  assert.equal(res.email, 'rahul@example.com');
-  assert.equal(res.name, 'Rahul Sharma');
-});
+  await t.test('1. First-run starts unset; Continue offline enables full guest workspace', async () => {
+    syncService.resetConfigForTests();
+    const st0 = syncService.getStatus();
+    assert.equal(st0.mode, 'unset');
+    assert.equal(st0.loggedIn, false);
+    assert.equal(st0.localWorkspaceAvailable, true);
 
-test('syncService: handoffGoogleIdToken completes login for existing account', async () => {
-  let googleCalled = false;
-  let meCalled = false;
+    const res = await syncService.continueOffline({ databaseImpl: database });
+    assert.equal(res.success, true);
+    assert.equal(res.mode, 'guest');
+    assert.equal(res.status.isGuest, true);
+    assert.equal(res.status.loggedIn, false);
+    assert.equal(res.status.driveAuthorized, false);
+    assert.equal(res.status.vaultUnlocked, false);
+    assert.equal(res.status.headLoaded, false);
 
-  const mockFetch = async (url, opts) => {
-    if (url.includes('/api/auth/google')) {
-      googleCalled = true;
-      const body = JSON.parse(opts.body);
-      assert.equal(body.id_token, 'valid-google-jwt-token');
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          success: true,
-          token: 'mock-web-jwt-token-xyz',
-          user: {
-            userId: 'acme-corp',
-            email: 'billing@acme.com',
-            name: 'Acme Corp Admin',
-          },
-        }),
-      };
-    }
-    if (url.includes('/api/auth/me')) {
-      meCalled = true;
-      assert.equal(opts.headers.Authorization, 'Bearer mock-web-jwt-token-xyz');
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          success: true,
-          user: {
-            userId: 'acme-corp',
-            email: 'billing@acme.com',
-            name: 'Acme Corp Admin',
-          },
-        }),
-      };
-    }
-    throw new Error('Unexpected URL: ' + url);
-  };
-
-  const res = await syncService.handoffGoogleIdToken('valid-google-jwt-token', {
-    remember: true,
-    fetchImpl: mockFetch,
+    // Guest can write local companies & invoices
+    const db = database.getDatabase();
+    db.prepare('INSERT INTO company (name, gstin) VALUES (?, ?)').run('Guest Co', '27GUEST0000A1Z5');
+    database.saveDatabase();
+    const row = db.prepare("SELECT * FROM company WHERE name = 'Guest Co'").get();
+    assert.ok(row && row.id);
   });
 
-  assert.equal(res.success, true);
-  assert.equal(googleCalled, true);
-  assert.equal(meCalled, true);
-  assert.equal(res.status.loggedIn, true);
-  assert.equal(res.status.username, 'acme-corp');
-  assert.equal(res.status.authMethod, 'google');
-  assert.equal(res.status.email, 'billing@acme.com');
-
-  const liveConfig = syncService.loadConfig();
-  assert.equal(liveConfig.token, 'mock-web-jwt-token-xyz');
-  assert.equal(liveConfig.username, 'acme-corp');
-});
-
-test('syncService: handoffGoogleIdToken handles network errors gracefully without crashing', async () => {
-  const failingFetch = async () => {
-    const err = new Error('fetch failed: connect ECONNREFUSED 127.0.0.1:3000');
-    err.code = 'ECONNREFUSED';
-    throw err;
-  };
-
-  const res = await syncService.handoffGoogleIdToken('any-token', {
-    fetchImpl: failingFetch,
+  await t.test('2. Returning guest reopens local workspace directly without login prompt', () => {
+    syncService.resetConfigForTests();
+    const st = syncService.getStatus();
+    assert.equal(st.mode, 'guest');
+    assert.equal(st.enteredWorkspace, true);
+    const db = database.getDatabase();
+    const row = db.prepare("SELECT * FROM company WHERE name = 'Guest Co'").get();
+    assert.ok(row, 'Returning guest keeps their local company');
   });
 
-  assert.equal(res.success, false);
-  assert.match(res.error, /could not reach the web portal/i);
-});
+  await t.test('3. Linking guest data to Google with remote books prompts explicit choice (never clobbers silently)', async () => {
+    const res = await syncService.googleLogin(true, {
+      authorizeOnly: true,
+      hasRemoteDriveBooks: true,
+      authorizeFn: async () => ({
+        accessToken: 'at-1',
+        refreshToken: 'rt-1',
+        claims: { sub: 'sub-user-A', email: 'a@example.com', name: 'Alice' },
+      }),
+      databaseImpl: database,
+    });
+    assert.equal(res.success, true);
+    assert.equal(res.needsWorkspaceLinkChoice, true);
+    assert.equal(res.pendingLinkChoice.candidateSub, 'sub-user-A');
 
-test('cleanup isolated profile', () => {
-  try {
-    fs.rmSync(testUserData, { recursive: true, force: true });
-  } catch (e) {}
+    const chosen = await syncService.resolveWorkspaceLinkChoice('link-local', { databaseImpl: database });
+    assert.equal(chosen.success, true);
+    assert.equal(chosen.status.boundSub, 'sub-user-A');
+    assert.equal(chosen.status.googleSignedIn, true);
+  });
+
+  await t.test('4. Shared PC: Guest never implicitly unlocks signed-in User A workspace', async () => {
+    await syncService.logout({ revokeDrive: false });
+    const stOut = syncService.getStatus();
+    assert.equal(stOut.mode, 'unset');
+    assert.equal(stOut.boundSub, 'sub-user-A');
+
+    const guestRes = await syncService.continueOffline({ databaseImpl: database });
+    assert.equal(guestRes.success, true);
+    assert.equal(guestRes.status.activeDbFile, 'guest-einvoice.db.enc');
+    const guestDb = database.getDatabase();
+    const leaked = guestDb.prepare("SELECT * FROM company WHERE name = 'Guest Co'").get();
+    assert.equal(leaked || null, null, 'Guest on shared PC MUST NOT read signed-in User A companies');
+  });
+
+  await t.test('5. Different Google sub B gets isolated workspace (never keyed solely by email)', async () => {
+    const resB = await syncService.googleLogin(true, {
+      authorizeOnly: true,
+      authorizeFn: async () => ({
+        accessToken: 'at-2',
+        refreshToken: 'rt-2',
+        claims: { sub: 'sub-user-B', email: 'a@example.com', name: 'User B Same Email' },
+      }),
+      databaseImpl: database,
+    });
+    assert.equal(resB.success, true);
+    assert.notEqual(resB.status.activeDbFile, 'einvoice.db.enc');
+    assert.match(resB.status.activeDbFile, /^workspace-/);
+    const dbB = database.getDatabase();
+    const fromA = dbB.prepare("SELECT * FROM company WHERE name = 'Guest Co'").get();
+    assert.equal(fromA || null, null, 'Different Google sub cannot open User A books even with same email');
+  });
+
+  await t.test('6. remember=false keeps session in memory only and scrubs disk persistence across reload', async () => {
+    const r = await syncService.googleLogin(false, {
+      authorizeOnly: true,
+      authorizeFn: async () => ({
+        accessToken: 'at-3',
+        refreshToken: 'rt-3',
+        claims: { sub: 'sub-user-A', email: 'a@example.com', name: 'Alice' },
+      }),
+      databaseImpl: database,
+    });
+    assert.equal(r.success, true);
+    assert.equal(syncService.getStatus().googleSignedIn, true);
+    assert.equal(syncService.getStatus().rememberMe, false);
+
+    // Verify sync-config.json on disk contains NO persisted session sub when remember=false
+    const onDisk = JSON.parse(fs.readFileSync(path.join(testUserData, 'sync-config.json'), 'utf8'));
+    assert.equal(onDisk.mode, 'unset');
+    assert.equal(onDisk.googleSub, null);
+
+    syncService.resetConfigForTests();
+    assert.equal(syncService.getStatus().googleSignedIn, false, 'Restart with remember=false clears sign-in');
+  });
+
+  await t.test('7. Legacy password / server ID-token handoff return retired errors', async () => {
+    const pw = await syncService.loginWithPassword({ username: 'x', password: 'y' });
+    assert.equal(pw.success, false);
+    assert.equal(pw.retired, true);
+    const idt = await syncService.handoffGoogleIdToken('tok');
+    assert.equal(idt.success, false);
+    assert.equal(idt.retired, true);
+  });
 });

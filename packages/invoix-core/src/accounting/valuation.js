@@ -38,9 +38,14 @@ function computeMovingWeightedAverage(currentStock, movement) {
   }
 
   if (outQty > 0) {
-    // Outward stock is valued at the current weighted average rate
+    // Outward stock is valued at the current weighted average rate. A full
+    // issue must consume the exact remaining value: double-rounding the rate
+    // used to leave -0.01 in the books with zero quantity on hand.
     const currentRate = currentQty > 0 ? round2(currentValue / currentQty) : (currentStock?.avg_rate || 0);
-    const outValue = round2(outQty * currentRate);
+    let outValue = outQty >= currentQty && currentQty > 0
+      ? currentValue
+      : round2(outQty * currentRate);
+    if (outQty <= currentQty && outValue > currentValue) outValue = currentValue;
     const newQty = currentQty - outQty;
     const newValue = paiseSub(currentValue, outValue);
     return {
@@ -126,7 +131,8 @@ class StockValuationEngine {
     stock.balance_qty = result.balance_qty;
     stock.balance_value = result.balance_value;
     stock.avg_rate = result.avg_rate;
-    stock.lots.push({ id: refId || Date.now(), qty_available: qty, rate, date });
+    this._lotSeq = (this._lotSeq || 0) + 1;
+    stock.lots.push({ id: refId || this._lotSeq, qty_available: qty, rate, date });
     this.balances.set(key, stock);
     return {
       balance_qty: stock.balance_qty,
@@ -189,6 +195,42 @@ function setValuationMethod(db, companyId = 1, method = 'FIFO') {
 }
 
 /**
+ * Current stock balance is the SUM of all ledger movements, not the last
+ * inserted row. The latter is wrong for multi-batch/multi-godown items and
+ * for backdated entries (id order is not chronological order).
+ */
+function getStockBalance(db, companyId, itemId, godownId = null) {
+  const hasGodown = godownId !== null && godownId !== undefined;
+  const row = db.prepare(`
+    SELECT
+      COALESCE(SUM(in_qty - out_qty), 0) AS qty,
+      COALESCE(SUM(in_value - out_value), 0) AS val
+    FROM stock_ledger
+    WHERE company_id = ? AND item_id = ?${hasGodown ? ' AND godown_id = ?' : ''}
+  `).get(...(hasGodown ? [companyId, itemId, godownId] : [companyId, itemId]));
+  return { qty: Number(row?.qty) || 0, val: Number(row?.val) || 0 };
+}
+
+function allowsNegativeStock(db, companyId, itemId) {
+  const prod = db.prepare('SELECT allow_negative_stock FROM products WHERE id = ?').get(itemId);
+  if (prod && prod.allow_negative_stock) return true;
+  const comp = db.prepare('SELECT allow_negative_stock FROM company WHERE id = ?').get(companyId);
+  return Boolean(comp && comp.allow_negative_stock);
+}
+
+/** products.stock_quantity is the total across every godown for the item. */
+function updateProductStock(db, itemId) {
+  const balances = db.prepare(`
+    SELECT COALESCE(SUM(in_qty - out_qty), 0) AS qty
+    FROM stock_ledger WHERE item_id = ?
+  `).get(itemId);
+  db.prepare('UPDATE products SET stock_quantity = ? WHERE id = ?').run(
+    Number(balances?.qty) || 0,
+    itemId
+  );
+}
+
+/**
  * Applies a stock receipt to the database under the company's valuation layer.
  * Recomputes the weighted average or updates batch rates.
  */
@@ -206,15 +248,8 @@ function applyReceiptValuation(db, {
   const valMethod = method || getValuationMethod(db, companyId);
   const inVal = round2(qty * rate);
 
-  // Get current stock balance from stock_ledger
-  const last = db.prepare(`
-    SELECT balance_qty, balance_value FROM stock_ledger
-    WHERE company_id = ? AND item_id = ? AND godown_id = ?
-    ORDER BY id DESC LIMIT 1
-  `).get(companyId, itemId, godownId);
-
-  const curQty = last ? Number(last.balance_qty) || 0 : 0;
-  const curVal = last ? Number(last.balance_value) || 0 : 0;
+  // Aggregate every movement for a correct, order-independent balance.
+  const { qty: curQty, val: curVal } = getStockBalance(db, companyId, itemId, godownId);
 
   const newQty = round2(curQty + qty);
   const newVal = paiseAdd(curVal, inVal);
@@ -255,8 +290,8 @@ function applyReceiptValuation(db, {
     valMethod
   );
 
-  // Update products stock_quantity
-  db.prepare('UPDATE products SET stock_quantity = COALESCE(stock_quantity, 0) + ? WHERE id = ?').run(qty, itemId);
+  // Products hold the total across godowns, not a single godown's balance.
+  updateProductStock(db, itemId);
 
   return {
     item_id: itemId,
@@ -284,16 +319,13 @@ function applyIssueValuation(db, {
 } = {}) {
   const valMethod = method || getValuationMethod(db, companyId);
 
-  // Get current stock balance from stock_ledger
-  const last = db.prepare(`
-    SELECT balance_qty, balance_value FROM stock_ledger
-    WHERE company_id = ? AND item_id = ? AND godown_id = ?
-    ORDER BY id DESC LIMIT 1
-  `).get(companyId, itemId, godownId);
-
-  const curQty = last ? Number(last.balance_qty) || 0 : 0;
-  const curVal = last ? Number(last.balance_value) || 0 : 0;
+  // Aggregate every movement for a correct, order-independent balance.
+  const { qty: curQty, val: curVal } = getStockBalance(db, companyId, itemId, godownId);
   const date = entryDate || clock.today();
+  const negativeAllowed = allowsNegativeStock(db, companyId, itemId);
+  if (qty > curQty && !negativeAllowed) {
+    throw new Error(`Negative stock not permitted for item ${itemId} (requested out: ${qty}, available: ${curQty})`);
+  }
 
   if (valMethod === ValuationMethod.FIFO || valMethod === 'FIFO') {
     // Query batches ordered by expiry_date ASC, id ASC
@@ -306,6 +338,8 @@ function applyIssueValuation(db, {
 
     let remainingToIssue = qty;
     let totalCost = 0;
+    let runningQty = curQty;
+    let runningVal = curVal;
     const consumedBatches = [];
 
     for (const b of batches) {
@@ -320,6 +354,11 @@ function applyIssueValuation(db, {
 
       const newBatchQty = round2(available - take);
       db.prepare('UPDATE batches SET qty_in_hand = ? WHERE id = ?').run(newBatchQty, b.id);
+
+      // Each ledger row must show the running balance after this batch is
+      // consumed, not the balance as if only this batch had been issued.
+      runningQty = round2(runningQty - take);
+      runningVal = paiseSub(runningVal, cost);
 
       consumedBatches.push({
         batch_id: b.id,
@@ -345,18 +384,31 @@ function applyIssueValuation(db, {
         date,
         take,
         cost,
-        round2(curQty - take),
-        round2(curVal - cost),
+        runningQty,
+        runningVal,
         b.valuation_rate
       );
     }
 
-    const effectiveRate = qty > 0 ? round2(totalCost / qty) : 0;
-    const finalBalanceQty = round2(curQty - qty);
-    const finalBalanceVal = round2(curVal - totalCost);
+    // Any part of the issue not covered by a batch is still a real outflow;
+    // value it at the last known rate so value and quantity stay consistent.
+    if (remainingToIssue > 0) {
+      const knownQty = round2(qty - remainingToIssue);
+      const fallbackRate = knownQty > 0
+        ? round2(totalCost / knownQty)
+        : (curQty > 0 ? round2(curVal / curQty) : 0);
+      const uncoveredCost = round2(remainingToIssue * fallbackRate);
+      totalCost = paiseAdd(totalCost, uncoveredCost);
+      runningQty = round2(runningQty - remainingToIssue);
+      runningVal = paiseSub(runningVal, uncoveredCost);
+      remainingToIssue = 0;
+    }
 
-    // Update products stock_quantity
-    db.prepare('UPDATE products SET stock_quantity = ? WHERE id = ?').run(finalBalanceQty, itemId);
+    const effectiveRate = qty > 0 ? round2(totalCost / qty) : 0;
+    const finalBalanceQty = runningQty;
+    const finalBalanceVal = runningVal;
+
+    updateProductStock(db, itemId);
 
     return {
       issue_qty: qty,
@@ -371,7 +423,12 @@ function applyIssueValuation(db, {
   } else {
     // Moving Weighted Average
     const curRate = curQty > 0 ? round2(curVal / curQty) : 0;
-    const outVal = round2(qty * curRate);
+    // A full issue consumes the exact carrying value; a partial issue is
+    // capped at it so no residual value is left behind at zero quantity.
+    let outVal = qty >= curQty && curQty > 0
+      ? curVal
+      : round2(qty * curRate);
+    if (qty <= curQty && outVal > curVal) outVal = curVal;
     const newQty = round2(curQty - qty);
     const newVal = paiseSub(curVal, outVal);
 
@@ -394,7 +451,7 @@ function applyIssueValuation(db, {
       curRate
     );
 
-    db.prepare('UPDATE products SET stock_quantity = ? WHERE id = ?').run(newQty, itemId);
+    updateProductStock(db, itemId);
 
     return {
       issue_qty: qty,
@@ -414,6 +471,9 @@ module.exports = {
   StockValuationEngine,
   getValuationMethod,
   setValuationMethod,
+  getStockBalance,
+  allowsNegativeStock,
+  updateProductStock,
   applyReceiptValuation,
   applyIssueValuation,
 };

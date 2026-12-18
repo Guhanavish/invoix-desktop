@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -31,6 +31,15 @@ function formatDate(value) {
   if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 }
+
+const BACKUP_STAGE_LABELS = {
+  preparing: 'Preparing database snapshot',
+  encrypting: 'Encrypting backup',
+  uploading: 'Uploading to Google Drive',
+  verifying: 'Verifying upload',
+  catalog: 'Updating Drive catalog',
+  pruning: 'Pruning old backups',
+};
 
 const notice = (tone) => ({
   display: 'flex',
@@ -114,6 +123,22 @@ export default function DriveBackupCard({ onToast }) {
   const [keyBusy, setKeyBusy] = useState('');
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [qrKey, setQrKey] = useState('');
+  const [recoveryInput, setRecoveryInput] = useState('');
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [vaultSetupOpen, setVaultSetupOpen] = useState(false);
+  const [setupRecoveryKey, setSetupRecoveryKey] = useState('');
+  const [setupConfirmed, setSetupConfirmed] = useState(false);
+  const [setupError, setSetupError] = useState('');
+  const [recoveryConfirmed, setRecoveryConfirmed] = useState(false);
+  const [recoveryWarn, setRecoveryWarn] = useState('');
+  const [qrSeconds, setQrSeconds] = useState(60);
+  const [backupStartedAt, setBackupStartedAt] = useState(0);
+  const [backupElapsed, setBackupElapsed] = useState(0);
+  const [backupStage, setBackupStage] = useState('');
+  const [backupCancelling, setBackupCancelling] = useState(false);
+  const connectSeq = useRef(0);
 
   const toast = (message, severity = 'success') => onToast?.(message, severity);
 
@@ -130,6 +155,9 @@ export default function DriveBackupCard({ onToast }) {
     try {
       off = window.electronAPI?.onDriveEvent?.((payload) => {
         if (payload?.status) setStatus(payload.status);
+        if (payload?.type === 'drive-backup-progress' && payload.stage) {
+          setBackupStage(payload.stage);
+        }
       });
     } catch (e) {}
     const timer = window.setInterval(refresh, 30000);
@@ -138,6 +166,42 @@ export default function DriveBackupCard({ onToast }) {
       window.clearInterval(timer);
     };
   }, []);
+
+  // Elapsed time while a backup runs: the main process does not stream
+  // per-byte progress, so an indeterminate bar + honest elapsed time is the
+  // only truthful display.
+  useEffect(() => {
+    if (!backupStartedAt) {
+      setBackupElapsed(0);
+      return undefined;
+    }
+    setBackupElapsed(0);
+    const timer = window.setInterval(
+      () => setBackupElapsed(Math.floor((Date.now() - backupStartedAt) / 1000)),
+      1000
+    );
+    return () => window.clearInterval(timer);
+  }, [backupStartedAt]);
+
+  // The sync key is sensitive: hide the QR (and the printed key) after a
+  // minute, and clear it whenever the dialog closes.
+  const closeQr = () => {
+    setQrModalOpen(false);
+    setQrKey('');
+    setRevealedKey('');
+  };
+
+  useEffect(() => {
+    if (!qrModalOpen) return undefined;
+    setQrSeconds(60);
+    const tick = window.setInterval(() => setQrSeconds((s) => Math.max(0, s - 1)), 1000);
+    const hide = window.setTimeout(() => closeQr(), 60000);
+    return () => {
+      window.clearInterval(tick);
+      window.clearTimeout(hide);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qrModalOpen]);
 
   const handleSaveConfig = async () => {
     if (!customClientId.trim()) {
@@ -190,15 +254,33 @@ export default function DriveBackupCard({ onToast }) {
   };
 
   const handleConnect = async () => {
+    const seq = ++connectSeq.current;
     setBusy('connect');
     setModalError('');
+    let timeoutId = null;
     try {
-      const result = await window.electronAPI?.driveConnect({});
+      const result = await Promise.race([
+        window.electronAPI?.driveConnect({}),
+        new Promise((_, reject) => {
+          timeoutId = window.setTimeout(
+            () => reject(new Error('Google sign-in timed out after 2 minutes. Try again, or cancel and retry later.')),
+            120000
+          );
+        }),
+      ]);
+      if (seq !== connectSeq.current) return; // the user cancelled this attempt
       if (result?.status) setStatus(result.status);
       if (!result?.success) {
         if (result?.code === 'E_DRIVE_KEY_CONFLICT') {
           setConnectOpen(false);
           setKeyConflictOpen(true);
+          return;
+        }
+        if (result?.code === 'E_DRIVE_CANCELLED') {
+          setConnectOpen(false);
+          setModalError('');
+          toast('Connect cancelled.', 'info');
+          refresh();
           return;
         }
         setModalError(result?.error || 'Could not connect Google Drive.');
@@ -210,6 +292,18 @@ export default function DriveBackupCard({ onToast }) {
         setLegacyError('');
         setLegacyOpen(true);
         toast(result.warning || 'Convert your old backup to the sync key.', 'error');
+      } else if (result.vaultSetupRequired) {
+        setSetupRecoveryKey(result.suggestedRecoveryKey || '');
+        setSetupConfirmed(false);
+        setSetupError('');
+        setVaultSetupOpen(true);
+      } else if (result.vaultLocked) {
+        setRecoveryInput('');
+        setUnlockError('');
+        toast(result.warning || 'Enter your Recovery Key or Sync Key to unlock Drive sync.', 'info');
+      } else if (result.needsRestorePrompt) {
+        toast('Google Drive already holds your company books. Restore them before backing up this blank PC.', 'info');
+        setRestoreOpen(true);
       } else if (result.warning) {
         toast(result.warning, 'error');
       } else if (result.backup?.success) {
@@ -221,9 +315,124 @@ export default function DriveBackupCard({ onToast }) {
       } else {
         toast('Google Drive connected.');
       }
-      if (result.conflict) setConflictOpen(true);
+      if (result.conflict && !result.needsRestorePrompt) setConflictOpen(true);
     } catch (err) {
-      setModalError(err.message || 'Could not connect Google Drive.');
+      if (seq === connectSeq.current) {
+        // A timed-out attempt is abandoned; a late success is picked up by refresh().
+        connectSeq.current += 1;
+        setBusy('');
+        setModalError(err.message || 'Could not connect Google Drive.');
+        // Do not leave the main-process loopback listener waiting for 5 minutes.
+        try { await window.electronAPI?.driveCancelConnect?.(); } catch (e) {}
+        refresh();
+      }
+    } finally {
+      if (timeoutId) window.clearTimeout(timeoutId);
+      if (seq === connectSeq.current) setBusy('');
+    }
+  };
+
+  const cancelConnect = async () => {
+    connectSeq.current += 1;
+    setBusy('');
+    setConnectOpen(false);
+    setModalError('');
+    try {
+      const res = await window.electronAPI?.driveCancelConnect?.();
+      if (res?.cancelled) toast('Connect cancelled.', 'info');
+    } catch (err) {
+      toast(err.message || 'Could not cancel the sign-in.', 'error');
+    }
+    refresh();
+  };
+
+  const handleUnlockVault = async () => {
+    const val = recoveryInput.trim();
+    if (!val) {
+      setUnlockError('Enter your Recovery Key (INVR-...) or Sync Key (INVX-...).');
+      return;
+    }
+    setBusy('unlock');
+    setUnlockError('');
+    try {
+      const payload = val.toUpperCase().startsWith('INVX-')
+        ? { syncKeyText: val }
+        : { recoveryKey: val };
+      const res = await window.electronAPI?.driveUnlockVault?.(payload);
+      if (res?.status) setStatus(res.status);
+      if (!res?.success) {
+        setUnlockError(res?.error || 'Could not unlock vault with that key.');
+        return;
+      }
+      setRecoveryInput('');
+      toast('Vault unlocked on this PC and sealed with Windows DPAPI.');
+    } catch (err) {
+      setUnlockError(err.message || 'Could not unlock vault.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleInitializeVault = async () => {
+    const val = setupRecoveryKey.trim();
+    if (!val) {
+      setSetupError('Enter or keep the generated Recovery Key.');
+      return;
+    }
+    if (!setupConfirmed) {
+      setSetupError('Please confirm that you have saved your Recovery Key offline.');
+      return;
+    }
+    setBusy('init-vault');
+    setSetupError('');
+    try {
+      const res = await window.electronAPI?.driveInitializeVault?.({ recoveryKey: val });
+      if (res?.status) setStatus(res.status);
+      if (!res?.success) {
+        setSetupError(res?.error || 'Could not initialize Drive vault.');
+        return;
+      }
+      setVaultSetupOpen(false);
+      setSetupRecoveryKey('');
+      setSetupConfirmed(false);
+      toast('Drive vault initialized with v2 Recovery Key protection and first backup saved.');
+    } catch (err) {
+      setSetupError(err.message || 'Could not initialize Drive vault.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleCancelVaultSetup = async () => {
+    setBusy('cancel-setup');
+    try {
+      const res = await window.electronAPI?.driveCancelVaultSetup?.();
+      if (res?.status) setStatus(res.status);
+    } catch (_) {}
+    setVaultSetupOpen(false);
+    setSetupRecoveryKey('');
+    setSetupConfirmed(false);
+    setSetupError('');
+    setBusy('');
+    toast('Drive setup cancelled. Your local books remain untouched.', 'info');
+  };
+
+  const handleGenerateRecoveryKey = async () => {
+    setBusy('recovery');
+    try {
+      const res = await window.electronAPI?.driveSetupRecoveryKey?.({});
+      if (res?.status) setStatus(res.status);
+      if (!res?.success) {
+        toast(res?.error || 'Failed to generate Recovery Key.', 'error');
+        return;
+      }
+      setGeneratedRecoveryKey(res.recoveryKey || '');
+      setRecoveryConfirmed(false);
+      setRecoveryWarn('');
+      setRecoveryOpen(true);
+      toast('v2 Recovery Key enabled cleanly on Google Drive.');
+    } catch (err) {
+      toast(err.message || 'Failed to enable Recovery Key.', 'error');
     } finally {
       setBusy('');
     }
@@ -231,6 +440,9 @@ export default function DriveBackupCard({ onToast }) {
 
   const handleBackup = async () => {
     setBusy('backup');
+    setBackupStartedAt(Date.now());
+    setBackupStage('');
+    setBackupCancelling(false);
     try {
       const result = await window.electronAPI?.driveBackup();
       if (result?.success) {
@@ -239,6 +451,9 @@ export default function DriveBackupCard({ onToast }) {
       } else if (result?.code === 'E_DRIVE_CONFLICT') {
         if (result.status) setStatus(result.status);
         setConflictOpen(true);
+      } else if (result?.code === 'E_DRIVE_CANCELLED') {
+        toast('Backup cancelled.', 'info');
+        refresh();
       } else if (result?.code === 'E_SYNC_KEY_REQUIRED') {
         toast('This PC does not have the sync key. Reconnect Google Drive first.', 'error');
       } else {
@@ -249,6 +464,23 @@ export default function DriveBackupCard({ onToast }) {
       toast(err.message || 'Backup failed.', 'error');
     } finally {
       setBusy('');
+      setBackupStartedAt(0);
+      setBackupStage('');
+      setBackupCancelling(false);
+    }
+  };
+
+  const handleCancelBackup = async () => {
+    setBackupCancelling(true);
+    try {
+      const res = await window.electronAPI?.driveCancelBackup?.();
+      if (!res?.cancelled) {
+        toast('No backup is running.', 'info');
+        setBackupCancelling(false);
+      }
+    } catch (err) {
+      toast(err.message || 'Could not cancel the backup.', 'error');
+      setBackupCancelling(false);
     }
   };
 
@@ -325,6 +557,8 @@ export default function DriveBackupCard({ onToast }) {
     }
     if (key) {
       setQrKey(key);
+      // Do not leave the key printed in the card behind the QR dialog.
+      setRevealedKey('');
       setQrModalOpen(true);
     }
   };
@@ -556,6 +790,48 @@ export default function DriveBackupCard({ onToast }) {
               </span>
             </div>
 
+            {status?.vaultLocked && (
+              <div style={{ ...notice('warn'), flexDirection: 'column', alignItems: 'stretch' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <KeyRound size={15} />
+                  <span>
+                    <b>Vault locked on this PC.</b> Enter your Recovery Key (<code>INVR-…</code> / passphrase) or Sync Key (<code>INVX-…</code>) to unlock your encrypted Drive books:
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <input
+                    className="input"
+                    type="password"
+                    value={recoveryInput}
+                    onChange={(e) => setRecoveryInput(e.target.value)}
+                    placeholder="INVR-... or INVX-..."
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleUnlockVault}
+                    disabled={busy === 'unlock'}
+                  >
+                    {busy === 'unlock' ? <Loader2 size={14} className="spin" /> : 'Unlock'}
+                  </button>
+                </div>
+                {unlockError && <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 6 }}>{unlockError}</div>}
+              </div>
+            )}
+
+            {paused && pausedReason === 'restore-prompt' && conflict && (
+              <div style={notice('warn')}>
+                <AlertTriangle size={15} />
+                <span style={{ flex: 1 }}>
+                  Existing company books were found in Google Drive (<b>{conflict.name}</b>). Restore them before overwriting with this fresh PC.
+                </span>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setRestoreOpen(true)}>
+                  Open / Restore Existing Books
+                </button>
+              </div>
+            )}
+
             {keyConflict && (
               <div style={notice('danger')}>
                 <KeyRound size={15} />
@@ -656,7 +932,7 @@ export default function DriveBackupCard({ onToast }) {
                     {status?.keyFingerprint || '—'}
                   </b>
                   {status?.keyId ? (
-                    <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--stone-faint)' }}>
+                    <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--stone)' }}>
                       {' '}· id {status.keyId}
                     </span>
                   ) : null}
@@ -746,6 +1022,28 @@ export default function DriveBackupCard({ onToast }) {
               ) : null}
             </div>
 
+            {busy === 'backup' && (
+              <div style={{ marginBottom: 10 }} aria-live="polite">
+                <div className="skel" style={{ height: 8, borderRadius: 999 }} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12, color: 'var(--stone)', flex: 1, minWidth: 180 }}>
+                    {backupCancelling
+                      ? `Cancelling backup… ${backupElapsed}s`
+                      : `${BACKUP_STAGE_LABELS[backupStage] || 'Starting backup'}… ${backupElapsed}s`}
+                    {!backupCancelling && ' The backup continues in the background if you leave this page.'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={handleCancelBackup}
+                    disabled={backupCancelling}
+                  >
+                    {backupCancelling ? <Loader2 size={13} className="spin" /> : null} Cancel backup
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-primary btn-sm" onClick={handleBackup} disabled={Boolean(busy)}>
                 {busy === 'backup' ? <><Loader2 size={14} className="spin" /> Backing up…</> : <><Upload size={14} /> Back up now</>}
@@ -780,6 +1078,15 @@ export default function DriveBackupCard({ onToast }) {
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
+                onClick={handleGenerateRecoveryKey}
+                disabled={Boolean(busy) || !hasSyncKey}
+                title="Wrap your Drive sync key with a printable Recovery Key (v2)"
+              >
+                {busy === 'recovery' ? <Loader2 size={14} className="spin" /> : <ShieldCheck size={14} />} Set Recovery Key (v2)
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
                 onClick={() => setRotateOpen(true)}
                 disabled={Boolean(busy) || !hasSyncKey}
                 title="Create a new sync key and delete old snapshots"
@@ -802,17 +1109,17 @@ export default function DriveBackupCard({ onToast }) {
 
       <Modal
         open={connectOpen}
-        onClose={busy ? () => {} : () => setConnectOpen(false)}
+        onClose={busy === 'connect' ? cancelConnect : () => setConnectOpen(false)}
         title={pausedReason === 'reconnect' ? 'Reconnect Google Drive' : 'Connect Google Drive'}
         subtitle="A private Invoix folder is created in your Drive. Only this app can see it."
         size="modal-sm"
         footer={
           <>
-            <button type="button" className="btn btn-secondary" onClick={() => setConnectOpen(false)} disabled={Boolean(busy)}>
-              Cancel
+            <button type="button" className="btn btn-secondary" onClick={busy === 'connect' ? cancelConnect : () => setConnectOpen(false)}>
+              {busy === 'connect' ? 'Cancel sign-in' : 'Cancel'}
             </button>
             <button type="button" className="btn btn-primary" onClick={handleConnect} disabled={busy === 'connect'}>
-              {busy === 'connect' ? <><Loader2 size={14} className="spin" /> Opening browser…</> : <><HardDrive size={14} /> Connect</>}
+              {busy === 'connect' ? <><Loader2 size={14} className="spin" /> Waiting for browser…</> : <><HardDrive size={14} /> Connect</>}
             </button>
           </>
         }
@@ -1031,14 +1338,11 @@ export default function DriveBackupCard({ onToast }) {
 
       <Modal
         open={qrModalOpen}
-        onClose={() => setQrModalOpen(false)}
+        onClose={closeQr}
         title="Sync Key QR Code"
-        actions={
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => setQrModalOpen(false)}
-          >
+        size="modal-sm"
+        footer={
+          <button type="button" className="btn btn-primary" onClick={closeQr}>
             Done
           </button>
         }
@@ -1082,7 +1386,14 @@ export default function DriveBackupCard({ onToast }) {
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={handleCopyKey}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(qrKey);
+                  toast('Sync key copied.');
+                } catch (err) {
+                  toast('Could not copy the sync key.', 'error');
+                }
+              }}
               disabled={Boolean(keyBusy)}
               title="Copy key"
             >
@@ -1092,6 +1403,9 @@ export default function DriveBackupCard({ onToast }) {
           <div style={{ fontSize: 12, color: 'var(--stone)', lineHeight: 1.5, marginTop: 8 }}>
             Scan with the Invoix Web Portal or a camera on another PC to import your encrypted sync key.
             Never share this key with anyone outside your accounting team.
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--stone)', marginTop: 6 }}>
+            This code hides automatically in {qrSeconds}s.
           </div>
         </div>
       </Modal>
@@ -1108,6 +1422,123 @@ export default function DriveBackupCard({ onToast }) {
         onClose={() => setProposalReviewOpen(false)}
         onApplied={refresh}
       />
+
+      <Modal
+        open={recoveryOpen}
+        onClose={() => {
+          if (!recoveryConfirmed) {
+            setRecoveryWarn('Save or copy the Recovery Key first, then tick the confirmation box.');
+            return;
+          }
+          setRecoveryOpen(false);
+          setGeneratedRecoveryKey('');
+          setRecoveryConfirmed(false);
+          setRecoveryWarn('');
+        }}
+        title="Recovery Key Saved (v2 Key Protection)"
+        subtitle="Store this Recovery Key offline (password manager or paper). Signing into Google on a new browser or PC will require it."
+        size="modal-sm"
+        footer={
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!recoveryConfirmed}
+            onClick={() => {
+              setRecoveryOpen(false);
+              setGeneratedRecoveryKey('');
+              setRecoveryConfirmed(false);
+              setRecoveryWarn('');
+            }}
+          >
+            I have saved my Recovery Key
+          </button>
+        }
+      >
+        <div style={keyBoxStyle}>
+          <span style={monoKeyStyle}>{generatedRecoveryKey}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={async () => {
+              try {
+                await navigator.clipboard?.writeText(generatedRecoveryKey);
+                toast('Recovery Key copied.');
+              } catch (err) {
+                toast('Could not copy the Recovery Key.', 'error');
+              }
+            }}
+          >
+            <Copy size={13} /> Copy
+          </button>
+        </div>
+        <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, marginTop: 10, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={recoveryConfirmed}
+            onChange={(e) => setRecoveryConfirmed(e.target.checked)}
+            style={{ marginTop: 2 }}
+          />
+          <span>I have saved this Recovery Key offline and understand Invoix cannot recover it for me.</span>
+        </label>
+        {recoveryWarn && <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{recoveryWarn}</div>}
+        <p style={{ fontSize: 12, color: 'var(--stone)', margin: '10px 0 0', lineHeight: 1.5 }}>
+          Your Google Drive key file now uses PBKDF2-SHA256 + AES-GCM without storing your email address in Drive metadata.
+          On this PC, Windows DPAPI keeps the unlocked key ready after restart.
+        </p>
+      </Modal>
+
+      <Modal
+        open={vaultSetupOpen}
+        onClose={handleCancelVaultSetup}
+        title="Save Your Recovery Key to Activate Drive Vault"
+        subtitle="Invoix encrypts your Drive backup with a zero-knowledge v2 key. A Google sign-in on another PC or browser cannot open it without this Recovery Key."
+        size="modal-sm"
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={handleCancelVaultSetup} disabled={busy === 'init-vault'}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleInitializeVault}
+              disabled={busy === 'init-vault' || !setupConfirmed}
+            >
+              {busy === 'init-vault' ? <Loader2 size={14} className="spin" /> : 'Confirm & Create Vault'}
+            </button>
+          </>
+        }
+      >
+        <div style={keyBoxStyle}>
+          <input
+            className="input"
+            value={setupRecoveryKey}
+            onChange={(e) => setSetupRecoveryKey(e.target.value)}
+            style={{ ...monoKeyStyle, border: 'none', background: 'transparent', padding: 0 }}
+            aria-label="Recovery Key"
+          />
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              navigator.clipboard?.writeText(setupRecoveryKey);
+              toast('Recovery Key copied.');
+            }}
+          >
+            <Copy size={13} /> Copy
+          </button>
+        </div>
+        <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, marginTop: 10, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={setupConfirmed}
+            onChange={(e) => setSetupConfirmed(e.target.checked)}
+            style={{ marginTop: 2 }}
+          />
+          <span>I have saved this Recovery Key offline (password manager or paper) and understand Invoix cannot recover it for me.</span>
+        </label>
+        {setupError && <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{setupError}</div>}
+      </Modal>
     </>
   );
 }

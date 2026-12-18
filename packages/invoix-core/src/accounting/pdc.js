@@ -1,7 +1,7 @@
 'use strict';
 
 const clock = require('../util/clock');
-const { pdcDue } = require('./settlement');
+const { pdcDue, recomputeInvoicePaidAmount, runInTransaction } = require('./settlement');
 
 /**
  * Lists post-dated cheques (PDC) from settlements.
@@ -55,6 +55,11 @@ function listPdcCheques(db, companyId, { status = '', from = '', to = '' } = {})
 
 /**
  * Updates a PDC cheque's status ('CLEARED', 'BOUNCED', 'PENDING').
+ *
+ * A BOUNCED cheque keeps its row for history but stops counting towards the
+ * invoice's paid amount; the invoice is recomputed from the remaining
+ * settlements, and an audit entry records the bounce. Moving a cheque back
+ * out of BOUNCED makes it count again and recomputes once more.
  */
 function updateChequeStatus(db, companyId, settlementId, status, clearedDate = '') {
   const s = db.prepare(`
@@ -72,19 +77,45 @@ function updateChequeStatus(db, companyId, settlementId, status, clearedDate = '
   }
 
   const date = upper === 'CLEARED' ? (clearedDate || clock.today()) : '';
+  const previousStatus = String(s.pdc_status || 'PENDING').toUpperCase();
 
-  db.prepare(`
-    UPDATE settlements
-    SET pdc_status = ?, pdc_cleared_date = ?
-    WHERE id = ?
-  `).run(upper, date, settlementId);
+  return runInTransaction(db, () => {
+    db.prepare(`
+      UPDATE settlements
+      SET pdc_status = ?, pdc_cleared_date = ?
+      WHERE id = ?
+    `).run(upper, date, settlementId);
 
-  return {
-    ok: true,
-    settlement_id: settlementId,
-    status: upper,
-    cleared_date: date,
-  };
+    let invoicePaidAmount = null;
+    if (s.invoice_id) {
+      invoicePaidAmount = recomputeInvoicePaidAmount(db, s.invoice_id);
+
+      if (upper === 'BOUNCED' && previousStatus !== 'BOUNCED') {
+        try {
+          db.prepare(`
+            INSERT INTO audit_log (company_id, user_id, entity, entity_id, action, field, old_value, new_value, reason)
+            VALUES (?, 'local', 'settlement', ?, 'BOUNCE', 'pdc_status', ?, 'BOUNCED', ?)
+          `).run(
+            companyId,
+            settlementId,
+            previousStatus,
+            `Cheque${s.cheque_no ? ` ${s.cheque_no}` : ''} bounced; invoice #${s.invoice_id} paid amount recomputed`
+          );
+        } catch (_) {
+          // Audit log is best-effort; the reconciliation above is what matters.
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      settlement_id: settlementId,
+      status: upper,
+      cleared_date: date,
+      invoice_id: s.invoice_id || 0,
+      invoice_paid_amount: invoicePaidAmount,
+    };
+  });
 }
 
 module.exports = {

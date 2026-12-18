@@ -6,6 +6,13 @@
 
 export const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
+/**
+ * Documented GST fallback. A missing GST column and a blank GST cell both mean
+ * "no GST information was supplied" and resolve to this single default instead
+ * of silently becoming 0% in one path and 18% in the other.
+ */
+export const DEFAULT_GST_RATE = 18;
+
 export const CUSTOMER_FIELDS = [
   { key: 'name', label: 'Customer / Business Name', required: true, aliases: ['name', 'customer', 'customer name', 'party', 'party name', 'buyer', 'client'] },
   { key: 'gstin', label: 'GSTIN', required: false, aliases: ['gstin', 'gst', 'gst no', 'gst number', 'tax id'] },
@@ -37,21 +44,100 @@ export function getFieldDefinitions(entityType) {
   return entityType === 'products' ? PRODUCT_FIELDS : CUSTOMER_FIELDS;
 }
 
-export function suggestColumnMapping(headers = [], entityType = 'customers') {
-  const fields = getFieldDefinitions(entityType);
-  const mapping = {};
+function normalizeHeader(value) {
+  return String(value == null ? '' : value)
+    .trim()
+    .toLowerCase()
+    .replace(/[_\W]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  for (const f of fields) {
-    const matched = headers.find((h) => {
-      const cleanHeader = String(h || '').trim().toLowerCase().replace(/[_\W]+/g, ' ');
-      return f.aliases.some((alias) => cleanHeader === alias || cleanHeader.includes(alias));
-    });
-    if (matched) {
-      mapping[f.key] = matched;
+/**
+ * Score one alias against one header.
+ * - exact header match wins outright
+ * - a contiguous alias phrase ending the header beats one buried mid-header
+ * - loose "all words appear somewhere" matches are weak and flagged for review
+ */
+function scoreAlias(headerTokens, alias) {
+  const aliasTokens = normalizeHeader(alias).split(' ').filter(Boolean);
+  if (!aliasTokens.length || !headerTokens.length) return 0;
+  const aliasText = aliasTokens.join(' ');
+  const headerText = headerTokens.join(' ');
+  if (headerText === aliasText) return 1000 + aliasText.length;
+
+  for (let start = 0; start + aliasTokens.length <= headerTokens.length; start++) {
+    let contiguous = true;
+    for (let i = 0; i < aliasTokens.length; i++) {
+      if (headerTokens[start + i] !== aliasTokens[i]) {
+        contiguous = false;
+        break;
+      }
+    }
+    if (contiguous) {
+      const endsHeader = start + aliasTokens.length === headerTokens.length;
+      return (endsHeader ? 400 : 300) + aliasText.length;
     }
   }
 
-  return mapping;
+  if (aliasTokens.every((t) => headerTokens.includes(t))) return 100 + aliasText.length;
+  return 0;
+}
+
+/**
+ * Suggests a header->field mapping and reports low-confidence matches so the
+ * wizard can ask the user to verify them instead of silently importing into
+ * the wrong field (e.g. mapping "Customer Phone" onto the name field).
+ */
+export function suggestColumnMappingDetailed(headers = [], entityType = 'customers') {
+  const fields = getFieldDefinitions(entityType);
+  const cleanHeaders = headers.map((h) => ({
+    raw: h,
+    tokens: normalizeHeader(h).split(' ').filter(Boolean),
+  }));
+
+  const candidates = [];
+  for (const field of fields) {
+    for (const header of cleanHeaders) {
+      let best = 0;
+      for (const alias of field.aliases) {
+        best = Math.max(best, scoreAlias(header.tokens, alias));
+      }
+      if (best > 0) {
+        candidates.push({ fieldKey: field.key, header: header.raw, score: best });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score || String(a.header).localeCompare(String(b.header)));
+
+  const mapping = {};
+  const usedHeaders = new Set();
+  const usedFields = new Set();
+  const warnings = [];
+
+  for (const candidate of candidates) {
+    if (usedFields.has(candidate.fieldKey) || usedHeaders.has(candidate.header)) continue;
+    usedFields.add(candidate.fieldKey);
+    usedHeaders.add(candidate.header);
+    mapping[candidate.fieldKey] = candidate.header;
+    if (candidate.score < 400) {
+      const field = fields.find((f) => f.key === candidate.fieldKey);
+      warnings.push({
+        field: candidate.fieldKey,
+        label: field ? field.label : candidate.fieldKey,
+        header: candidate.header,
+        confidence: 'low',
+        message: `"${candidate.header}" was matched to ${field ? field.label : candidate.fieldKey} only loosely. Verify this mapping.`,
+      });
+    }
+  }
+
+  return { mapping, warnings };
+}
+
+export function suggestColumnMapping(headers = [], entityType = 'customers') {
+  return suggestColumnMappingDetailed(headers, entityType).mapping;
 }
 
 export function escapeCsvValue(val) {
@@ -75,6 +161,10 @@ export function exportErrorSummaryCsv(errors = []) {
   ]);
 
   return [header.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+}
+
+function isBlank(value) {
+  return String(value == null ? '' : value).trim() === '';
 }
 
 export function validateImportRow(rawRow, entityType, rowIndex = 1) {
@@ -121,22 +211,34 @@ export function validateImportRow(rawRow, entityType, rowIndex = 1) {
     normalized.barcode = String(rawRow.barcode || '').trim();
     normalized.unit = String(rawRow.unit || '').trim() || 'Nos';
 
-    const price = Number(rawRow.price);
-    if (isNaN(price) || price < 0) {
+    // A blank required price is missing - not a legitimate ₹0 line.
+    const priceText = String(rawRow.price == null ? '' : rawRow.price).trim();
+    const price = Number(priceText);
+    if (!priceText) {
+      errors.push({ field: 'price', message: 'Unit rate is required.', fixHint: 'Enter a non-negative number, e.g. 249.50.' });
+    } else if (isNaN(price) || price < 0) {
       errors.push({ field: 'price', message: `Invalid unit rate: "${rawRow.price}".`, fixHint: 'Enter a valid non-negative number.' });
     }
     normalized.price = Math.max(0, isNaN(price) ? 0 : price);
 
-    const gstRate = Number(rawRow.gst_rate);
-    if (rawRow.gst_rate !== undefined && (isNaN(gstRate) || gstRate < 0 || gstRate > 100)) {
-      errors.push({ field: 'gst_rate', message: `Invalid GST rate: "${rawRow.gst_rate}".`, fixHint: 'GST rate must be between 0 and 100.' });
+    // Blank cell and missing column both mean "no GST supplied" -> one documented default.
+    const gstText = String(rawRow.gst_rate == null ? '' : rawRow.gst_rate).trim();
+    let gstRate = DEFAULT_GST_RATE;
+    if (gstText !== '') {
+      gstRate = Number(gstText);
+      if (isNaN(gstRate) || gstRate < 0 || gstRate > 100) {
+        errors.push({ field: 'gst_rate', message: `Invalid GST rate: "${rawRow.gst_rate}".`, fixHint: 'GST rate must be between 0 and 100.' });
+        gstRate = DEFAULT_GST_RATE;
+      }
     }
-    normalized.gst_rate = isNaN(gstRate) ? 18 : gstRate;
+    normalized.gst_rate = gstRate;
 
-    const cess = Number(rawRow.cess);
+    const cessText = String(rawRow.cess == null ? '' : rawRow.cess).trim();
+    const cess = cessText === '' ? 0 : Number(cessText);
     normalized.cess = isNaN(cess) || cess < 0 ? 0 : cess;
 
-    const stock = Number(rawRow.stock_quantity);
+    const stockText = String(rawRow.stock_quantity == null ? '' : rawRow.stock_quantity).trim();
+    const stock = stockText === '' ? 0 : Number(stockText);
     normalized.stock_quantity = isNaN(stock) ? 0 : stock;
   }
 
@@ -148,6 +250,25 @@ export function validateImportRow(rawRow, entityType, rowIndex = 1) {
   };
 }
 
+/** Digits-only phone so "+91 98765-43210" and "9876543210" compare equal. */
+export function normalizePhoneForMatch(value) {
+  const digits = String(value == null ? '' : value).replace(/\D+/g, '');
+  // Indian 10-digit numbers are often prefixed with 91 / 0 by spreadsheets.
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+/** Case/whitespace-insensitive name for duplicate matching. */
+export function normalizeNameForMatch(value) {
+  return String(value == null ? '' : value)
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function isBlankRow(row) {
+  return !Object.values(row || {}).some((v) => String(v == null ? '' : v).trim() !== '');
+}
+
 export function planImportBatch({
   rows = [],
   mapping = {},
@@ -157,10 +278,13 @@ export function planImportBatch({
 } = {}) {
   const planned = [];
   const rowErrors = [];
+  let blankRows = 0;
 
   rows.forEach((row, idx) => {
-    const hasAnyValue = Object.values(row).some((v) => String(v || '').trim() !== '');
-    if (!hasAnyValue) return;
+    if (isBlankRow(row)) {
+      blankRows++;
+      return;
+    }
 
     const mapped = {};
     for (const [canonicalKey, fileHeader] of Object.entries(mapping)) {
@@ -186,8 +310,16 @@ export function planImportBatch({
 
     let match = null;
     if (entityType === 'customers') {
+      // GSTIN is authoritative; fall back to name+phone (never name alone).
       if (item.gstin) {
-        match = existingItems.find((ex) => ex.gstin && ex.gstin.toUpperCase() === item.gstin);
+        match = existingItems.find((ex) => String(ex.gstin || '').toUpperCase() === item.gstin);
+      }
+      if (!match && item.name && item.phone) {
+        const name = normalizeNameForMatch(item.name);
+        const phone = normalizePhoneForMatch(item.phone);
+        match = existingItems.find((ex) =>
+          normalizeNameForMatch(ex.name) === name && normalizePhoneForMatch(ex.phone) === phone
+        );
       }
     } else {
       if (item.barcode) {
@@ -210,9 +342,21 @@ export function planImportBatch({
     }
   });
 
+  const createCount = planned.filter((p) => p.action === 'create').length;
+  const updateCount = planned.filter((p) => p.action === 'update').length;
+  const skipCount = planned.filter((p) => p.action === 'skip').length;
+
   return {
-    totalRows: rows.length,
+    totalRows: rows.length - blankRows,
+    rawRows: rows.length,
+    blankRows,
+    // Kept for callers that only need "rows that made it into the plan",
+    // but skips are counted separately below and are NOT importable.
     validCount: planned.length,
+    createCount,
+    updateCount,
+    skipCount,
+    importableCount: createCount + updateCount,
     errorCount: rowErrors.length,
     planned,
     rowErrors,

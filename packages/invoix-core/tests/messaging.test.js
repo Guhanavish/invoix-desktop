@@ -141,5 +141,22 @@ test('Multi-Channel Messaging and Quiet Hours Suite (§Wave 4, Item 39)', async 
     const rejectedLog = db.prepare('SELECT status, error FROM message_log WHERE status = "REJECTED_QUIET_HOURS"').get();
     assert.ok(rejectedLog, 'Quiet hours rejection must be logged in message_log');
     assert.ok(rejectedLog.error.includes('quiet hours'));
+
+    // 3. A dispatch without a delivery provider must never claim SENT.
+    const simulated = sendMessage(db, {
+      companyId: 1,
+      channel: 'whatsapp',
+      recipient: '+919876543210',
+      template: 'payment_receipt',
+      vars: { customer_name: 'Vikram', receipt_no: 'RCP-2', amount: '10.00', payment_ref: 'X' },
+      enforceQuietHours: true,
+      currentTime: '2026-06-20T14:00:00',
+      simulate: true,
+    });
+    assert.equal(simulated.simulated, true);
+    assert.equal(simulated.status, 'SIMULATED');
+    assert.match(simulated.providerRef, /^SIM-/);
+    const simRow = db.prepare('SELECT status FROM message_log WHERE id = ?').get(simulated.messageId);
+    assert.equal(simRow.status, 'SIMULATED');
   });
 });

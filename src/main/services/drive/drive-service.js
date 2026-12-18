@@ -13,8 +13,19 @@
  * subject after the user signs in, so no key or plaintext reaches a server.
  */
 
+const crypto = require('crypto');
 const { app, shell, BrowserWindow } = require('electron');
 const core = require('../../../../packages/invoix-core/src');
+const logger = core.logger || console;
+const {
+  CATALOG_FILENAME,
+  catalogPublicProperties,
+  createCatalog,
+  parseCatalog,
+  serializeCatalog,
+  mergeCatalogRevisions,
+  extractCompanyManifest,
+} = require('../../../../packages/invoix-core/src/sync/catalog');
 const { CURRENT_SCHEMA_VERSION } = require('../../../../packages/invoix-core/src/accounting/migration');
 const database = require('../../database');
 const { DriveClient } = require('./drive-client');
@@ -22,6 +33,8 @@ const { authorize, refreshAccessToken, revokeToken, loadOAuthClientConfig } = re
 const {
   sealBackup,
   openBackup,
+  sealCatalog,
+  openCatalog,
   parseEnvelope,
   isV2Envelope,
   isSqliteBuffer,
@@ -33,10 +46,13 @@ const {
   syncKeyFingerprint,
   syncKeyId,
   maskSyncKey,
+  generateRecoveryKey,
+  normalizeRecoverySecret,
 } = require('./sync-key');
 const {
-  wrapSyncKey,
-  unwrapSyncKey,
+  wrapSyncKeyV2,
+  unwrapSyncKeyV2,
+  unwrapSyncKeyAny,
   serializeKeyFile,
   parseKeyFile,
   keyFileName,
@@ -49,6 +65,7 @@ const {
   sortSnapshotsNewestFirst,
   sortProposalsNewestFirst,
   sortKeyFilesNewestFirst,
+  sortCatalogsNewestFirst,
   proposalStatus,
   selectPruneIds,
   detectConflict,
@@ -74,6 +91,22 @@ let safetyTimer = null;
 let startupTimer = null;
 let pendingReason = null;
 let backupPromise = null;
+let acceptPromise = null;
+let backupAbort = null;
+let backupStage = null;
+let connectAbort = null;
+
+function markLocalDirty() {
+  try {
+    const state = driveState.loadState();
+    if (!state.localDirtySinceHead) {
+      driveState.updateState((s) => {
+        s.localDirtySinceHead = true;
+        return s;
+      });
+    }
+  } catch (_) {}
+}
 
 function oauthConfig() {
   const state = driveState.loadState();
@@ -94,6 +127,7 @@ function oauthConfig() {
   oauthConfigCache = loadOAuthClientConfig({
     moduleDir: __dirname,
     resourcesPath: app?.isPackaged ? process.resourcesPath : undefined,
+    isPackaged: Boolean(app?.isPackaged),
   });
   return oauthConfigCache;
 }
@@ -105,7 +139,7 @@ function isConfigured() {
 
 function isConfiguredForTokenExchange() {
   const cfg = oauthConfig();
-  return Boolean(cfg && cfg.clientId && cfg.clientSecret);
+  return Boolean(cfg && cfg.clientId);
 }
 
 function getClient() {
@@ -184,13 +218,26 @@ async function getAccessToken(forceRefresh = false) {
   }
 }
 
-function notify() {
-  const payload = { type: 'drive-status', status: getStatus() };
+function emitDriveEvent(payload) {
   try {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) win.webContents.send('drive:event', payload);
     }
   } catch (e) {}
+}
+
+function notify() {
+  emitDriveEvent({ type: 'drive-status', status: getStatus() });
+}
+
+/**
+ * Live progress for the running backup. Rendered as stage text + elapsed time;
+ * the actual upload is a single Drive request, so this is honest stage-level
+ * feedback rather than a fake byte percentage.
+ */
+function reportBackupStage(stage) {
+  backupStage = stage;
+  emitDriveEvent({ type: 'drive-backup-progress', stage, status: getStatus() });
 }
 
 function getStatus() {
@@ -203,6 +250,9 @@ function getStatus() {
     connected: Boolean(state.connected && state.refreshTokenEnc),
     email: state.email,
     name: state.name,
+    // The stable Google account id must travel with drive status: sync-service
+    // uses it to prove the Drive vault belongs to the signed-in session.
+    sub: state.sub || state.googleSub || null,
     folderId: state.folderId,
     deviceId: state.deviceId,
     deviceName: state.deviceName,
@@ -228,7 +278,17 @@ function getStatus() {
     lastProposalCheckAt: state.lastProposalCheckAt,
     pendingProposalCount: state.pendingProposalCount,
     connectedAt: state.connectedAt,
+    vaultId: state.vaultId,
+    vaultLocked: Boolean(state.vaultLocked),
+    vaultSetupRequired: Boolean(state.vaultSetupRequired),
+    catalogFileId: state.catalogFileId,
+    catalogRevision: state.catalogRevision || 0,
+    appProfile: state.appProfile || null,
+    localDirtySinceHead: Boolean(state.localDirtySinceHead),
+    pendingPublish: state.pendingPublish || null,
     inProgress: Boolean(backupPromise),
+    backupStage: backupPromise ? backupStage : null,
+    connectInProgress: Boolean(connectAbort),
   };
 }
 
@@ -239,6 +299,15 @@ function getBackupHealth() {
   }
   if (!state.connected || !state.refreshTokenEnc) {
     return { status: 'red', tooltip: 'Google Drive backup is not connected. Open Settings → Backup & Sync.' };
+  }
+  if (state.vaultLocked) {
+    return { status: 'amber', tooltip: 'Vault locked. Enter your Recovery Key or Sync Key to unlock Drive sync.' };
+  }
+  if (state.vaultSetupRequired) {
+    return { status: 'amber', tooltip: 'Complete Recovery Key setup to activate Google Drive backup.' };
+  }
+  if (state.pendingPublish) {
+    return { status: 'amber', tooltip: 'Applied locally — waiting to publish proposal head to Drive.' };
   }
   if (state.keyConflict) {
     return { status: 'amber', tooltip: 'Google Drive holds a different sync key. Review it in Settings → Backup & Sync.' };
@@ -355,8 +424,64 @@ async function downloadKeyFile(file) {
   return parseKeyFile(buffer);
 }
 
-async function uploadKeyFileFor({ folderId, key, sub, account, createdAt }) {
-  const file = wrapSyncKey({ key, sub, account, createdAt });
+/**
+ * Download and classify the account's key files. A v2 (Recovery Key) file outranks
+ * every v1 file regardless of upload time: a sub-only v1 file must never be used
+ * to downgrade a vault that has been migrated to v2.
+ */
+function keyFileDeclaresV2(file) {
+  return String((file && file.appProperties && file.appProperties.v) || '') === '2';
+}
+
+async function loadKeyFileCandidates(files = []) {
+  const candidates = [];
+  for (const file of sortKeyFilesNewestFirst(files)) {
+    try {
+      const parsed = await downloadKeyFile(file);
+      candidates.push({ file, parsed });
+    } catch (err) {
+      // A corrupt/unreadable v2 file still blocks v1 fallback: otherwise a
+      // damaged or tampered header could silently downgrade the vault.
+      if (keyFileDeclaresV2(file)) candidates.push({ file, parsed: null, error: err });
+    }
+  }
+  return candidates;
+}
+
+function preferV2KeyFiles(candidates) {
+  const isV2 = (candidate) =>
+    Boolean((candidate.parsed && candidate.parsed.v === 2) || keyFileDeclaresV2(candidate.file));
+  const hasV2 = candidates.some(isV2);
+  return {
+    hasV2,
+    candidates: hasV2 ? candidates.filter(isV2) : candidates,
+  };
+}
+
+function recoveryRequiredError() {
+  return Object.assign(
+    new Error('This Drive vault is protected by a Recovery Key. Enter it to unlock this device.'),
+    { code: 'E_VAULT_RECOVERY_REQUIRED' }
+  );
+}
+
+let pendingSetupKey = null;
+let initializePromise = null;
+
+async function uploadKeyFileFor({ folderId, key, sub, account, recoveryKey = null, vaultId = '', createdAt }) {
+  const secret = recoveryKey && String(recoveryKey).trim();
+  if (!secret) {
+    throw Object.assign(
+      new Error('A Recovery Key is required to create or rewrap a Drive vault key file.'),
+      { code: 'E_VAULT_RECOVERY_REQUIRED' }
+    );
+  }
+  normalizeRecoverySecret(secret);
+  const file = wrapSyncKeyV2({ key, sub, recoveryKey: secret, vaultId, createdAt });
+  const verified = unwrapSyncKeyV2({ file, sub, recoveryKey: secret });
+  if (!keyFileMatches(file, verified)) {
+    throw Object.assign(new Error('Generated key wrapper failed verification.'), { code: 'E_KEY_FILE_MISMATCH' });
+  }
   const buffer = Buffer.from(serializeKeyFile(file), 'utf8');
   const uploaded = await getClient().uploadKeyFile({
     folderId,
@@ -364,6 +489,7 @@ async function uploadKeyFileFor({ folderId, key, sub, account, createdAt }) {
     buffer,
     appProperties: {
       ...KEY_FILE_APP,
+      v: String(file.v || 2),
       keyId: file.keyId,
       keyFingerprint: file.keyFingerprint,
       createdAt: file.createdAt,
@@ -376,25 +502,58 @@ async function uploadKeyFileFor({ folderId, key, sub, account, createdAt }) {
  * Resolve the sync key after consent.
  *
  * Order of trust:
- *  1. a key file already in Drive (the account's canonical key),
+ *  1. a key file already in Drive (the account's canonical key):
+ *     - v1 unlocks with `sub` directly,
+ *     - v2 unlocks from this trusted PC's DPAPI keystore if already unlocked before,
+ *       or with supplied `recoveryKey`; otherwise returns `{ locked: true }` so the user
+ *       is prompted for Recovery Key / Sync Key (never overwritten silently!).
  *  2. the key sealed on this PC,
- *  3. a brand-new key.
- *
- * A local key that differs from the Drive key is never overwritten silently.
+ *  3. a brand-new key (wrapped v2 if `recoveryKey` provided, else v1).
  */
-async function resolveKeyAfterConsent({ sub, email, folderId, files, forceNewKey = false }) {
+async function resolveKeyAfterConsent({ sub, email, folderId, files, forceNewKey = false, recoveryKey = null, vaultId = '' }) {
   const remoteKeyFiles = sortKeyFilesNewestFirst(files);
   const local = forceNewKey ? null : localSyncKey();
 
   if (remoteKeyFiles.length > 0) {
+    const loaded = await loadKeyFileCandidates(files);
+    const { hasV2, candidates } = preferV2KeyFiles(loaded);
+    if (candidates.length === 0) {
+      const fallback = remoteKeyFiles[0];
+      return {
+        locked: true,
+        code: 'E_VAULT_RECOVERY_REQUIRED',
+        key: null,
+        keyFile: fallback,
+        keyFileId: fallback.id,
+        adopted: false,
+        created: false,
+      };
+    }
+
     let remoteKey = null;
-    let remoteFile = remoteKeyFiles[0];
+    let remoteFile = candidates[0].file;
+    let lockedCandidate = null;
     let lastError = null;
 
-    for (const candidate of remoteKeyFiles) {
+    for (const { file: candidate, parsed } of candidates) {
+      if (!parsed) {
+        if (!lockedCandidate) lockedCandidate = candidate;
+        lastError = recoveryRequiredError();
+        continue;
+      }
       try {
-        const parsed = await downloadKeyFile(candidate);
-        const key = unwrapSyncKey({ file: parsed, sub });
+        if (
+          parsed.v === 2 &&
+          local &&
+          keyFileMatches(parsed, local) &&
+          !(recoveryKey && String(recoveryKey).trim())
+        ) {
+          // Trusted PC already holds matching DPAPI-sealed key
+          remoteKey = local;
+          remoteFile = candidate;
+          break;
+        }
+        const key = unwrapSyncKeyAny({ file: parsed, sub, recoveryKey, allowLegacy: !hasV2 });
         if (!keyFileMatches(parsed, key)) {
           lastError = Object.assign(new Error('The sync-key file does not match its key.'), {
             code: 'E_KEY_FILE_MISMATCH',
@@ -405,11 +564,32 @@ async function resolveKeyAfterConsent({ sub, email, folderId, files, forceNewKey
         remoteFile = candidate;
         break;
       } catch (err) {
-        lastError = err;
+        if (hasV2) {
+          // A v2 vault may only be opened with its Recovery Key (or a trusted
+          // local key above). Never treat a v1 file as a fallback here.
+          if (!lockedCandidate) lockedCandidate = candidate;
+          lastError = recoveryRequiredError();
+        } else {
+          if (err.code === 'E_VAULT_RECOVERY_REQUIRED' && !lockedCandidate) {
+            lockedCandidate = candidate;
+          }
+          lastError = err;
+        }
       }
     }
 
     if (!remoteKey) {
+      if (hasV2 || (lockedCandidate && (!lastError || lastError.code === 'E_VAULT_RECOVERY_REQUIRED'))) {
+        return {
+          locked: true,
+          code: 'E_VAULT_RECOVERY_REQUIRED',
+          key: null,
+          keyFile: lockedCandidate || candidates[0].file,
+          keyFileId: (lockedCandidate || candidates[0].file).id,
+          adopted: false,
+          created: false,
+        };
+      }
       throw lastError || Object.assign(new Error('The sync-key file could not be opened.'), {
         code: 'E_KEY_FILE_AUTH',
       });
@@ -443,10 +623,35 @@ async function resolveKeyAfterConsent({ sub, email, folderId, files, forceNewKey
         s.keyFileUpdatedAt = remoteFile.modifiedTime || s.keyFileUpdatedAt;
         s.keyId = syncKeyId(remoteKey);
         s.keyFingerprint = syncKeyFingerprint(remoteKey);
+        s.vaultLocked = false;
         return s;
       });
     }
-    return { key: remoteKey, keyFileId: remoteFile.id, keyFile: remoteFile, adopted, created: false };
+    return { key: remoteKey, keyFileId: remoteFile.id, keyFile: remoteFile, adopted, created: false, locked: false };
+  }
+
+  const remoteSnapshots = sortSnapshotsNewestFirst(files);
+  const remoteCatalogs = sortCatalogsNewestFirst(files);
+  if (remoteSnapshots.length > 0 || remoteCatalogs.length > 0) {
+    return {
+      locked: true,
+      missingKey: true,
+      key: null,
+      keyFileId: null,
+      adopted: false,
+      created: false,
+    };
+  }
+
+  if (!recoveryKey || !String(recoveryKey).trim()) {
+    return {
+      needsSetup: true,
+      locked: false,
+      key: null,
+      keyFileId: null,
+      adopted: false,
+      created: false,
+    };
   }
 
   const key = local || generateSyncKey();
@@ -455,6 +660,8 @@ async function resolveKeyAfterConsent({ sub, email, folderId, files, forceNewKey
     key,
     sub,
     account: email || '',
+    recoveryKey,
+    vaultId,
     createdAt: driveState.loadState().keyCreatedAt || undefined,
   });
   storeSyncKey(key, {
@@ -468,6 +675,7 @@ async function resolveKeyAfterConsent({ sub, email, folderId, files, forceNewKey
     keyFile: uploaded,
     adopted: false,
     created: !local,
+    locked: false,
   };
 }
 
@@ -476,14 +684,14 @@ async function resolveKeyAfterConsent({ sub, email, folderId, files, forceNewKey
  * example after a rotation on another PC), look through the older key files for
  * the matching key and adopt it.
  */
-async function adoptKeyForSnapshot({ sub, files, header }) {
+async function adoptKeyForSnapshot({ sub, files, header, recoveryKey = null }) {
   if (!header || !header.keyId) return null;
   const candidates = sortKeyFilesNewestFirst(files);
   for (const candidate of candidates) {
     try {
       const parsed = await downloadKeyFile(candidate);
       if (String(parsed.keyId).toLowerCase() !== String(header.keyId).toLowerCase()) continue;
-      const key = unwrapSyncKey({ file: parsed, sub });
+      const key = unwrapSyncKeyAny({ file: parsed, sub, recoveryKey });
       storeSyncKey(key, {
         keyFileId: candidate.id,
         keyFileUpdatedAt: candidate.modifiedTime || new Date().toISOString(),
@@ -494,7 +702,114 @@ async function adoptKeyForSnapshot({ sub, files, header }) {
   return null;
 }
 
-async function connect({ loginHint, skipInitialBackup = false, forceNewKey = false } = {}) {
+async function fetchRemoteCatalog({ folderId, key, files = null }) {
+  if (!key) return { file: null, catalog: null };
+  const list = files || (await getClient().listFolderFiles(folderId));
+  const catalogs = sortCatalogsNewestFirst(list);
+  const file = catalogs[0] || null;
+  if (!file) return { file: null, catalog: null };
+  const buffer = await getClient().downloadFile(file.id, { label: 'Drive catalog' });
+  const opened = await openCatalog({ envelope: buffer, key });
+  const parsed = parseCatalog(opened.catalog);
+  return { file, catalog: parsed };
+}
+
+async function syncCatalogOnPublish({ folderId, key, state, headInfo = null, profileOverride = null, signal = null }) {
+  const vaultId =
+    state.vaultId ||
+    `vlt-${syncKeyId(key)}-${crypto.randomBytes(6).toString('hex')}`;
+  const files = await getClient().listFolderFiles(folderId);
+  let remoteFile = null;
+  let remoteCatalog = null;
+  try {
+    const fetched = await fetchRemoteCatalog({ folderId, key, files });
+    remoteFile = fetched.file;
+    remoteCatalog = fetched.catalog;
+  } catch (err) {
+    if (err.code === 'E_BACKUP_WRONG_KEY' || err.code === 'E_BACKUP_AUTH') throw err;
+  }
+
+  let dbCompanies = [];
+  try {
+    dbCompanies = extractCompanyManifest(database.getDatabase());
+  } catch (_) {}
+
+  const effectiveRev = Math.max(1, Number(remoteCatalog?.revision || state.catalogRevision || 1));
+  const localCatalog = createCatalog({
+    vaultId: remoteCatalog?.vaultId || vaultId,
+    revision: effectiveRev,
+    deviceId: state.deviceId,
+    appProfile: profileOverride || state.appProfile || remoteCatalog?.appProfile || {},
+    companies: dbCompanies.length > 0 ? dbCompanies : (remoteCatalog?.companies || []),
+    head: headInfo || state.lastSyncedCatalog?.head || remoteCatalog?.head || null,
+    keyRef: {
+      keyId: syncKeyId(key),
+      keyFingerprint: syncKeyFingerprint(key),
+      version: 2,
+    },
+  });
+
+  const mergedResult = mergeCatalogRevisions({
+    base: state.lastSyncedCatalog || null,
+    local: localCatalog,
+    remote: remoteCatalog,
+  });
+  if (mergedResult.conflict) {
+    const err = new Error(
+      'Another device published a different workspace head to Drive. Refresh and resolve before publishing.'
+    );
+    err.code = 'E_CATALOG_CONFLICT';
+    err.conflict = mergedResult;
+    throw err;
+  }
+
+  const nextCatalog = mergedResult.merged;
+  let schemaVersion = CURRENT_SCHEMA_VERSION;
+  try {
+    const row = database.getDatabase().prepare('SELECT version FROM db_schema_version WHERE id = 1').get();
+    if (row && Number.isInteger(row.version)) schemaVersion = row.version;
+  } catch (_) {}
+
+  const sealed = await sealCatalog({ catalog: nextCatalog, key });
+  const appProps = catalogPublicProperties({
+    vaultId: nextCatalog.vaultId,
+    revision: nextCatalog.revision,
+    schemaVersion,
+  });
+
+  let savedFile;
+  if (remoteFile && remoteFile.id) {
+    savedFile = await getClient().updateCatalogFile({
+      fileId: remoteFile.id,
+      name: CATALOG_FILENAME,
+      buffer: sealed,
+      appProperties: appProps,
+      expectedRevisionId: remoteFile.headRevisionId || null,
+      signal,
+    });
+  } else {
+    savedFile = await getClient().uploadCatalog({
+      folderId,
+      name: CATALOG_FILENAME,
+      buffer: sealed,
+      appProperties: appProps,
+      signal,
+    });
+  }
+
+  driveState.updateState((s) => {
+    s.vaultId = nextCatalog.vaultId;
+    s.catalogFileId = savedFile.id || remoteFile?.id || s.catalogFileId;
+    s.catalogRevision = nextCatalog.revision;
+    s.appProfile = nextCatalog.appProfile;
+    s.lastSyncedCatalog = nextCatalog;
+    return s;
+  });
+
+  return { file: savedFile, catalog: nextCatalog };
+}
+
+async function connect({ loginHint, skipInitialBackup = false, forceNewKey = false, recoveryKey = null } = {}) {
   if (!isConfigured()) {
     return {
       success: false,
@@ -502,14 +817,16 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
       error: 'Google Drive backup is not configured in this build.',
     };
   }
-  if (!isConfiguredForTokenExchange()) {
+  if (connectAbort) {
     return {
       success: false,
-      code: 'E_DRIVE_OAUTH',
-      error:
-        'The Google OAuth client secret is missing from this build. Add it to oauth-config.json and rebuild.',
+      code: 'E_DRIVE_BUSY',
+      error: 'A Google sign-in is already in progress. Finish or cancel it first.',
     };
   }
+
+  const controller = new AbortController();
+  connectAbort = controller;
 
   let tokens;
   try {
@@ -517,9 +834,19 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
       config: oauthConfig(),
       loginHint,
       openExternal: (url) => shell.openExternal(url),
+      signal: controller.signal,
     });
   } catch (err) {
+    if (err.code === 'E_DRIVE_CANCELLED') {
+      return { success: false, code: 'E_DRIVE_CANCELLED', error: 'Connect cancelled.' };
+    }
     return { success: false, code: err.code, error: err.message };
+  } finally {
+    if (connectAbort === controller) connectAbort = null;
+  }
+
+  if (controller.signal.aborted) {
+    return { success: false, code: 'E_DRIVE_CANCELLED', error: 'Connect cancelled.' };
   }
 
   const claims = tokens.claims || {};
@@ -544,10 +871,16 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
       s.keyFileId = null;
       s.keyFileUpdatedAt = null;
       s.keyConflict = null;
+      s.vaultId = null;
+      s.vaultLocked = false;
+      s.catalogFileId = null;
+      s.catalogRevision = 0;
+      s.lastSyncedCatalog = null;
       s.folderId = null;
       s.lastFileId = null;
       s.lastSnapshotId = null;
       s.lastRevisionId = null;
+      s.pendingPublish = null;
       s.conflict = null;
       s.paused = false;
       s.pauseReason = null;
@@ -575,6 +908,8 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
       folderId: folder.id,
       files,
       forceNewKey,
+      recoveryKey,
+      vaultId: driveState.loadState().vaultId || '',
     });
   } catch (err) {
     if (err.code === 'E_DRIVE_KEY_CONFLICT') {
@@ -609,8 +944,99 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
     return { success: false, code: err.code, error: friendlyDriveError(err) };
   }
 
+  let sealedRefresh;
+  try {
+    sealedRefresh = driveState.encryptSecret(tokens.refreshToken);
+  } catch (err) {
+    clearAccessToken();
+    return { success: false, code: err.code, error: err.message };
+  }
+
+  if (keyInfo.needsSetup) {
+    pendingSetupKey = null;
+    driveState.updateState((s) => {
+      s.connected = true;
+      s.email = claims.email || s.email;
+      s.name = claims.name || s.name;
+      s.sub = claims.sub || s.sub;
+      s.refreshTokenEnc = sealedRefresh;
+      s.folderId = folder.id;
+      s.vaultLocked = false;
+      s.vaultSetupRequired = true;
+      s.paused = true;
+      s.pauseReason = 'vault-setup';
+      s.connectedAt = new Date().toISOString();
+      return s;
+    });
+    notify();
+    if (tokens && claims && claims.sub) {
+      try {
+        const syncService = require('../sync-service');
+        if (typeof syncService.syncGoogleIdentityFromDrive === 'function') {
+          syncService.syncGoogleIdentityFromDrive(claims, { remember: true });
+        }
+      } catch (e) {}
+    }
+    return {
+      success: true,
+      connected: true,
+      emptyDrive: true,
+      vaultSetupRequired: true,
+      ...(skipInitialBackup
+        ? { warning: 'No existing backups were found in Google Drive for this account.' }
+        : { suggestedRecoveryKey: generateRecoveryKey() }),
+      status: getStatus(),
+    };
+  }
+
+  if (keyInfo.locked) {
+    driveState.updateState((s) => {
+      s.connected = true;
+      s.email = claims.email || s.email;
+      s.name = claims.name || s.name;
+      s.sub = claims.sub || s.sub;
+      s.refreshTokenEnc = sealedRefresh;
+      s.folderId = folder.id;
+      s.keyFileId = keyInfo.keyFileId || s.keyFileId;
+      s.vaultLocked = true;
+      s.vaultSetupRequired = false;
+      s.paused = true;
+      s.pauseReason = 'vault-locked';
+      s.connectedAt = new Date().toISOString();
+      return s;
+    });
+    notify();
+    if (tokens && claims && claims.sub) {
+      try {
+        const syncService = require('../sync-service');
+        if (typeof syncService.syncGoogleIdentityFromDrive === 'function') {
+          syncService.syncGoogleIdentityFromDrive(claims, { remember: true });
+        }
+      } catch (e) {}
+    }
+    return {
+      success: true,
+      connected: true,
+      vaultLocked: true,
+      missingKeyForSnapshots: Boolean(keyInfo.missingKey),
+      code: 'E_VAULT_RECOVERY_REQUIRED',
+      warning: keyInfo.missingKey
+        ? 'Existing encrypted backups were found without a key file. Enter your Sync Key (INVX-...) to unlock them.'
+        : 'Signed in with Google. Enter your Recovery Key (or Sync Key) to unlock this device.',
+      status: getStatus(),
+    };
+  }
+
   const snapshots = sortSnapshotsNewestFirst(files);
   const newest = snapshots[0] || null;
+  let remoteCatalog = null;
+  let remoteCatalogFile = null;
+  try {
+    const cat = await fetchRemoteCatalog({ folderId: folder.id, key: keyInfo.key, files });
+    remoteCatalog = cat.catalog;
+    remoteCatalogFile = cat.file;
+  } catch (_) {}
+
   let legacyMigration = false;
   let verification = { verified: true, reason: null };
 
@@ -621,7 +1047,7 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
       if (parsed.version === 2) {
         let key = keyInfo.key;
         if (String(parsed.header.keyId).toLowerCase() !== syncKeyId(key)) {
-          const adopted = await adoptKeyForSnapshot({ sub: claims.sub, files, header: parsed.header });
+          const adopted = await adoptKeyForSnapshot({ sub: claims.sub, files, header: parsed.header, recoveryKey });
           if (!adopted) {
             const err = new Error(
               'The newest backup was encrypted with a different sync key. Use the device that created it, or restore an older backup.'
@@ -664,29 +1090,38 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
         notify();
         return { success: false, code: err.code, error: err.message, keyConflict: err.keyConflict, status: getStatus() };
       }
-      // A download failure must not throw away a valid consent; backups retry.
       verification = { verified: false, reason: 'unverified' };
     }
   }
 
-  let sealedRefresh;
+  let hasLocalUserData = true;
   try {
-    sealedRefresh = driveState.encryptSecret(tokens.refreshToken);
-  } catch (err) {
-    clearAccessToken();
-    return { success: false, code: err.code, error: err.message };
-  }
+    hasLocalUserData = database.hasUserWorkspaceData();
+  } catch (_) {}
 
-  const conflict =
-    newest && newest.id !== previous.lastFileId
-      ? {
-          reason: previous.lastFileId ? 'remote-change' : 'other-device',
-          fileId: newest.id,
-          name: newest.name,
-          createdAt: newest.createdTime || null,
-          deviceName: (newest.appProperties && newest.appProperties.deviceName) || 'Another device',
-        }
-      : null;
+  const remoteHasBooks = Boolean(newest || (remoteCatalog && remoteCatalog.head && remoteCatalog.head.snapshotId));
+  let conflict = null;
+  let needsRestorePrompt = false;
+  if (!hasLocalUserData && remoteHasBooks) {
+    needsRestorePrompt = true;
+    const targetSnapId = remoteCatalog?.head?.snapshotId || newest?.id || '';
+    const targetSnapName = remoteCatalog?.head?.snapshotName || newest?.name || 'Existing cloud backup';
+    conflict = {
+      reason: 'existing-remote-books',
+      fileId: targetSnapId,
+      name: targetSnapName,
+      createdAt: newest?.createdTime || remoteCatalog?.head?.updatedAt || null,
+      deviceName: (newest?.appProperties?.deviceName) || 'Another device',
+    };
+  } else if (newest && newest.id !== previous.lastFileId) {
+    conflict = {
+      reason: previous.lastFileId ? 'remote-change' : 'other-device',
+      fileId: newest.id,
+      name: newest.name,
+      createdAt: newest.createdTime || null,
+      deviceName: (newest.appProperties && newest.appProperties.deviceName) || 'Another device',
+    };
+  }
 
   driveState.updateState((s) => {
     s.connected = true;
@@ -696,12 +1131,21 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
     s.refreshTokenEnc = sealedRefresh;
     s.folderId = folder.id;
     s.connectedAt = new Date().toISOString();
+    s.vaultLocked = false;
+    s.vaultSetupRequired = false;
+    if (remoteCatalog) {
+      s.vaultId = remoteCatalog.vaultId;
+      s.catalogFileId = remoteCatalogFile?.id || s.catalogFileId;
+      s.catalogRevision = remoteCatalog.revision;
+      s.appProfile = remoteCatalog.appProfile;
+      s.lastSyncedCatalog = remoteCatalog;
+    }
     s.lastError = null;
     s.lastResult = null;
     s.keyConflict = null;
     s.conflict = conflict;
     s.paused = Boolean(conflict);
-    s.pauseReason = conflict ? 'conflict' : null;
+    s.pauseReason = needsRestorePrompt ? 'restore-prompt' : conflict ? 'conflict' : null;
     if (legacyMigration && !conflict) {
       s.paused = false;
       s.pauseReason = null;
@@ -711,26 +1155,30 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
 
   notify();
 
-  if (tokens && tokens.idToken) {
+  if (tokens && claims && claims.sub) {
     try {
       const syncService = require('../sync-service');
-      syncService.handoffGoogleIdToken(tokens.idToken, { remember: true }).catch((err) => {
-        console.warn('[drive-service] Background portal auth handoff notice:', err.message || err);
-      });
+      if (typeof syncService.syncGoogleIdentityFromDrive === 'function') {
+        syncService.syncGoogleIdentityFromDrive(claims, { remember: true });
+      }
     } catch (e) {}
   }
 
   const remote = {
-    exists: Boolean(newest),
+    exists: remoteHasBooks,
     count: snapshots.length,
     newest: newest ? summarizeSnapshot(newest) : null,
+    catalog: remoteCatalog,
   };
   const base = {
     success: true,
     connected: true,
+    vaultLocked: false,
+    needsRestorePrompt,
     keyCreated: Boolean(keyInfo.created),
     keyAdopted: Boolean(keyInfo.adopted),
     key: keySummary(keyInfo.key),
+    catalog: remoteCatalog,
     status: getStatus(),
     remote,
   };
@@ -764,6 +1212,7 @@ async function connect({ loginHint, skipInitialBackup = false, forceNewKey = fal
 }
 
 async function disconnect({ revoke = true } = {}) {
+  pendingSetupKey = null;
   stopAutoBackup();
   const state = driveState.loadState();
   if (revoke && state.refreshTokenEnc) {
@@ -778,6 +1227,7 @@ async function disconnect({ revoke = true } = {}) {
     s.refreshTokenEnc = null;
     s.email = null;
     s.name = null;
+    s.vaultSetupRequired = false;
     s.paused = false;
     s.pauseReason = null;
     s.conflict = null;
@@ -891,6 +1341,340 @@ function getSyncKeyInfo() {
   return { success: true, hasSyncKey: true, ...keySummary(key) };
 }
 
+async function unlockVault({ recoveryKey = '', syncKeyText = '' } = {}) {
+  try {
+    const state = requireConnected();
+    const sub = requireSub(state);
+    const folderId = await folderIdFor(state);
+    const files = await getClient().listFolderFiles(folderId);
+    const remoteKeys = sortKeyFilesNewestFirst(files);
+
+    let key = null;
+    let matchedFile = remoteKeys[0] || null;
+    if (syncKeyText && String(syncKeyText).trim()) {
+      const candidateKey = parseSyncKey(syncKeyText);
+      const match = remoteKeys.find(
+        (f) =>
+          String(f.appProperties?.keyId || '').toLowerCase() === syncKeyId(candidateKey) ||
+          f.name === keyFileName(syncKeyId(candidateKey))
+      );
+      if (remoteKeys.length > 0 && !match) {
+        return {
+          success: false,
+          code: 'E_BACKUP_WRONG_KEY',
+          error: 'That Sync Key does not match the key file stored in this Google Drive vault.',
+        };
+      }
+      key = candidateKey;
+      matchedFile = match || matchedFile;
+    } else {
+      if (!remoteKeys.length) {
+        return { success: false, code: 'E_DRIVE_NOT_FOUND', error: 'No key file found in Google Drive.' };
+      }
+      let lastErr = null;
+      const { hasV2, candidates } = preferV2KeyFiles(await loadKeyFileCandidates(files));
+      for (const { file: candidate, parsed } of candidates) {
+        if (!parsed) {
+          lastErr = recoveryRequiredError();
+          continue;
+        }
+        try {
+          key = unwrapSyncKeyAny({ file: parsed, sub, recoveryKey, allowLegacy: !hasV2 });
+          matchedFile = candidate;
+          break;
+        } catch (err) {
+          lastErr = hasV2 ? recoveryRequiredError() : err;
+        }
+      }
+      if (!key) {
+        return {
+          success: false,
+          code: hasV2 ? 'E_VAULT_RECOVERY_REQUIRED' : (lastErr?.code || 'E_KEY_FILE_AUTH'),
+          error: friendlyDriveError(lastErr) || 'Could not unlock the Drive vault.',
+        };
+      }
+    }
+
+    storeSyncKey(key, {
+      keyFileId: matchedFile?.id || state.keyFileId,
+      keyFileUpdatedAt: matchedFile?.modifiedTime || new Date().toISOString(),
+    });
+
+    let remoteCatalog = null;
+    let remoteCatalogFile = null;
+    try {
+      const cat = await fetchRemoteCatalog({ folderId, key, files });
+      remoteCatalog = cat.catalog;
+      remoteCatalogFile = cat.file;
+    } catch (_) {}
+
+    driveState.updateState((s) => {
+      s.vaultLocked = false;
+      s.paused = false;
+      s.pauseReason = null;
+      s.lastError = null;
+      if (remoteCatalog) {
+        s.vaultId = remoteCatalog.vaultId;
+        s.catalogFileId = remoteCatalogFile?.id || s.catalogFileId;
+        s.catalogRevision = remoteCatalog.revision;
+        s.appProfile = remoteCatalog.appProfile;
+        s.lastSyncedCatalog = remoteCatalog;
+      }
+      return s;
+    });
+    notify();
+    return { success: true, catalog: remoteCatalog, key: keySummary(key), status: getStatus() };
+  } catch (err) {
+    return { success: false, code: err.code || 'E_KEY_FILE_AUTH', error: friendlyDriveError(err) };
+  }
+}
+
+async function initializeVault({ recoveryKey = '', skipInitialBackup = false, appProfile = null } = {}) {
+  if (initializePromise) return initializePromise;
+  initializePromise = (async () => {
+    try {
+      const state = requireConnected();
+      const sub = requireSub(state);
+      const startSub = sub;
+      const secret = recoveryKey && String(recoveryKey).trim();
+      if (!secret) {
+        return {
+          success: false,
+          code: 'E_VAULT_RECOVERY_REQUIRED',
+          error: 'Enter or confirm a Recovery Key to initialize your Drive vault.',
+        };
+      }
+      normalizeRecoverySecret(secret);
+      const folderId = await folderIdFor(state);
+      const files = await getClient().listFolderFiles(folderId);
+
+      // Cancel cleanly if account switched or signed out mid-setup
+      const current = driveState.loadState();
+      if (!current.connected || current.sub !== startSub) {
+        pendingSetupKey = null;
+        return { success: false, code: 'E_ACCOUNT_CHANGED', error: 'Account changed during vault setup.' };
+      }
+
+      const remoteKeys = sortKeyFilesNewestFirst(files);
+      const remoteSnaps = sortSnapshotsNewestFirst(files);
+      const remoteCats = sortCatalogsNewestFirst(files);
+
+      let key = null;
+      let keyFileId = null;
+      let keyFileUpdatedAt = new Date().toISOString();
+      let vaultId = current.vaultId || '';
+
+      if (remoteKeys.length > 0) {
+        // Interrupted setup recovery: rediscover existing vault and adopt if recoveryKey matches
+        let matched = null;
+        const { hasV2, candidates } = preferV2KeyFiles(await loadKeyFileCandidates(files));
+        for (const { file: cand, parsed } of candidates) {
+          if (!parsed) continue;
+          try {
+            const unwrapped = unwrapSyncKeyAny({ file: parsed, sub, recoveryKey: secret, allowLegacy: !hasV2 });
+            if (keyFileMatches(parsed, unwrapped)) {
+              key = unwrapped;
+              matched = cand;
+              if (parsed.vaultId) vaultId = parsed.vaultId;
+              break;
+            }
+          } catch (_) {}
+        }
+        if (!key) {
+          return {
+            success: false,
+            code: 'E_VAULT_EXISTS',
+            error: 'A Drive vault already exists for this account. Unlock it with its Recovery Key instead.',
+          };
+        }
+        keyFileId = matched.id;
+        keyFileUpdatedAt = matched.modifiedTime || keyFileUpdatedAt;
+      } else if (remoteSnaps.length > 0 || remoteCats.length > 0) {
+        return {
+          success: false,
+          code: 'E_VAULT_RECOVERY_REQUIRED',
+          error: 'Existing encrypted backups were found without a key file. Unlock with your Sync Key (INVX-...) instead.',
+        };
+      } else {
+        key = localSyncKey() || pendingSetupKey || (pendingSetupKey = generateSyncKey());
+        vaultId = vaultId || `vlt-${syncKeyId(key)}-${crypto.randomBytes(6).toString('hex')}`;
+        const { uploaded } = await uploadKeyFileFor({
+          folderId,
+          key,
+          sub,
+          recoveryKey: secret,
+          vaultId,
+          createdAt: current.keyCreatedAt || undefined,
+        });
+        keyFileId = uploaded.id;
+        keyFileUpdatedAt = uploaded.modifiedTime || keyFileUpdatedAt;
+      }
+
+      const postUpload = driveState.loadState();
+      if (!postUpload.connected || postUpload.sub !== startSub) {
+        pendingSetupKey = null;
+        return { success: false, code: 'E_ACCOUNT_CHANGED', error: 'Account changed during vault setup.' };
+      }
+
+      storeSyncKey(key, {
+        keyFileId,
+        keyFileUpdatedAt,
+        createdAt: postUpload.keyCreatedAt || new Date().toISOString(),
+      });
+      driveState.updateState((s) => {
+        s.vaultId = vaultId || s.vaultId;
+        s.vaultLocked = false;
+        s.vaultSetupRequired = false;
+        s.paused = false;
+        s.pauseReason = null;
+        s.lastError = null;
+        return s;
+      });
+      pendingSetupKey = null;
+
+      let backup = null;
+      if (!skipInitialBackup) {
+        backup = await backupNow({ reason: 'initial', force: true });
+        if (!backup || backup.success === false) {
+          return {
+            success: false,
+            code: backup?.code || 'E_BACKUP_FAILED',
+            error: backup?.error || 'Vault key was saved, but initial backup failed. Retry backup.',
+            status: getStatus(),
+          };
+        }
+      } else {
+        await syncCatalogOnPublish({
+          folderId,
+          key,
+          state: driveState.loadState(),
+          profileOverride: appProfile,
+        });
+      }
+
+      const verifiedCatalog = await fetchRemoteCatalog({ folderId, key }).catch(() => ({ catalog: null }));
+      if (!verifiedCatalog?.catalog) {
+        return {
+          success: false,
+          code: 'E_CATALOG_VERIFY',
+          error: 'Vault key was created, but catalog verification did not complete. Retry to verify.',
+          status: getStatus(),
+        };
+      }
+
+      notify();
+      return {
+        success: true,
+        vaultId: verifiedCatalog.catalog.vaultId || vaultId,
+        keyFileId,
+        version: 2,
+        backup,
+        catalog: verifiedCatalog.catalog,
+        status: getStatus(),
+      };
+    } catch (err) {
+      return { success: false, code: err.code || 'E_VAULT_SETUP_FAILED', error: friendlyDriveError(err) };
+    } finally {
+      initializePromise = null;
+    }
+  })();
+  return initializePromise;
+}
+
+async function cancelVaultSetup() {
+  pendingSetupKey = null;
+  await disconnect({ revoke: false });
+  return { success: true, status: getStatus() };
+}
+
+async function setupRecoveryKey({ recoveryKey = '' } = {}) {
+  try {
+    const state = requireConnected();
+    const sub = requireSub(state);
+    const key = localSyncKey();
+    if (!key) {
+      return { success: false, code: 'E_SYNC_KEY_REQUIRED', error: 'Connect and unlock Google Drive first.' };
+    }
+    const secret = recoveryKey && String(recoveryKey).trim() ? String(recoveryKey).trim() : generateRecoveryKey();
+    const folderId = await folderIdFor(state);
+    const vaultId = state.vaultId || `vlt-${syncKeyId(key)}-${crypto.randomBytes(6).toString('hex')}`;
+    const { uploaded } = await uploadKeyFileFor({
+      folderId,
+      key,
+      sub,
+      recoveryKey: secret,
+      vaultId,
+      createdAt: state.keyCreatedAt || undefined,
+    });
+    storeSyncKey(key, {
+      keyFileId: uploaded.id,
+      keyFileUpdatedAt: uploaded.modifiedTime || new Date().toISOString(),
+    });
+    driveState.updateState((s) => {
+      s.vaultId = s.vaultId || vaultId;
+      return s;
+    });
+    notify();
+    return {
+      success: true,
+      recoveryKey: secret,
+      keyFileId: uploaded.id,
+      version: 2,
+      status: getStatus(),
+    };
+  } catch (err) {
+    return { success: false, code: err.code, error: friendlyDriveError(err) };
+  }
+}
+
+async function getCatalog() {
+  try {
+    const state = requireConnected();
+    const key = localSyncKey();
+    if (!key) return { success: false, code: 'E_VAULT_RECOVERY_REQUIRED', error: 'Unlock vault first.' };
+    const folderId = await folderIdFor(state);
+    const { file, catalog } = await fetchRemoteCatalog({ folderId, key });
+    if (catalog) {
+      driveState.updateState((s) => {
+        s.vaultId = catalog.vaultId;
+        s.catalogFileId = file?.id || s.catalogFileId;
+        s.catalogRevision = catalog.revision;
+        s.appProfile = catalog.appProfile;
+        s.lastSyncedCatalog = catalog;
+        return s;
+      });
+      notify();
+    }
+    return { success: true, file, catalog, status: getStatus() };
+  } catch (err) {
+    return { success: false, code: err.code, error: friendlyDriveError(err) };
+  }
+}
+
+async function updateCatalogProfile(profilePatch = {}) {
+  try {
+    const state = requireConnected();
+    const key = localSyncKey();
+    if (!key) return { success: false, code: 'E_VAULT_RECOVERY_REQUIRED', error: 'Unlock vault first.' };
+    const folderId = await folderIdFor(state);
+    const nextProfile = {
+      ...(state.appProfile || {}),
+      ...profilePatch,
+      updatedAt: new Date().toISOString(),
+    };
+    const res = await syncCatalogOnPublish({
+      folderId,
+      key,
+      state,
+      profileOverride: nextProfile,
+    });
+    notify();
+    return { success: true, catalog: res.catalog, status: getStatus() };
+  } catch (err) {
+    return { success: false, code: err.code, error: friendlyDriveError(err) };
+  }
+}
+
 function resolveConflict(action) {
   const state = driveState.loadState();
   if (!state.conflict) return { success: true, status: getStatus() };
@@ -910,7 +1694,7 @@ function resolveConflict(action) {
   return { success: true, status: getStatus() };
 }
 
-async function resolveKeyConflict({ action } = {}) {
+async function resolveKeyConflict({ action, recoveryKey = '' } = {}) {
   const state = requireConnected();
   const conflict = state.keyConflict;
   if (!conflict) return { success: true, status: getStatus() };
@@ -931,7 +1715,7 @@ async function resolveKeyConflict({ action } = {}) {
     }
     try {
       const parsed = await downloadKeyFile(remoteFile);
-      const key = unwrapSyncKey({ file: parsed, sub });
+      const key = unwrapSyncKeyAny({ file: parsed, sub, recoveryKey: recoveryKey || conflict.recoveryKey || '' });
       storeSyncKey(key, {
         keyFileId: remoteFile.id,
         keyFileUpdatedAt: remoteFile.modifiedTime || new Date().toISOString(),
@@ -956,6 +1740,14 @@ async function resolveKeyConflict({ action } = {}) {
     if (!key) {
       return { success: false, code: 'E_SYNC_KEY_REQUIRED', error: 'This PC does not have a sync key.' };
     }
+    const secret = (recoveryKey && String(recoveryKey).trim()) || conflict.recoveryKey || '';
+    if (!secret || !String(secret).trim()) {
+      return {
+        success: false,
+        code: 'E_VAULT_RECOVERY_REQUIRED',
+        error: 'A Recovery Key is required to publish your local key to Google Drive.',
+      };
+    }
     const folderId = await folderIdFor(state);
     try {
       const { uploaded } = await uploadKeyFileFor({
@@ -963,6 +1755,8 @@ async function resolveKeyConflict({ action } = {}) {
         key,
         sub,
         account: state.email || '',
+        recoveryKey: secret,
+        vaultId: state.vaultId || `vlt-${syncKeyId(key)}-${crypto.randomBytes(6).toString('hex')}`,
         createdAt: state.keyCreatedAt || undefined,
       });
       storeSyncKey(key, {
@@ -987,23 +1781,54 @@ async function resolveKeyConflict({ action } = {}) {
   return { success: false, code: 'E_INVALID_ACTION', error: 'Unknown key-conflict action.' };
 }
 
-async function rotateSyncKey({ deleteOldSnapshots = true } = {}) {
+async function rotateSyncKey({ deleteOldSnapshots = false, recoveryKey = '' } = {}) {
   const state = requireConnected();
   const sub = requireSub(state);
   const folderId = await folderIdFor(state);
 
+  const secret = recoveryKey && String(recoveryKey).trim() ? String(recoveryKey).trim() : generateRecoveryKey();
+  const prevKey = localSyncKey();
   const newKey = generateSyncKey();
+  const vaultId = state.vaultId || `vlt-${syncKeyId(newKey)}-${crypto.randomBytes(6).toString('hex')}`;
   try {
     const { uploaded } = await uploadKeyFileFor({
       folderId,
       key: newKey,
       sub,
       account: state.email || '',
+      recoveryKey: secret,
+      vaultId,
     });
+    if (prevKey) {
+      try {
+        const oldCat = await fetchRemoteCatalog({ folderId, key: prevKey });
+        if (oldCat?.file && oldCat?.catalog) {
+          const rewrappedCat = {
+            ...oldCat.catalog,
+            keyRef: {
+              keyId: syncKeyId(newKey),
+              keyFingerprint: syncKeyFingerprint(newKey),
+              version: 2,
+            },
+          };
+          const envelope = await sealCatalog({ catalog: rewrappedCat, key: newKey });
+          const props = catalogPublicProperties({
+            vaultId: rewrappedCat.vaultId,
+            revision: rewrappedCat.revision,
+            schemaVersion: CURRENT_SCHEMA_VERSION,
+          });
+          await getClient().updateCatalogFile({ fileId: oldCat.file.id, buffer: envelope, appProperties: props });
+        }
+      } catch (_) {}
+    }
     storeSyncKey(newKey, {
       keyFileId: uploaded.id,
       keyFileUpdatedAt: uploaded.modifiedTime || new Date().toISOString(),
       createdAt: new Date().toISOString(),
+    });
+    driveState.updateState((s) => {
+      s.vaultId = s.vaultId || vaultId;
+      return s;
     });
   } catch (err) {
     return { success: false, code: err.code, error: friendlyDriveError(err) };
@@ -1048,6 +1873,7 @@ async function rotateSyncKey({ deleteOldSnapshots = true } = {}) {
   return {
     success: true,
     key: formatSyncKey(newKey),
+    recoveryKey: secret,
     keyId: syncKeyId(newKey),
     keyFingerprint: syncKeyFingerprint(newKey),
     backup,
@@ -1143,7 +1969,7 @@ function markFailure(err) {
   return message;
 }
 
-async function runBackup({ reason, force }) {
+async function runBackup({ reason, force, signal = null }) {
   const state = requireConnected();
   if (!isConfigured()) {
     const err = new Error('Google Drive backup is not configured in this build.');
@@ -1156,6 +1982,17 @@ async function runBackup({ reason, force }) {
     err.code = 'E_SYNC_KEY_REQUIRED';
     throw err;
   }
+
+  const throwIfCancelled = () => {
+    if (signal && signal.aborted) {
+      const err = new Error('Backup cancelled.');
+      err.code = 'E_DRIVE_CANCELLED';
+      throw err;
+    }
+  };
+
+  throwIfCancelled();
+  reportBackupStage('preparing');
 
   const folderId = await folderIdFor(state);
   const files = await getClient().listSnapshots(folderId);
@@ -1187,105 +2024,230 @@ async function runBackup({ reason, force }) {
     throw err;
   }
 
-  const plaintext = database.exportPlaintext();
-  let schemaVersion = null;
+  let uploaded = null;
+  let catalogStarted = false;
+
   try {
-    const row = database.getDatabase().prepare('SELECT version FROM db_schema_version WHERE id = 1').get();
-    if (row && Number.isInteger(row.version)) schemaVersion = row.version;
-  } catch (e) {}
+    throwIfCancelled();
+    const plaintext = database.exportPlaintext();
+    let schemaVersion = null;
+    try {
+      const row = database.getDatabase().prepare('SELECT version FROM db_schema_version WHERE id = 1').get();
+      if (row && Number.isInteger(row.version)) schemaVersion = row.version;
+    } catch (e) {}
 
-  const createdAt = new Date().toISOString();
-  const envelope = await sealBackup({
-    plaintext,
-    key,
-    meta: {
-      createdAt,
-      appVersion: app.getVersion(),
-      schemaVersion,
-      deviceId: state.deviceId,
-      deviceName: state.deviceName,
-    },
-  });
+    // Export/save finished; encryption is the next cancellable stage.
+    throwIfCancelled();
+    reportBackupStage('encrypting');
 
-  const name = snapshotName(createdAt);
-  const uploaded = await getClient().uploadSnapshot({
-    folderId,
-    name,
-    buffer: envelope,
-    appProperties: {
-      app: 'invoix',
-      kind: 'snapshot',
-      format: '2',
-      deviceId: state.deviceId,
-      deviceName: state.deviceName,
-      schemaVersion: schemaVersion === null ? '' : String(schemaVersion),
+    const createdAt = new Date().toISOString();
+    const envelope = await sealBackup({
+      plaintext,
+      key,
+      meta: {
+        createdAt,
+        appVersion: app.getVersion(),
+        schemaVersion,
+        deviceId: state.deviceId,
+        deviceName: state.deviceName,
+      },
+    });
+
+    throwIfCancelled();
+    reportBackupStage('uploading');
+
+    const name = snapshotName(createdAt);
+    const expectedHash = sha256(envelope);
+    uploaded = await getClient().uploadSnapshot({
+      folderId,
+      name,
+      buffer: envelope,
+      signal,
+      appProperties: {
+        app: 'invoix',
+        kind: 'snapshot',
+        format: '2',
+        deviceId: state.deviceId,
+        deviceName: state.deviceName,
+        schemaVersion: schemaVersion === null ? '' : String(schemaVersion),
+        createdAt,
+        keyId: syncKeyId(key),
+        keyFingerprint: syncKeyFingerprint(key),
+        sha256: expectedHash,
+      },
+    });
+
+    // A cancel that landed right after the upload must not mark the snapshot
+    // as the head; the orphaned file is removed by the catch below.
+    throwIfCancelled();
+    reportBackupStage('verifying');
+
+    // Readback verification before marking backup healthy
+    if (!uploaded || !uploaded.id) {
+      const err = new Error('Google Drive did not return a snapshot file id.');
+      err.code = 'E_DRIVE_VERIFY_FAILED';
+      throw err;
+    }
+    const verifiedMeta = await getClient().getFileMetadata(uploaded.id, { signal });
+    if (verifiedMeta && Number(verifiedMeta.size || 0) > 0 && Number(verifiedMeta.size) !== envelope.length) {
+      const err = new Error('Uploaded backup size verification failed in Google Drive.');
+      err.code = 'E_DRIVE_VERIFY_FAILED';
+      throw err;
+    }
+
+    throwIfCancelled();
+    reportBackupStage('catalog');
+
+    let companyCount = null;
+    try {
+      const cnt = database.getDatabase().prepare('SELECT COUNT(*) AS cnt FROM company').get();
+      companyCount = Number(cnt?.cnt || 0);
+    } catch (_) {}
+    const scopeLabel =
+      companyCount === null
+        ? 'Whole workspace'
+        : `Whole workspace — all ${companyCount} ${companyCount === 1 ? 'company' : 'companies'}`;
+
+    // Past this point the catalog may already reference the new snapshot, so a
+    // cancel no longer deletes the upload; the backup is allowed to finish.
+    catalogStarted = true;
+    await syncCatalogOnPublish({
+      folderId,
+      key,
+      state: driveState.loadState(),
+      signal,
+      headInfo: {
+        snapshotId: uploaded.id,
+        snapshotName: uploaded.name || name,
+        updatedAt: createdAt,
+        deviceId: state.deviceId,
+        companyCount,
+        scopeLabel,
+      },
+    });
+
+    reportBackupStage('pruning');
+
+    let pruned = [];
+    try {
+      const all = [uploaded, ...files].filter((file) => file && file.id);
+      const ids = selectPruneIds(all, MAX_SNAPSHOTS);
+      for (const id of ids) {
+        if (id === uploaded.id) continue;
+        try {
+          await getClient().deleteSnapshot(id);
+          pruned.push(id);
+        } catch (e) {}
+      }
+    } catch (e) {}
+
+    driveState.updateState((s) => {
+      s.lastBackupAt = createdAt;
+      s.lastFileId = uploaded.id;
+      s.lastSnapshotId = uploaded.id;
+      s.lastRevisionId = verifiedMeta?.headRevisionId || uploaded.headRevisionId || null;
+      s.lastSize = envelope.length;
+      s.lastResult = 'ok';
+      s.lastError = null;
+      s.localDirtySinceHead = false;
+      s.conflict = null;
+      s.paused = false;
+      s.pauseReason = null;
+      return s;
+    });
+    notify();
+
+    return {
+      success: true,
+      reason,
+      fileId: uploaded.id,
+      name: uploaded.name || name,
       createdAt,
+      size: envelope.length,
       keyId: syncKeyId(key),
       keyFingerprint: syncKeyFingerprint(key),
-      sha256: sha256(envelope),
-    },
-  });
+      pruned,
+      status: getStatus(),
+    };
+  } catch (err) {
+    const cancelled = (signal && signal.aborted) || (err && err.code === 'E_DRIVE_CANCELLED');
+    if (!cancelled) throw err;
 
-  let pruned = [];
-  try {
-    const all = [uploaded, ...files].filter((file) => file && file.id);
-    const ids = selectPruneIds(all, MAX_SNAPSHOTS);
-    for (const id of ids) {
-      if (id === uploaded.id) continue;
+    // Remove the just-uploaded snapshot only while nothing references it yet.
+    if (uploaded && uploaded.id && !catalogStarted) {
       try {
-        await getClient().deleteSnapshot(id);
-        pruned.push(id);
-      } catch (e) {}
+        await getClient().deleteSnapshot(uploaded.id);
+      } catch (_) {}
     }
-  } catch (e) {}
-
-  driveState.updateState((s) => {
-    s.lastBackupAt = createdAt;
-    s.lastFileId = uploaded.id;
-    s.lastSnapshotId = uploaded.id;
-    s.lastRevisionId = uploaded.headRevisionId || null;
-    s.lastSize = envelope.length;
-    s.lastResult = 'ok';
-    s.lastError = null;
-    s.conflict = null;
-    s.paused = false;
-    s.pauseReason = null;
-    return s;
-  });
-  notify();
-
-  return {
-    success: true,
-    reason,
-    fileId: uploaded.id,
-    name: uploaded.name || name,
-    createdAt,
-    size: envelope.length,
-    keyId: syncKeyId(key),
-    keyFingerprint: syncKeyFingerprint(key),
-    pruned,
-    status: getStatus(),
-  };
+    const cancelErr = new Error('Backup cancelled.');
+    cancelErr.code = 'E_DRIVE_CANCELLED';
+    throw cancelErr;
+  }
 }
 
-async function backupNow({ reason = 'manual', force = false } = {}) {
+async function backupNow({ reason = 'manual', force = false, signal = null } = {}) {
   if (backupPromise) {
     return { success: false, code: 'E_BACKUP_BUSY', error: 'A backup is already running.' };
   }
-  backupPromise = runBackup({ reason, force })
-    .catch((err) => ({ success: false, code: err.code, error: friendlyDriveError(err), conflict: err.conflict }))
+
+  const controller = new AbortController();
+  backupAbort = controller;
+  let removeExternalAbort = null;
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      const onAbort = () => controller.abort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      removeExternalAbort = () => signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  backupPromise = runBackup({ reason, force, signal: controller.signal })
+    .catch((err) => ({
+      success: false,
+      code: err.code,
+      error: err.code === 'E_DRIVE_CANCELLED' ? 'Backup cancelled.' : friendlyDriveError(err),
+      conflict: err.conflict,
+    }))
     .finally(() => {
       backupPromise = null;
+      backupAbort = null;
+      backupStage = null;
+      if (removeExternalAbort) removeExternalAbort();
       notify();
     });
 
   const result = await backupPromise;
-  if (result && result.success === false && result.code !== 'E_DRIVE_CONFLICT' && result.code !== 'E_BACKUP_BUSY') {
-    if (result.code !== 'E_SYNC_KEY_REQUIRED') {
-      result.error = markFailure({ code: result.code, message: result.error });
-    }
+  if (
+    result &&
+    result.success === false &&
+    result.code !== 'E_DRIVE_CONFLICT' &&
+    result.code !== 'E_BACKUP_BUSY' &&
+    result.code !== 'E_SYNC_KEY_REQUIRED' &&
+    result.code !== 'E_DRIVE_CANCELLED'
+  ) {
+    result.error = markFailure({ code: result.code, message: result.error });
   }
   return result;
+}
+
+/** Abort the in-flight Google sign-in (loopback wait). */
+function cancelConnect() {
+  if (!connectAbort) return { cancelled: false };
+  try {
+    connectAbort.abort();
+  } catch (e) {}
+  return { cancelled: true };
+}
+
+/** Abort the in-flight backup; state is only advanced after every stage succeeds. */
+function cancelBackup() {
+  if (!backupAbort) return { cancelled: false };
+  try {
+    backupAbort.abort();
+  } catch (e) {}
+  return { cancelled: true };
 }
 
 async function restore({ fileId, passphrase } = {}) {
@@ -1357,6 +2319,7 @@ async function restore({ fileId, passphrase } = {}) {
 
     const safetyCopy = database.createSafetyCopy();
     database.replaceFromPlaintext(plaintext);
+    await database.initDatabase();
 
     driveState.updateState((s) => {
       s.lastRestoredAt = new Date().toISOString();
@@ -1366,6 +2329,8 @@ async function restore({ fileId, passphrase } = {}) {
       s.lastRevisionId = snapshot.headRevisionId || null;
       s.lastResult = 'ok';
       s.lastError = null;
+      s.localDirtySinceHead = false;
+      s.pendingPublish = null;
       s.conflict = null;
       s.paused = false;
       s.pauseReason = null;
@@ -1452,7 +2417,15 @@ async function previewRestore({ fileId, passphrase } = {}) {
       };
     }
 
-    const counts = { companyCount: 0, voucherCount: 0, customerCount: 0, productCount: 0 };
+    const counts = {
+      companyCount: 'unavailable',
+      invoiceCount: 'unavailable',
+      voucherCount: 'unavailable',
+      customerCount: 'unavailable',
+      productCount: 'unavailable',
+    };
+    let companies = [];
+    let countsAvailable = false;
     try {
       const SQL = await getSqlModule();
       const testDb = new SQL.Database(plaintext);
@@ -1460,19 +2433,36 @@ async function previewRestore({ fileId, passphrase } = {}) {
         const getCount = (tbl) => {
           try {
             const r = testDb.exec('SELECT count(*) FROM ' + tbl);
-            return r[0]?.values[0][0] || 0;
+            return Number(r[0]?.values[0]?.[0] ?? 0);
           } catch (_) {
-            return 0;
+            return 'unavailable';
           }
         };
-        counts.companyCount = getCount('companies');
+        counts.companyCount = getCount('company');
+        counts.invoiceCount = getCount('invoices');
         counts.voucherCount = getCount('vouchers');
         counts.customerCount = getCount('customers');
         counts.productCount = getCount('products');
+        countsAvailable = counts.companyCount !== 'unavailable';
+        try {
+          const r = testDb.exec('SELECT id, name, gstin FROM company ORDER BY id ASC');
+          if (r && r[0]) {
+            companies = (r[0].values || []).map((row) => ({
+              id: row[0],
+              name: row[1] || `Company #${row[0]}`,
+              gstin: row[2] || '',
+            }));
+          }
+        } catch (_) {}
       } finally {
         testDb.close();
       }
     } catch (_) {}
+
+    const scopeLabel =
+      counts.companyCount === 'unavailable'
+        ? 'Whole workspace'
+        : `Whole workspace — all ${counts.companyCount} ${counts.companyCount === 1 ? 'company' : 'companies'}`;
 
     return {
       success: true,
@@ -1484,7 +2474,11 @@ async function previewRestore({ fileId, passphrase } = {}) {
         version: parsed.version,
         schemaVersion: inspected.schemaVersion || header.schemaVersion || CURRENT_SCHEMA_VERSION,
         integrityOk: inspected.integrityOk,
+        scope: 'whole-workspace',
+        scopeLabel,
+        countsAvailable,
         counts,
+        companies,
       },
     };
   } catch (err) {
@@ -1611,80 +2605,276 @@ async function fetchProposal({ fileId, passphrase } = {}) {
   }
 }
 
-/** Accept and apply a proposal to local database (§Phase 5c). */
-async function acceptProposal({ fileId, passphrase } = {}) {
-  if (!fileId) {
-    return { success: false, code: 'E_DRIVE_NOT_FOUND', error: 'Choose a proposal to accept.' };
-  }
-  try {
-    const state = requireConnected();
-    const folderId = await folderIdFor(state);
-    const files = await getClient().listProposals(folderId);
-    const proposalFile = files.find((f) => f.id === fileId);
-    if (!proposalFile) {
-      return { success: false, code: 'E_DRIVE_NOT_FOUND', error: 'Proposal file not found in Google Drive.' };
-    }
-
-    const envelope = await getClient().downloadFile(fileId, { label: 'proposal' });
-    const parsed = parseEnvelope(envelope);
-    let opened;
-    if (parsed.version === 2) {
-      const key = localSyncKey();
-      if (!key) {
-        return {
-          success: false,
-          code: 'E_SYNC_KEY_REQUIRED',
-          error: 'This PC does not have the sync key for that proposal.',
-        };
-      }
-      opened = await openBackup({ envelope, key });
-    } else {
-      opened = await openBackup({ envelope, passphrase });
-    }
-
-    const { plaintext } = opened;
-    const inspected = database.inspectPlaintextDatabase(plaintext);
-    if (!inspected.integrityOk) {
+async function publishPendingProposalStep(pending, proposalFileRef = null) {
+  let snapshotId = pending.snapshotFileId || null;
+  let backupResult = null;
+  if (pending.stage === 'needs-head-publish' || !snapshotId) {
+    backupResult = await backupNow({ reason: 'proposal-accepted', force: true });
+    if (!backupResult || backupResult.success === false) {
       return {
         success: false,
-        code: 'E_BACKUP_CORRUPT',
-        error: 'Proposal database failed integrity check.',
+        appliedLocally: true,
+        pendingPublish: true,
+        statusLabel: 'Applied locally — waiting to publish',
+        code: backupResult?.code || 'E_PUBLISH_PENDING',
+        error:
+          'Changes were applied locally, but Drive could not be updated yet. Click "Retry Publish" when back online — ledger and stock will not be double-posted.',
+        safetyCopy: pending.safetyCopy || null,
+        status: getStatus(),
       };
     }
+    snapshotId = backupResult.fileId;
+    driveState.updateState((s) => {
+      if (s.pendingPublish) {
+        s.pendingPublish = {
+          ...s.pendingPublish,
+          stage: 'needs-proposal-mark',
+          snapshotFileId: snapshotId,
+        };
+      }
+      return s;
+    });
+  }
 
-    // 1. Safety copy of current database
-    const safetyCopy = database.createSafetyCopy();
+  let targetProposalFile = proposalFileRef;
+  if (!targetProposalFile) {
+    try {
+      const folderId = await folderIdFor(driveState.loadState());
+      const proposals = await getClient().listProposals(folderId);
+      targetProposalFile = proposals.find((p) => p.id === pending.proposalFileId) || null;
+    } catch (err) {
+      return {
+        success: false,
+        appliedLocally: true,
+        pendingPublish: true,
+        statusLabel: 'Applied locally — waiting to publish',
+        code: err.code || 'E_PUBLISH_PENDING',
+        error: 'Head backup uploaded, waiting to mark proposal accepted on Drive. Click Retry Publish to finish.',
+        headSnapshotId: snapshotId,
+        safetyCopy: pending.safetyCopy || null,
+        status: getStatus(),
+      };
+    }
+  }
 
-    // 2. Atomic replace with proposal plaintext
-    database.replaceFromPlaintext(plaintext);
-
-    // 3. Reinitialize database in memory
-    database.initDatabase();
-
-    // 4. Force new head snapshot
-    const backupResult = await backupNow({ reason: 'proposal-accepted', force: true });
-
-    // 5. Rename proposal in Drive: .accepted.invb
-    let newProposalName = proposalFile.name;
+  if (targetProposalFile) {
+    let newProposalName = targetProposalFile.name || pending.proposalName || 'proposal.invb';
     if (!newProposalName.includes('.accepted.')) {
       newProposalName = newProposalName.replace(/\.invb$/, '.accepted.invb');
     }
-    await getClient().renameFile(fileId, newProposalName, {
-      ...(proposalFile.appProperties || {}),
-      app: 'invoix',
-      kind: 'proposal',
-      status: 'accepted',
-      acceptedAt: new Date().toISOString(),
-    });
-
-    return {
-      success: true,
-      safetyCopy,
-      headSnapshotId: backupResult?.snapshotId || null,
-    };
-  } catch (err) {
-    return { success: false, code: err.code, error: friendlyDriveError(err) };
+    try {
+      await getClient().renameFile(pending.proposalFileId, newProposalName, {
+        ...(targetProposalFile.appProperties || {}),
+        app: 'invoix',
+        kind: 'proposal',
+        status: 'accepted',
+        headSnapshotId: snapshotId || '',
+        acceptedAt: pending.appliedAt || new Date().toISOString(),
+      });
+    } catch (err) {
+      return {
+        success: false,
+        appliedLocally: true,
+        pendingPublish: true,
+        statusLabel: 'Applied locally — waiting to publish',
+        code: err.code || 'E_PUBLISH_PENDING',
+        error: 'New head snapshot published, waiting to mark proposal accepted on Drive. Click Retry Publish to finish.',
+        headSnapshotId: snapshotId,
+        safetyCopy: pending.safetyCopy || null,
+        status: getStatus(),
+      };
+    }
   }
+
+  driveState.updateState((s) => {
+    s.pendingPublish = null;
+    s.localDirtySinceHead = false;
+    return s;
+  });
+  notify();
+
+  return {
+    success: true,
+    safetyCopy: pending.safetyCopy || null,
+    headSnapshotId: snapshotId,
+    backup: backupResult,
+    status: getStatus(),
+  };
+}
+
+async function retryPendingPublish() {
+  if (acceptPromise) {
+    return { success: false, code: 'E_PROPOSAL_BUSY', error: 'A proposal publish operation is already running.' };
+  }
+  const state = driveState.loadState();
+  if (!state.pendingPublish) {
+    return { success: true, nothingPending: true, status: getStatus() };
+  }
+  acceptPromise = publishPendingProposalStep(state.pendingPublish).finally(() => {
+    acceptPromise = null;
+  });
+  return acceptPromise;
+}
+
+/** Accept and apply a proposal to local database (§Phase 5c). */
+async function acceptProposal({ fileId, passphrase, expectedParentSnapshotId = null } = {}) {
+  if (!fileId) {
+    return { success: false, code: 'E_DRIVE_NOT_FOUND', error: 'Choose a proposal to accept.' };
+  }
+  if (acceptPromise) {
+    return { success: false, code: 'E_PROPOSAL_BUSY', error: 'Already applying a proposal. Wait for it to finish.' };
+  }
+
+  acceptPromise = (async () => {
+    try {
+      const state = requireConnected();
+
+      if (state.pendingPublish) {
+        if (state.pendingPublish.proposalFileId === fileId) {
+          return await publishPendingProposalStep(state.pendingPublish);
+        }
+        return {
+          success: false,
+          code: 'E_PROPOSAL_PENDING_PUBLISH',
+          error: 'Another proposal is applied locally and waiting to publish. Retry publishing it before accepting a new one.',
+          status: getStatus(),
+        };
+      }
+
+      if (Array.isArray(state.acceptedProposalIds) && state.acceptedProposalIds.includes(fileId)) {
+        return {
+          success: false,
+          code: 'E_PROPOSAL_ALREADY_APPLIED',
+          error: 'This proposal has already been applied to your books.',
+        };
+      }
+
+      const folderId = await folderIdFor(state);
+      const allFiles = await getClient().listFolderFiles(folderId);
+      const proposalFile = allFiles.find((f) => f.id === fileId && (f.appProperties?.kind === 'proposal' || String(f.name || '').startsWith('invoix-proposal-')));
+      if (!proposalFile) {
+        return { success: false, code: 'E_DRIVE_NOT_FOUND', error: 'Proposal file not found in Google Drive.' };
+      }
+
+      if (proposalStatus(proposalFile) === 'accepted') {
+        return { success: false, code: 'E_PROPOSAL_ALREADY_APPLIED', error: 'This proposal is already marked accepted in Drive.' };
+      }
+
+      const envelope = await getClient().downloadFile(fileId, { label: 'proposal' });
+      const parsed = parseEnvelope(envelope);
+      let opened;
+      if (parsed.version === 2) {
+        const key = localSyncKey();
+        if (!key) {
+          return {
+            success: false,
+            code: 'E_SYNC_KEY_REQUIRED',
+            error: 'This PC does not have the sync key for that proposal.',
+          };
+        }
+        opened = await openBackup({ envelope, key });
+      } else {
+        opened = await openBackup({ envelope, passphrase });
+      }
+
+      const { plaintext, header } = opened;
+      // Same guard as drive:restore: never overwrite local books with a
+      // database created by a newer Invoix build.
+      const headerSchema = Number(header.db_schema_version ?? header.schemaVersion);
+      const currentSchema = CURRENT_SCHEMA_VERSION;
+      if (Number.isFinite(headerSchema) && headerSchema > currentSchema) {
+        return {
+          success: false,
+          code: 'E_BACKUP_NEWER',
+          error: 'This proposal was created by a newer version of Invoix. Update the app first.',
+        };
+      }
+
+      const inspected = database.inspectPlaintextDatabase(plaintext);
+      if (!inspected.integrityOk) {
+        return {
+          success: false,
+          code: 'E_BACKUP_CORRUPT',
+          error: 'Proposal database failed integrity check.',
+        };
+      }
+      if (inspected.schemaVersion && Number(inspected.schemaVersion) > currentSchema) {
+        return {
+          success: false,
+          code: 'E_BACKUP_NEWER',
+          error: 'This proposal was created by a newer version of Invoix. Update the app first.',
+        };
+      }
+
+      const proposalParentId = header.parentSnapshotId || proposalFile.appProperties?.parentSnapshotId || null;
+      const newestSnapshot = sortSnapshotsNewestFirst(allFiles)[0] || null;
+      // Divergence checks are mandatory. A renderer-supplied `forceRebase`
+      // flag is deliberately not accepted: it used to skip every check.
+      const expectedChanged = Boolean(
+        expectedParentSnapshotId && proposalParentId && expectedParentIdMismatch(expectedParentSnapshotId, proposalParentId)
+      );
+      const localHeadChanged = Boolean(
+        proposalParentId && state.lastSnapshotId && proposalParentId !== state.lastSnapshotId
+      );
+      const remoteHeadChanged = Boolean(
+        proposalParentId && newestSnapshot && proposalParentId !== newestSnapshot.id
+      );
+      const localEditsMade = Boolean(state.localDirtySinceHead);
+
+      if (expectedChanged || localHeadChanged || remoteHeadChanged || localEditsMade) {
+        return {
+          success: false,
+          code: 'E_PROPOSAL_DIVERGED',
+          error:
+            'Your desktop books or remote Drive head changed after this proposal was created (including edits in any company). Re-open proposal diff or resolve conflict before accepting so nothing is overwritten.',
+          details: {
+            proposalParentId,
+            localSnapshotId: state.lastSnapshotId || null,
+            remoteSnapshotId: newestSnapshot?.id || null,
+            localDirtySinceHead: localEditsMade,
+          },
+        };
+      }
+
+      // 1. Safety copy of current database
+      const safetyCopy = database.createSafetyCopy();
+
+      // 2. Atomic replace with proposal plaintext & async re-open before network I/O
+      database.replaceFromPlaintext(plaintext);
+      await database.initDatabase();
+
+      // 3. Persist durable local-applied state BEFORE attempting Drive upload/rename
+      const appliedAt = new Date().toISOString();
+      const pending = {
+        proposalFileId: fileId,
+        proposalName: proposalFile.name,
+        baseSnapshotId: proposalParentId || state.lastSnapshotId || null,
+        appliedAt,
+        safetyCopy,
+        stage: 'needs-head-publish',
+        snapshotFileId: null,
+      };
+      driveState.updateState((s) => {
+        s.pendingPublish = pending;
+        s.acceptedProposalIds = [...(s.acceptedProposalIds || []), fileId].slice(-50);
+        s.localDirtySinceHead = false;
+        return s;
+      });
+      notify();
+
+      return await publishPendingProposalStep(pending, proposalFile);
+    } catch (err) {
+      return { success: false, code: err.code, error: friendlyDriveError(err) };
+    } finally {
+      acceptPromise = null;
+    }
+  })();
+
+  return acceptPromise;
+}
+
+function expectedParentIdMismatch(a, b) {
+  return Boolean(a && b && String(a) !== String(b));
 }
 
 /** Reject a proposal without altering local books (§Phase 5c). */
@@ -1752,6 +2942,10 @@ function restartApp() {
   return { success: true };
 }
 
+function __setClientForTest(customClient) {
+  clientCache = customClient || null;
+}
+
 module.exports = {
   DEBOUNCE_MS,
   SAFETY_NET_MS,
@@ -1761,14 +2955,26 @@ module.exports = {
   oauthConfig,
   getStatus,
   getBackupHealth,
+  markLocalDirty,
   connect,
+  cancelConnect,
   disconnect,
+  unlockVault,
+  initializeVault,
+  cancelVaultSetup,
+  uploadKeyFileFor,
+  resolveKeyAfterConsent,
+  setupRecoveryKey,
+  getCatalog,
+  updateCatalogProfile,
   listSnapshots,
   listProposals,
   fetchProposal,
   acceptProposal,
+  retryPendingPublish,
   rejectProposal,
   backupNow,
+  cancelBackup,
   restore,
   previewRestore,
   setAutoBackup,
@@ -1785,4 +2991,5 @@ module.exports = {
   flushBeforeQuit,
   hasPendingBackup,
   restartApp,
+  __setClientForTest,
 };

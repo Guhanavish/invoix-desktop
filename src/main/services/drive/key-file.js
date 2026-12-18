@@ -33,13 +33,17 @@ const {
   syncKeyFingerprint,
   syncKeyId,
   syncKeysEqual,
+  normalizeRecoverySecret,
 } = require('./sync-key');
 
 const KEY_FILE_VERSION = 1;
+const KEY_FILE_VERSION_V2 = 2;
 const ALG = 'AES-256-GCM';
 const KDF_NAME = 'HKDF-SHA256';
+const KDF_NAME_V2 = 'PBKDF2-SHA256';
 const KDF_HASH = 'SHA-256';
 const KDF_INFO = 'invoix-sync-key-v1';
+const KDF_ITERATIONS_V2 = 210000;
 const SALT_LENGTH = 32;
 const IV_LENGTH = 12;
 const TAG_LENGTH = 16;
@@ -109,17 +113,43 @@ function deriveKek(sub, salt) {
   return Buffer.from(derived);
 }
 
+function deriveKekV2(recoveryKey, sub, salt, iterations = KDF_ITERATIONS_V2) {
+  if (typeof sub !== 'string' || !sub.trim()) {
+    throw keyFileError('E_KEY_FILE_SUB', 'Google did not return a stable account id.');
+  }
+  const secret = normalizeRecoverySecret(recoveryKey);
+  const iters = Number(iterations);
+  if (!Number.isInteger(iters) || iters < 10000 || iters > 2000000) {
+    throw keyFileError('E_KEY_FILE_FORMAT', 'The sync-key file has invalid key-derivation iterations.');
+  }
+  return crypto.pbkdf2Sync(
+    Buffer.from(`${secret}\u0000${sub.trim()}`, 'utf8'),
+    salt,
+    iters,
+    KEY_BYTES,
+    'sha256'
+  );
+}
+
 function validateKeyFile(file) {
   if (!file || typeof file !== 'object' || Array.isArray(file)) {
     throw keyFileError('E_KEY_FILE_FORMAT', 'The sync-key file could not be read.');
   }
-  if (file.v !== KEY_FILE_VERSION) {
+  if (file.v !== KEY_FILE_VERSION && file.v !== KEY_FILE_VERSION_V2) {
     throw keyFileError('E_KEY_FILE_FORMAT', 'This sync-key file was created by a different version of Invoix.');
   }
   if (file.alg !== ALG) {
     throw keyFileError('E_KEY_FILE_FORMAT', 'The sync-key file uses an unsupported encryption method.');
   }
-  if (!file.kdf || file.kdf.name !== KDF_NAME || file.kdf.hash !== KDF_HASH) {
+  if (file.v === KEY_FILE_VERSION_V2) {
+    if (!file.kdf || file.kdf.name !== KDF_NAME_V2 || file.kdf.hash !== KDF_HASH) {
+      throw keyFileError('E_KEY_FILE_FORMAT', 'The sync-key file uses an unsupported key-derivation method.');
+    }
+    const iters = Number(file.kdf.iterations);
+    if (!Number.isInteger(iters) || iters < 10000 || iters > 2000000) {
+      throw keyFileError('E_KEY_FILE_FORMAT', 'The sync-key file has invalid key-derivation iterations.');
+    }
+  } else if (!file.kdf || file.kdf.name !== KDF_NAME || file.kdf.hash !== KDF_HASH) {
     throw keyFileError('E_KEY_FILE_FORMAT', 'The sync-key file uses an unsupported key-derivation method.');
   }
   const salt = decodeBase64(file.kdf.salt, null, 'salt');
@@ -261,16 +291,119 @@ function keyFileMatches(file, key) {
   );
 }
 
+/**
+ * Wrap a 32-byte sync key using v2 Recovery Key + Google `sub` (PBKDF2-SHA256).
+ * Omits raw email/account PII from the file.
+ */
+function wrapSyncKeyV2({ key, sub, recoveryKey, vaultId = '', createdAt, now } = {}) {
+  if (!Buffer.isBuffer(key) || key.length !== KEY_BYTES) {
+    throw keyFileError('E_SYNC_KEY_FORMAT', 'The sync key must be 32 bytes.');
+  }
+  const salt = crypto.randomBytes(SALT_LENGTH);
+  const iv = crypto.randomBytes(IV_LENGTH);
+  const timestamp = now || new Date().toISOString();
+  const keyId = syncKeyId(key);
+  const file = {
+    v: KEY_FILE_VERSION_V2,
+    alg: ALG,
+    kdf: {
+      name: KDF_NAME_V2,
+      hash: KDF_HASH,
+      iterations: KDF_ITERATIONS_V2,
+      salt: salt.toString('base64'),
+    },
+    iv: iv.toString('base64'),
+    keyId,
+    keyFingerprint: syncKeyFingerprint(key),
+    keyRef: keyId,
+    ...(vaultId ? { vaultId: String(vaultId) } : {}),
+    createdAt: createdAt || timestamp,
+    updatedAt: timestamp,
+  };
+  const kek = deriveKekV2(recoveryKey, sub, salt, KDF_ITERATIONS_V2);
+  const cipher = crypto.createCipheriv('aes-256-gcm', kek, iv);
+  cipher.setAAD(headerHash(file));
+  const ciphertext = Buffer.concat([cipher.update(key), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  file.wrappedKey = Buffer.concat([ciphertext, tag]).toString('base64');
+  return file;
+}
+
+function unwrapSyncKeyV2({ file, sub, recoveryKey } = {}) {
+  const parsed = typeof file === 'string' ? parseKeyFile(file) : file;
+  if (!parsed || parsed.v !== KEY_FILE_VERSION_V2) {
+    throw keyFileError('E_KEY_FILE_FORMAT', 'Expected a v2 recovery-key wrapped key file.');
+  }
+  const { salt, iv, wrappedKey } = validateKeyFile(parsed);
+  if (typeof recoveryKey !== 'string' || !recoveryKey.trim()) {
+    throw keyFileError(
+      'E_VAULT_RECOVERY_REQUIRED',
+      'This Drive vault is protected by a Recovery Key. Enter your Recovery Key to unlock this device.'
+    );
+  }
+  const kek = deriveKekV2(recoveryKey, sub, salt, parsed.kdf.iterations);
+  const tag = wrappedKey.subarray(wrappedKey.length - TAG_LENGTH);
+  const ciphertext = wrappedKey.subarray(0, wrappedKey.length - TAG_LENGTH);
+
+  let key;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', kek, iv);
+    decipher.setAAD(headerHash(parsed));
+    decipher.setAuthTag(tag);
+    key = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch (e) {
+    throw keyFileError(
+      'E_KEY_FILE_AUTH',
+      'The Recovery Key is incorrect, or this key file does not belong to the signed-in Google account.'
+    );
+  }
+
+  if (key.length !== KEY_BYTES) {
+    throw keyFileError('E_KEY_FILE_FORMAT', 'The sync-key file contains an invalid key.');
+  }
+  if (syncKeyId(key) !== String(parsed.keyId).toLowerCase()) {
+    throw keyFileError('E_KEY_FILE_MISMATCH', 'The sync-key file key id does not match its contents.');
+  }
+  if (syncKeyFingerprint(key) !== String(parsed.keyFingerprint).toLowerCase()) {
+    throw keyFileError('E_KEY_FILE_MISMATCH', 'The sync-key file fingerprint does not match its contents.');
+  }
+  return key;
+}
+
+/**
+ * Unwrap a key file. `allowLegacy === false` blocks the old sub-only v1 KEK,
+ * which must never be used to downgrade a vault that already has v2 key files.
+ */
+function unwrapSyncKeyAny({ file, sub, recoveryKey, allowLegacy = true } = {}) {
+  const parsed = typeof file === 'string' ? parseKeyFile(file) : file;
+  if (!parsed || typeof parsed !== 'object') {
+    throw keyFileError('E_KEY_FILE_FORMAT', 'The sync-key file could not be read.');
+  }
+  if (parsed.v === KEY_FILE_VERSION_V2) {
+    return unwrapSyncKeyV2({ file: parsed, sub, recoveryKey });
+  }
+  if (!allowLegacy) {
+    throw keyFileError(
+      'E_VAULT_RECOVERY_REQUIRED',
+      'This vault is protected by a Recovery Key. Enter it to unlock this device.'
+    );
+  }
+  return unwrapSyncKey({ file: parsed, sub });
+}
+
 function keysMatch(a, b) {
   return syncKeysEqual(a, b);
 }
 
 module.exports = {
   KEY_FILE_VERSION,
+  KEY_FILE_VERSION_V2,
   ALG,
   KDF_NAME,
+  KDF_NAME_V2,
   KDF_HASH,
   KDF_INFO,
+  KDF_ITERATIONS_V2,
   SALT_LENGTH,
   IV_LENGTH,
   TAG_LENGTH,
@@ -278,8 +411,12 @@ module.exports = {
   headerForAad,
   headerHash,
   deriveKek,
+  deriveKekV2,
   wrapSyncKey,
   unwrapSyncKey,
+  wrapSyncKeyV2,
+  unwrapSyncKeyV2,
+  unwrapSyncKeyAny,
   parseKeyFile,
   serializeKeyFile,
   keyFileName,

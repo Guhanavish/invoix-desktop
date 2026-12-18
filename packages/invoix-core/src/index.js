@@ -66,6 +66,8 @@ const tallyWriter = require('./interop/tally-writer');
 const counterPwa = require('./sync/counter-pwa');
 const conflicts = require('./sync/conflicts');
 const diff = require('./sync/diff');
+const catalog = require('./sync/catalog');
+const invoicePdf = require('./pdf/invoice-pdf');
 
 // Analysis & Intelligence (§Wave 5)
 const anomalies = require('./analysis/anomalies');
@@ -186,6 +188,10 @@ module.exports = {
   ...conflicts,
   diff,
   ...diff,
+  catalog,
+  ...catalog,
+  invoicePdf,
+  ...invoicePdf,
 
   // Analysis & Intelligence (§Wave 5)
   ...anomalies,

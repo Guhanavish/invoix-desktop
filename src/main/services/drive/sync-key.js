@@ -12,9 +12,12 @@
 const crypto = require('crypto');
 
 const PREFIX = 'INVX-';
+const RECOVERY_PREFIX = 'INVR-';
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const KEY_BYTES = 32;
+const RECOVERY_BYTES = 20;
 const BASE32_LENGTH = 52;
+const RECOVERY_BASE32_LENGTH = 32;
 const GROUP_SIZE = 4;
 
 function syncKeyError(code, message) {
@@ -118,11 +121,38 @@ function maskSyncKey(key) {
   return `${formatted.slice(0, 9)}••••-••••-••••-••••${formatted.slice(-4)}`;
 }
 
+function generateRecoveryKey() {
+  const raw = crypto.randomBytes(RECOVERY_BYTES);
+  const encoded = base32Encode(raw);
+  const groups = encoded.match(new RegExp(`.{1,${GROUP_SIZE}}`, 'g')) || [];
+  return RECOVERY_PREFIX + groups.join('-');
+}
+
+function normalizeRecoverySecret(secret) {
+  if (typeof secret !== 'string' || !secret.trim()) {
+    throw syncKeyError('E_VAULT_RECOVERY_REQUIRED', 'Enter your Invoix Recovery Key or passphrase.');
+  }
+  const trimmed = secret.normalize('NFKC').trim();
+  const compact = trimmed.toUpperCase().replace(/[\s-]+/g, '');
+  if (compact.startsWith('INVR') && compact.length === 4 + RECOVERY_BASE32_LENGTH) {
+    const body = compact.slice(4);
+    const decoded = base32Decode(body);
+    if (decoded.length === RECOVERY_BYTES) {
+      const groups = body.match(new RegExp(`.{1,${GROUP_SIZE}}`, 'g')) || [];
+      return RECOVERY_PREFIX + groups.join('-');
+    }
+  }
+  return trimmed;
+}
+
 module.exports = {
   PREFIX,
+  RECOVERY_PREFIX,
   ALPHABET,
   KEY_BYTES,
+  RECOVERY_BYTES,
   BASE32_LENGTH,
+  RECOVERY_BASE32_LENGTH,
   base32Encode,
   base32Decode,
   generateSyncKey,
@@ -132,4 +162,6 @@ module.exports = {
   syncKeyId,
   syncKeysEqual,
   maskSyncKey,
+  generateRecoveryKey,
+  normalizeRecoverySecret,
 };

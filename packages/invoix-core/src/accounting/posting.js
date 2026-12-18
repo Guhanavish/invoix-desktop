@@ -2,7 +2,7 @@
 
 const clock = require('../util/clock');
 
-const { round2, assertBalanced, UnbalancedVoucherError } = require('../util/money');
+const { round2, paiseAdd, assertBalanced, UnbalancedVoucherError } = require('../util/money');
 const { computeDocumentTax } = require('../vat/gst');
 
 /**
@@ -282,6 +282,36 @@ function postVoucher(voucher, items = [], context = {}) {
         );
       }
 
+      // Under reverse charge the supplier does not collect tax, so the
+      // recipient's self-assessed tax never appears in cgst_total etc.
+      // Record the input credit and the matching output liability explicitly.
+      if (taxSummary.is_reverse_charge && taxSummary.rcm_tax_total > 0) {
+        const rcmInput = ledgers.rcm_input || ledgers.input_cgst || 9;
+        const rcmPayable = ledgers.rcm_payable || ledgers.output_cgst || 4;
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: rcmInput,
+            entryDate: voucherDate,
+            narration: 'RCM Input Tax',
+            debit: taxSummary.rcm_tax_total,
+            credit: 0,
+          })
+        );
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: rcmPayable,
+            entryDate: voucherDate,
+            narration: 'RCM Self-Assessed Liability',
+            debit: 0,
+            credit: taxSummary.rcm_tax_total,
+          })
+        );
+      }
+
       const creditLedger = voucher.party_ledger_id || ledgers.payable || voucher.party_id || 13;
       if (taxSummary.grand_total > 0) {
         entries.push(
@@ -489,6 +519,44 @@ function postVoucher(voucher, items = [], context = {}) {
           })
         );
       }
+      // Cess is included in grand_total, so it must be reversed as well.
+      if (taxSummary.cess_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.output_cess || 7,
+            entryDate: voucherDate,
+            narration: 'Cess Reversal',
+            debit: taxSummary.cess_total,
+            credit: 0,
+          })
+        );
+      }
+      if (taxSummary.is_reverse_charge && taxSummary.rcm_tax_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.rcm_input || ledgers.input_cgst || 9,
+            entryDate: voucherDate,
+            narration: 'RCM Input Tax Reversal',
+            debit: 0,
+            credit: taxSummary.rcm_tax_total,
+          })
+        );
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.rcm_payable || ledgers.output_cgst || 4,
+            entryDate: voucherDate,
+            narration: 'RCM Liability Reversal',
+            debit: taxSummary.rcm_tax_total,
+            credit: 0,
+          })
+        );
+      }
       const partyLedger = voucher.party_ledger_id || ledgers.receivable || voucher.party_id || 2;
       if (taxSummary.grand_total > 0) {
         entries.push(
@@ -601,6 +669,44 @@ function postVoucher(voucher, items = [], context = {}) {
             narration: 'Input IGST Reversal',
             debit: 0,
             credit: taxSummary.igst_total,
+          })
+        );
+      }
+      // Cess is included in grand_total and must be reversed too.
+      if (taxSummary.cess_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.input_cess || 12,
+            entryDate: voucherDate,
+            narration: 'Input Cess Reversal',
+            debit: 0,
+            credit: taxSummary.cess_total,
+          })
+        );
+      }
+      if (taxSummary.is_reverse_charge && taxSummary.rcm_tax_total > 0) {
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.rcm_input || ledgers.input_cgst || 9,
+            entryDate: voucherDate,
+            narration: 'RCM Input Tax Restoration',
+            debit: taxSummary.rcm_tax_total,
+            credit: 0,
+          })
+        );
+        entries.push(
+          createEntry({
+            companyId,
+            voucherId,
+            ledgerId: ledgers.rcm_payable || ledgers.output_cgst || 4,
+            entryDate: voucherDate,
+            narration: 'RCM Liability Restoration',
+            debit: 0,
+            credit: taxSummary.rcm_tax_total,
           })
         );
       }

@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { X, ChevronDown, ChevronUp, AlertTriangle, Check, Loader2, Building2 } from 'lucide-react';
+import { GSTIN_REGEX } from '../lib/invoicePreflight';
+
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
 const INDIAN_STATES = [
   { code: '01', name: 'Jammu and Kashmir' }, { code: '02', name: 'Himachal Pradesh' }, { code: '03', name: 'Punjab' },
@@ -43,7 +46,11 @@ export default function TaxUnitQuickAddModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [showConfirmDiscard, setShowConfirmDiscard] = useState(false);
+  const [gstinError, setGstinError] = useState('');
+  const [gstinWarning, setGstinWarning] = useState('');
   const isDirtyRef = useRef(false);
+  const panelRef = useRef(null);
+  const confirmRef = useRef(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -68,6 +75,10 @@ export default function TaxUnitQuickAddModal({
 
   const handleChange = (field, value) => {
     isDirtyRef.current = true;
+    if (field === 'gstin') {
+      setGstinError('');
+      setGstinWarning('');
+    }
     setFormData((prev) => {
       const next = { ...prev, [field]: value };
       if (field === 'gstin') {
@@ -130,11 +141,82 @@ export default function TaxUnitQuickAddModal({
     onClose();
   };
 
+  const validateGstinField = () => {
+    const clean = String(formData.gstin || '').trim().toUpperCase();
+    if (!clean) {
+      setGstinError('');
+      setGstinWarning('');
+      return true;
+    }
+    if (!GSTIN_REGEX.test(clean)) {
+      setGstinError('Invalid GSTIN — use 15 characters, e.g. 27AAAAA0000A1Z5.');
+      setGstinWarning('');
+      return false;
+    }
+    const gstState = clean.slice(0, 2);
+    const chosen = String(formData.state_code || '');
+    if (chosen && Number(gstState) !== Number(chosen)) {
+      const gstName = INDIAN_STATES.find((s) => Number(s.code) === Number(gstState))?.name || `code ${gstState}`;
+      const chosenName = INDIAN_STATES.find((s) => Number(s.code) === Number(chosen))?.name || `code ${chosen}`;
+      setGstinError('');
+      setGstinWarning(`GSTIN belongs to ${gstName} (${gstState}) but the selected state is ${chosenName} (${chosen}).`);
+    } else {
+      setGstinError('');
+      setGstinWarning('');
+    }
+    return true;
+  };
+
+  // Keyboard/focus contract for the dialog and its nested discard confirmation.
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const lastFocus = document.activeElement;
+    const timer = window.setTimeout(() => {
+      // The name field autofocuses itself; only the nested confirmation needs
+      // an explicit focus move so Tab cannot reach the form behind it.
+      if (showConfirmDiscard) confirmRef.current?.querySelector('button')?.focus();
+    }, 0);
+
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        if (showConfirmDiscard) setShowConfirmDiscard(false);
+        else handleRequestClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const scope = showConfirmDiscard ? confirmRef.current : panelRef.current;
+      if (!scope) return;
+      const nodes = Array.from(scope.querySelectorAll(FOCUSABLE)).filter((el) => el.offsetParent !== null);
+      if (nodes.length === 0) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('keydown', onKeyDown);
+      if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+    };
+  }, [isOpen, showConfirmDiscard]);
+
   const handleSubmit = async (e) => {
     e?.preventDefault();
     const cleanName = (formData.name || '').trim();
     if (!cleanName) {
       setErrorMessage('Branch / Unit name is required.');
+      return;
+    }
+    if (!validateGstinField()) {
+      setErrorMessage('Fix the GSTIN before saving.');
       return;
     }
 
@@ -183,7 +265,13 @@ export default function TaxUnitQuickAddModal({
     >
       <div
         className="card"
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="tax-unit-quick-add-title"
+        tabIndex={-1}
         style={{
+          position: 'relative',
           width: '100%',
           maxWidth: 500,
           background: 'var(--paper)',
@@ -208,7 +296,7 @@ export default function TaxUnitQuickAddModal({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Building2 size={18} color="var(--accent)" />
-            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--ink)' }}>
+            <h3 id="tax-unit-quick-add-title" style={{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--ink)' }}>
               Add Branch / Tax Unit
             </h3>
           </div>
@@ -306,8 +394,15 @@ export default function TaxUnitQuickAddModal({
                   placeholder="e.g. 27AAAAA0000A1Z5"
                   maxLength={15}
                   value={formData.gstin}
-                  onChange={(e) => handleChange('gstin', e.target.value)}
+                  onChange={(e) => handleChange('gstin', e.target.value.toUpperCase())}
+                  onBlur={validateGstinField}
+                  aria-invalid={Boolean(gstinError)}
                 />
+                {gstinError ? (
+                  <span className="field-error" role="alert">{gstinError}</span>
+                ) : gstinWarning ? (
+                  <span className="field-hint" style={{ color: 'var(--warn-ink)' }}>{gstinWarning}</span>
+                ) : null}
               </div>
               <div className="field">
                 <label style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink)' }}>State</label>
@@ -433,6 +528,10 @@ export default function TaxUnitQuickAddModal({
 
         {showConfirmDiscard && (
           <div
+            ref={confirmRef}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="tax-unit-discard-title"
             style={{
               position: 'absolute',
               inset: 0,
@@ -448,7 +547,7 @@ export default function TaxUnitQuickAddModal({
             }}
           >
             <AlertTriangle size={32} color="var(--warn-ink)" style={{ marginBottom: 10 }} />
-            <h4 style={{ margin: '0 0 6px 0', fontSize: 15, fontWeight: 600, color: 'var(--ink)' }}>
+            <h4 id="tax-unit-discard-title" style={{ margin: '0 0 6px 0', fontSize: 15, fontWeight: 600, color: 'var(--ink)' }}>
               Discard unsaved unit details?
             </h4>
             <p style={{ margin: '0 0 16px 0', fontSize: 13, color: 'var(--stone)', maxWidth: 320 }}>

@@ -2,8 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { GripVertical, Eye, EyeOff, Lock, RotateCcw, ChevronUp, ChevronDown, Check } from 'lucide-react';
 
 // Bill theme editor: drag blocks to reorder, toggle visibility, pick colors.
-// Controlled component — the theme object lives in Settings so "Save Settings"
-// persists everything together via the existing company:update channel.
+//
+// Two independent drafts live here:
+//   - the company default (owned by Settings via `theme` / `onChange`) and
+//   - a per-voucher-type template loaded from the main process.
+// Selecting a voucher type never overwrites the company default, and pressing
+// the global "Save Settings" only ever persists the company default.
 //
 // Color math is NOT re-implemented here. This component asks the main process
 // (billTheme:tokens) for the real tokens, because src/main/services/bill-theme.js
@@ -33,7 +37,7 @@ export function normalizeTheme(raw, meta) {
   } catch (e) {
     obj = null;
   }
-  if (!obj || typeof obj !== 'object') return fallback.sections.length ? fallback : { ...fallback, sections: [] };
+  if (!obj || typeof obj !== 'object') return fallback;
   const accent = /^#[0-9a-fA-F]{6}$/.test(obj.accent || '') ? obj.accent : fallback.accent;
   const headerStyle = ['light', 'dark', 'accent'].includes(obj.headerStyle) ? obj.headerStyle : 'light';
   const logoPosition = ['left', 'right', 'center', 'none'].includes(obj.logoPosition) ? obj.logoPosition : 'left';
@@ -94,11 +98,14 @@ const BLOCK_LABEL = {
   bank: 'Bank details', declaration: 'Declaration', notes: 'Notes', footer: 'Footer',
 };
 
+const segActiveStyle = { background: 'var(--ink)', color: 'var(--paper)' };
+
 function moveSection(theme, id, dir) {
-  const idx = theme.sections.findIndex((s) => s.id === id);
+  const sections = Array.isArray(theme.sections) ? theme.sections : [];
+  const idx = sections.findIndex((s) => s.id === id);
   const j = idx + dir;
-  if (idx < 0 || j < 0 || j >= theme.sections.length) return theme;
-  const next = theme.sections.slice();
+  if (idx < 0 || j < 0 || j >= sections.length) return theme;
+  const next = sections.slice();
   const [row] = next.splice(idx, 1);
   next.splice(j, 0, row);
   return { ...theme, sections: next };
@@ -106,10 +113,11 @@ function moveSection(theme, id, dir) {
 
 function MockPreview({ theme, tokens }) {
   const c = tokens || FALLBACK_TOKENS;
-  const visible = theme.sections.filter((s) => s.visible).map((s) => s.id);
+  const sections = Array.isArray(theme.sections) ? theme.sections : [];
+  const visible = sections.filter((s) => s.visible).map((s) => s.id);
   const block = (id, inner) => (
     <div key={id} style={{ border: '1px solid var(--line)', borderRadius: 6, padding: '6px 8px', marginBottom: 4, background: 'var(--paper)' }}>
-      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 8, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--stone-faint)', marginBottom: 3 }}>{BLOCK_LABEL[id] || id}</div>
+      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 8, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--stone)', marginBottom: 3 }}>{BLOCK_LABEL[id] || id}</div>
       {inner}
     </div>
   );
@@ -167,6 +175,8 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
   const [hexDraft, setHexDraft] = useState(null);
   const [tokens, setTokens] = useState(FALLBACK_TOKENS);
   const [selectedVoucherTypeId, setSelectedVoucherTypeId] = useState('0');
+  const [perTypeTheme, setPerTypeTheme] = useState(null);
+  const [typeLoading, setTypeLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState(null);
 
   const voucherTypes = [
@@ -178,25 +188,40 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
     { id: '11', name: 'Delivery Note (DL)' },
   ];
 
+  const isTypeMode = selectedVoucherTypeId !== '0';
+  const activeTheme = isTypeMode ? perTypeTheme : theme;
+
+  const applyTheme = (next) => {
+    const normalized = normalizeTheme(next, meta);
+    if (isTypeMode) setPerTypeTheme(normalized);
+    else onChange(normalized);
+  };
+
   const handleVoucherTypeChange = async (typeId) => {
     setSelectedVoucherTypeId(typeId);
+    setSaveStatus(null);
+    setHexDraft(null);
     if (typeId === '0') {
-      onChange(meta.defaults);
-    } else {
-      try {
-        const res = await window.electronAPI?.getPrintTemplateForVoucherType?.(companyId, Number(typeId));
-        if (res && res.theme) {
-          onChange(res.theme);
-        }
-      } catch (e) {
-        console.error(e);
-      }
+      setPerTypeTheme(null);
+      return;
+    }
+    setTypeLoading(true);
+    try {
+      const res = await window.electronAPI?.getPrintTemplateForVoucherType?.(companyId, Number(typeId));
+      // Saved templates may come from older versions or be malformed: always
+      // normalize before handing them to the editor.
+      setPerTypeTheme(normalizeTheme(res?.theme || theme, meta));
+    } catch (e) {
+      setPerTypeTheme(normalizeTheme(theme, meta));
+      setSaveStatus(`Could not load this voucher type template; showing the company default. ${e.message || ''}`);
+    } finally {
+      setTypeLoading(false);
     }
   };
 
   const handleSaveTypeTemplate = async () => {
-    if (selectedVoucherTypeId === '0') {
-      setSaveStatus('Configured as company default. Press Save Settings to persist.');
+    if (!isTypeMode) {
+      setSaveStatus('This is the company default. Press Save Settings to persist it.');
       setTimeout(() => setSaveStatus(null), 3000);
       return;
     }
@@ -206,7 +231,7 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
         companyId,
         voucherTypeId: Number(selectedVoucherTypeId),
         name: typeObj ? typeObj.name : `Template ${selectedVoucherTypeId}`,
-        theme,
+        theme: normalizeTheme(perTypeTheme, meta),
         isDefault: 1,
       });
       setSaveStatus(`Saved custom layout template for ${typeObj?.name}!`);
@@ -216,38 +241,43 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
     }
   };
 
-  // Ask the main process for the real tokens whenever the theme changes, so
-  // the preview is literally what the PDF and the web paper will render.
+  // Ask the main process for the real tokens whenever the active draft
+  // changes, so the preview is literally what the PDF and the web paper render.
   useEffect(() => {
+    if (!activeTheme) return undefined;
     let live = true;
-    window.electronAPI.billThemeTokens(theme)
+    window.electronAPI?.billThemeTokens?.(activeTheme)
       .then((t) => { if (live && t) setTokens(t); })
       .catch(() => {});
     return () => { live = false; };
-  }, [theme]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTheme]);
 
   if (!theme || !meta) return null;
   const locked = meta.locked || [];
-  const labelOf = (id) => (meta.sections.find((d) => d.id === id) || {}).label || BLOCK_LABEL[id] || id;
+  const defs = Array.isArray(meta.sections) ? meta.sections : [];
+  const labelOf = (id) => (defs.find((d) => d.id === id) || {}).label || BLOCK_LABEL[id] || id;
+  const current = activeTheme || normalizeTheme(theme, meta);
+  const sections = Array.isArray(current.sections) ? current.sections : [];
 
   const reorder = (fromId, toId) => {
     if (!fromId || !toId || fromId === toId) return;
-    const next = theme.sections.slice();
+    const next = sections.slice();
     const from = next.findIndex((s) => s.id === fromId);
     const to = next.findIndex((s) => s.id === toId);
     if (from < 0 || to < 0) return;
     const [row] = next.splice(from, 1);
     next.splice(to, 0, row);
-    onChange({ ...theme, sections: next });
+    applyTheme({ ...current, sections: next });
   };
 
   const toggle = (id) => {
     if (locked.includes(id)) return;
-    onChange({ ...theme, sections: theme.sections.map((s) => (s.id === id ? { ...s, visible: !s.visible } : s)) });
+    applyTheme({ ...current, sections: sections.map((s) => (s.id === id ? { ...s, visible: !s.visible } : s)) });
   };
 
   const hexValid = (v) => /^#[0-9a-fA-F]{6}$/.test(v || '');
-  const hexShown = hexDraft !== null ? hexDraft : theme.accent;
+  const hexShown = hexDraft !== null ? hexDraft : current.accent || '';
 
   return (
     <div className="card card-pad" style={{ marginBottom: 16 }}>
@@ -256,20 +286,22 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
         <button
           className="btn btn-ghost btn-sm"
           title="Back to the classic look"
-          onClick={() => { setHexDraft(null); onChange(meta.defaults); }}
+          onClick={() => { setHexDraft(null); applyTheme(meta.defaults); }}
         >
           <RotateCcw size={14} /> Reset to classic
         </button>
       </div>
       <div style={{ fontSize: 13, color: 'var(--stone)', marginBottom: 12 }}>
-        Drag blocks to rearrange the bill, hide what you don't print, and recolor the header band.
-        Saved per company — press <b>Save Settings</b> above to keep it. Desktop PDF and web print follow the same style.
+        Drag blocks to rearrange the bill, hide what you don&apos;t print, and recolor the header band.
+        The company default is saved with <b>Save Settings</b>; per-voucher-type templates have their own save button.
+        Desktop PDF and web print follow the same style.
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--paper-2)', padding: '8px 12px', borderRadius: 8, marginBottom: 16, border: '1px solid var(--line)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--paper-2)', padding: '8px 12px', borderRadius: 8, marginBottom: 16, border: '1px solid var(--line)', gap: 8, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--stone)' }}>Custom Layout For:</span>
+          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--stone)' }}>Editing:</span>
           <select
+            aria-label="Layout target"
             value={selectedVoucherTypeId}
             onChange={(e) => handleVoucherTypeChange(e.target.value)}
             style={{ fontSize: 12, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--line)', background: 'var(--paper)' }}
@@ -278,21 +310,26 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
               <option key={vt.id} value={vt.id}>{vt.name}</option>
             ))}
           </select>
+          {typeLoading && <span className="small text-muted"><span className="spin" style={{ display: 'inline-block' }}>◌</span> Loading…</span>}
         </div>
-        {selectedVoucherTypeId !== '0' && (
+        {isTypeMode && (
           <button
             type="button"
             className="btn btn-primary btn-sm"
             style={{ fontSize: 11, padding: '4px 10px' }}
             onClick={handleSaveTypeTemplate}
+            disabled={typeLoading}
           >
             Save Template for This Type
           </button>
         )}
+        {!isTypeMode && (
+          <span className="small text-muted">Saved by the global “Save Settings”.</span>
+        )}
       </div>
 
       {saveStatus && (
-        <div style={{ padding: '6px 12px', borderRadius: 6, fontSize: 12, background: 'var(--accent-soft)', color: 'var(--accent)', marginBottom: 12 }}>
+        <div style={{ padding: '6px 12px', borderRadius: 6, fontSize: 12, background: 'var(--accent-soft)', color: 'var(--accent-dark)', marginBottom: 12 }}>
           {saveStatus}
         </div>
       )}
@@ -301,7 +338,7 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
         <div style={{ flex: '1 1 240px', minWidth: 220 }}>
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--stone)', marginBottom: 8 }}>Bill order — drag or use arrows</div>
           <div style={{ display: 'grid', gap: 6 }} role="list" aria-label="Bill sections in print order">
-            {theme.sections.map((s) => {
+            {sections.map((s) => {
               const isLocked = locked.includes(s.id);
               return (
                 <div
@@ -325,8 +362,8 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
                   <button className="btn btn-ghost btn-sm" style={{ padding: 4 }} title={s.visible ? 'Hide from bill' : 'Show on bill'} disabled={isLocked} onClick={() => toggle(s.id)} aria-label={s.visible ? `Hide ${labelOf(s.id)}` : `Show ${labelOf(s.id)}`}>
                     {s.visible ? <Eye size={14} /> : <EyeOff size={14} />}
                   </button>
-                  <button className="btn btn-ghost btn-sm" style={{ padding: 4 }} title="Move up" onClick={() => onChange(moveSection(theme, s.id, -1))} aria-label={`Move ${labelOf(s.id)} up`}><ChevronUp size={14} /></button>
-                  <button className="btn btn-ghost btn-sm" style={{ padding: 4 }} title="Move down" onClick={() => onChange(moveSection(theme, s.id, 1))} aria-label={`Move ${labelOf(s.id)} down`}><ChevronDown size={14} /></button>
+                  <button className="btn btn-ghost btn-sm" style={{ padding: 4 }} title="Move up" onClick={() => applyTheme(moveSection(current, s.id, -1))} aria-label={`Move ${labelOf(s.id)} up`}><ChevronUp size={14} /></button>
+                  <button className="btn btn-ghost btn-sm" style={{ padding: 4 }} title="Move down" onClick={() => applyTheme(moveSection(current, s.id, 1))} aria-label={`Move ${labelOf(s.id)} down`}><ChevronDown size={14} /></button>
                 </div>
               );
             })}
@@ -340,15 +377,15 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
               <button
                 key={p.value}
                 title={p.name}
-                onClick={() => { setHexDraft(null); onChange({ ...theme, accent: p.value }); }}
+                onClick={() => { setHexDraft(null); applyTheme({ ...current, accent: p.value }); }}
                 aria-label={`${p.name} ${p.value}`}
                 style={{
                   width: 34, height: 34, borderRadius: '50%', background: p.value, cursor: 'pointer',
-                  border: theme.accent.toLowerCase() === p.value.toLowerCase() ? '3px solid var(--ink)' : '1px solid var(--line-strong)',
+                  border: (current.accent || '').toLowerCase() === p.value.toLowerCase() ? '3px solid var(--ink)' : '1px solid var(--line-strong)',
                   display: 'grid', placeItems: 'center', color: 'var(--paper-2, #ffffff)',
                 }}
               >
-                {theme.accent.toLowerCase() === p.value.toLowerCase() && <Check size={14} />}
+                {(current.accent || '').toLowerCase() === p.value.toLowerCase() && <Check size={14} />}
               </button>
             ))}
           </div>
@@ -357,8 +394,8 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
             <div style={{ display: 'flex', gap: 8 }}>
               <input
                 type="color"
-                value={hexValid(theme.accent) ? theme.accent : '#b45309'}
-                onChange={(e) => { setHexDraft(null); onChange({ ...theme, accent: e.target.value }); }}
+                value={hexValid(current.accent) ? current.accent : '#b45309'}
+                onChange={(e) => { setHexDraft(null); applyTheme({ ...current, accent: e.target.value }); }}
                 title="Pick any color"
                 style={{ width: 40, height: 36, padding: 2, border: '1px solid var(--line-strong)', borderRadius: 8, background: 'var(--paper)', cursor: 'pointer' }}
               />
@@ -368,7 +405,7 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
                 onChange={(e) => {
                   const v = e.target.value.trim();
                   setHexDraft(v);
-                  if (hexValid(v)) onChange({ ...theme, accent: v });
+                  if (hexValid(v)) applyTheme({ ...current, accent: v });
                 }}
                 placeholder="#b45309"
                 spellCheck={false}
@@ -383,7 +420,13 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--stone)', margin: '12px 0 8px' }}>Header band</div>
           <div className="seg" role="group" aria-label="Header band style">
             {(['light', 'dark', 'accent']).map((h) => (
-              <button key={h} type="button" aria-selected={theme.headerStyle === h} onClick={() => onChange({ ...theme, headerStyle: h })}>
+              <button
+                key={h}
+                type="button"
+                aria-pressed={current.headerStyle === h}
+                style={current.headerStyle === h ? segActiveStyle : undefined}
+                onClick={() => applyTheme({ ...current, headerStyle: h })}
+              >
                 {h === 'light' ? 'Classic' : h === 'dark' ? 'Dark' : 'Color'}
               </button>
             ))}
@@ -403,8 +446,9 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
                   <button
                     key={pos.id}
                     type="button"
-                    aria-selected={(theme.logoPosition || 'left') === pos.id}
-                    onClick={() => onChange({ ...theme, logoPosition: pos.id })}
+                    aria-pressed={(current.logoPosition || 'left') === pos.id}
+                    style={(current.logoPosition || 'left') === pos.id ? segActiveStyle : undefined}
+                    onClick={() => applyTheme({ ...current, logoPosition: pos.id })}
                   >
                     {pos.label}
                   </button>
@@ -423,8 +467,9 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
                   <button
                     key={f.id}
                     type="button"
-                    aria-selected={(theme.fontFamily || 'system') === f.id}
-                    onClick={() => onChange({ ...theme, fontFamily: f.id })}
+                    aria-pressed={(current.fontFamily || 'system') === f.id}
+                    style={(current.fontFamily || 'system') === f.id ? segActiveStyle : undefined}
+                    onClick={() => applyTheme({ ...current, fontFamily: f.id })}
                   >
                     {f.label}
                   </button>
@@ -438,24 +483,24 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
               <input
                 type="checkbox"
-                checked={theme.showHsn !== false}
-                onChange={(e) => onChange({ ...theme, showHsn: e.target.checked })}
+                checked={current.showHsn !== false}
+                onChange={(e) => applyTheme({ ...current, showHsn: e.target.checked })}
               />
               <span>Show HSN/SAC Column</span>
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
               <input
                 type="checkbox"
-                checked={theme.showUnit !== false}
-                onChange={(e) => onChange({ ...theme, showUnit: e.target.checked })}
+                checked={current.showUnit !== false}
+                onChange={(e) => applyTheme({ ...current, showUnit: e.target.checked })}
               />
               <span>Show Unit Symbol with Quantity</span>
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
               <input
                 type="checkbox"
-                checked={theme.showDiscount !== false}
-                onChange={(e) => onChange({ ...theme, showDiscount: e.target.checked })}
+                checked={current.showDiscount !== false}
+                onChange={(e) => applyTheme({ ...current, showDiscount: e.target.checked })}
               />
               <span>Show Discount Row</span>
             </label>
@@ -465,8 +510,8 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
             <label style={{ fontSize: 11, color: 'var(--stone)' }}>Signature Label</label>
             <input
               className="input"
-              value={theme.signatureLabel || 'Authorised signatory'}
-              onChange={(e) => onChange({ ...theme, signatureLabel: e.target.value.slice(0, 100) })}
+              value={current.signatureLabel || 'Authorised signatory'}
+              onChange={(e) => applyTheme({ ...current, signatureLabel: e.target.value.slice(0, 100) })}
               placeholder="Authorised signatory"
               style={{ fontSize: 12 }}
             />
@@ -477,8 +522,8 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
             <textarea
               className="input"
               rows={2}
-              value={theme.customTerms || ''}
-              onChange={(e) => onChange({ ...theme, customTerms: e.target.value.slice(0, 500) })}
+              value={current.customTerms || ''}
+              onChange={(e) => applyTheme({ ...current, customTerms: e.target.value.slice(0, 500) })}
               placeholder="e.g. Goods once sold will not be taken back."
               style={{ fontSize: 12, resize: 'vertical' }}
             />
@@ -488,15 +533,15 @@ export default function BillThemeEditor({ companyId, theme, meta, onChange }) {
             <label style={{ fontSize: 11, color: 'var(--stone)' }}>Default Notes</label>
             <input
               className="input"
-              value={theme.customNotes || ''}
-              onChange={(e) => onChange({ ...theme, customNotes: e.target.value.slice(0, 500) })}
+              value={current.customNotes || ''}
+              onChange={(e) => applyTheme({ ...current, customNotes: e.target.value.slice(0, 500) })}
               placeholder="e.g. Thank you for your business!"
               style={{ fontSize: 12 }}
             />
           </div>
 
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--stone)', margin: '12px 0 8px' }}>Preview</div>
-          <MockPreview theme={theme} tokens={tokens} />
+          <MockPreview theme={current} tokens={tokens} />
         </div>
       </div>
     </div>

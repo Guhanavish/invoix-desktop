@@ -3,12 +3,13 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Package, FileText, FilePlus, BookOpen,
   BarChart3, Settings, Repeat, ShieldCheck, Scale, Building2, Boxes,
-  Globe, Sparkles, Zap, HardDrive, FileSpreadsheet, DollarSign, Sun, ChevronDown
+  Globe, Sparkles, Zap, HardDrive, FileSpreadsheet, DollarSign, Sun, ChevronDown,
+  ArrowLeftRight
 } from 'lucide-react';
 import { brandIcon } from '../lib/brandIcons';
 import { version as packagedVersion } from '../../../../package.json';
 
-const NAV_SECTIONS = [
+export const NAV_SECTIONS = [
   {
     title: 'Workspace',
     items: [
@@ -50,7 +51,7 @@ const NAV_SECTIONS = [
       { text: 'Import Wizard', icon: FileSpreadsheet, path: '/import' },
       { text: 'Platform & API', icon: Globe, path: '/platform' },
       { text: 'Insights & AI', icon: Sparkles, path: '/insights' },
-      { text: 'Switch Company', icon: Repeat, path: '/switch-company' },
+      { text: 'Switch Company', icon: ArrowLeftRight, path: '/switch-company' },
       { text: 'Settings', icon: Settings, path: '/settings' },
     ],
   },
@@ -119,8 +120,10 @@ export default function Sidebar({ open, onToggle, ambient, onAmbientToggle }) {
       <div className="sidebar-foot">
         <button type="button" className="atelier-ambient" onClick={onAmbientToggle} aria-pressed={ambient}><Sun size={16} />Ambient light<span className="atelier-switch" /></button>
         <div className="sidebar-status-row">
-          <span className="live-dot" title="Offline-first SQLite ledger" />
-          <span>Local & Encrypted</span>
+          {/* A permanent green dot claimed "healthy" even when backups were
+              paused, locked or conflicting. The header owns real health. */}
+          <span className="live-dot" style={{ background: 'var(--stone-light)', boxShadow: 'none' }} title="Your books are stored locally in an encrypted SQLite database" />
+          <span>Local-first ledger</span>
         </div>
         <div className="sidebar-ver-row">
           <span>v{appVersion || packagedVersion}</span>

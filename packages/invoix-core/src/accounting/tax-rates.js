@@ -259,7 +259,8 @@ function calculateLineTax({
 
   const cess = round2((taxable * effCessRate) / 100);
   const total = round2(taxable + cgst + sgst + igst + cess);
-  const rcmTotal = round2(rcmCgst + rcmSgst + rcmIgst);
+  // RCM cess is a self-assessed liability and must stay in the RCM total.
+  const rcmTotal = round2(rcmCgst + rcmSgst + rcmIgst + (isRcm ? cess : 0));
 
   return {
     taxable,

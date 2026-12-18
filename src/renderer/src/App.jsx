@@ -26,24 +26,30 @@ import RecurringInvoices from './pages/RecurringInvoices';
 import Collections from './pages/Collections';
 import CompanySwitcher from './pages/CompanySwitcher';
 import { AlertCircle, CheckCircle, Trash2 } from 'lucide-react';
+import ConfirmDialog from './components/ConfirmDialog';
 
 function RequireCompany({ children }) {
-  const [ready, setReady] = useState(false);
+  // No async work is needed: the flag is synchronous. The old one-tick
+  // "ready" state only produced a blank flash on every launch.
   const hasSession = sessionStorage.getItem('companySelected') === 'true';
-
-  useEffect(() => {
-    setReady(true);
-  }, []);
-
-  if (!ready) return null;
   if (!hasSession) return <Navigate to="/switch-company" replace />;
   return children;
 }
 
+function NotFound() {
+  return (
+    <div className="card card-pad" style={{ margin: 24 }}>
+      <h2 style={{ marginTop: 0 }}>Page not found</h2>
+      <p style={{ color: 'var(--stone)' }}>This screen does not exist. It may have been removed or the link is out of date.</p>
+      <a className="btn btn-primary" href="#/">Go to Dashboard</a>
+    </div>
+  );
+}
+
 export default function App() {
   const [startupState, setStartupState] = useState(null);
-  const [bypassError, setBypassError] = useState(false);
   const [pendingWrites, setPendingWrites] = useState([]);
+  const [confirmDiscardWrites, setConfirmDiscardWrites] = useState(false);
   const [dismissedHeal, setDismissedHeal] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const navigate = useNavigate();
@@ -54,9 +60,6 @@ export default function App() {
       try {
         const state = await window.electronAPI?.getStartupState();
         if (state) setStartupState(state);
-
-        const writes = await window.electronAPI?.listPendingWrites(1);
-        if (writes && writes.length > 0) setPendingWrites(writes);
       } catch (e) {}
 
       // Crash route restoration (§Wave 0, Item 5)
@@ -69,6 +72,23 @@ export default function App() {
       } catch (e) {}
     })();
   }, []);
+
+  // Recovered writes belong to the ACTIVE company. Re-read on every
+  // navigation so switching company cannot show (or discard) another
+  // company's queue.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const companyId = Number(localStorage.getItem('activeCompanyId')) || 1;
+        const writes = await window.electronAPI?.listPendingWrites(companyId);
+        if (!cancelled) setPendingWrites(Array.isArray(writes) ? writes : []);
+      } catch (e) {
+        if (!cancelled) setPendingWrites([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [location.pathname]);
 
   // Global shortcut Ctrl+K / Cmd+K and custom event listener
   useEffect(() => {
@@ -93,15 +113,11 @@ export default function App() {
       await window.electronAPI?.discardPendingWrite(w.id);
     }
     setPendingWrites([]);
+    setConfirmDiscardWrites(false);
   };
 
-  if (startupState?.error && !bypassError) {
-    return (
-      <StartupErrorScreen
-        error={startupState.error}
-        onDismissReadOnly={() => setBypassError(true)}
-      />
-    );
+  if (startupState?.error) {
+    return <StartupErrorScreen error={startupState.error} />;
   }
 
   return (
@@ -171,13 +187,23 @@ export default function App() {
             <button
               className="btn btn-ghost btn-sm"
               style={{ padding: '2px 8px', fontSize: 12, color: 'var(--danger)' }}
-              onClick={handleDiscardWrites}
+              onClick={() => setConfirmDiscardWrites(true)}
             >
               <Trash2 size={12} /> Discard
             </button>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDiscardWrites}
+        title="Discard recovered entries?"
+        message={`${pendingWrites.length} recovered voucher write(s) will be permanently deleted. This cannot be undone.`}
+        confirmLabel="Discard permanently"
+        danger
+        onConfirm={handleDiscardWrites}
+        onCancel={() => setConfirmDiscardWrites(false)}
+      />
 
       <Routes>
         <Route path="/switch-company" element={<CompanySwitcher />} />
@@ -206,7 +232,7 @@ export default function App() {
           <Route path="settings" element={<Settings />} />
           <Route path="platform" element={<Platform />} />
           <Route path="insights" element={<Insights />} />
-          <Route path="*" element={<Navigate to="/" />} />
+          <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
     </ErrorBoundary>

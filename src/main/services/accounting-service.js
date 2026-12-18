@@ -92,11 +92,81 @@ function getSystemLedgers(db, companyId) {
 }
 
 /**
- * Creates and posts a voucher with double-entry ledger entries and stock ledger.
+ * Creates and posts a voucher atomically.
+ *
+ * The whole posting - including consuming the voucher number - runs in one
+ * BEGIN IMMEDIATE transaction. A late failure (negative stock, op log) rolls
+ * everything back, so no half-posted voucher survives and the number is not
+ * consumed. Invoice allocations run after the commit because they manage
+ * their own transaction, and their failure is reported, not fatal.
  */
 function createVoucher(data, userId = 'local') {
   const db = getDatabase();
-  const companyId = data.company_id || 1;
+
+  let posted;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    posted = postVoucherRows(db, data, userId);
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    const failure = err instanceof Error ? err : new Error(String(err));
+    if (!failure.code) failure.code = 'VOUCHER_POSTING_FAILED';
+    failure.rolled_back = true;
+    throw failure;
+  }
+
+  // 11. Optional invoice allocations, in the same service call as the voucher.
+  // The voucher is already committed, so an allocation failure is reported
+  // instead of being thrown away (or pretending it succeeded). allocatePayment
+  // is itself atomic: a rejected batch leaves no settlement rows behind.
+  let allocationsResult = null;
+  if (Array.isArray(data.allocations) && data.allocations.length > 0) {
+    if (!data.party_id) {
+      allocationsResult = { ok: false, error: 'A party is required to allocate a payment against invoices.', settlements: [] };
+    } else {
+      try {
+        allocationsResult = core.allocatePayment(db, Number(data.company_id), {
+          paymentVoucherId: posted.id,
+          partyId: Number(data.party_id),
+          allocations: data.allocations,
+          mode: data.mode || (posted.voucher_type_key === 'RECEIPT' ? 'RECEIPT' : 'PAYMENT'),
+          chequeNo: data.cheque_no || '',
+          chequeDate: data.cheque_date || '',
+          bankName: data.bank_name || '',
+          bankBranch: data.bank_branch || '',
+          isPdc: data.is_pdc ? 1 : 0,
+          pdcDueDate: data.pdc_due_date || ''
+        });
+      } catch (e) {
+        allocationsResult = { ok: false, error: e.message, settlements: [] };
+      }
+    }
+  }
+
+  saveDatabase();
+
+  return {
+    id: posted.id,
+    voucher_id: posted.id,
+    voucher_no: posted.voucher_no,
+    voucher_date: posted.voucher_date,
+    grand_total: posted.grand_total,
+    entries_count: posted.entries_count,
+    allocations: allocationsResult,
+    taxSummary: posted.taxSummary
+  };
+}
+
+/**
+ * Writes one voucher (number, header, items, entries, stock, audit, op log)
+ * into the caller's open transaction and returns the posted values.
+ */
+function postVoucherRows(db, data, userId = 'local') {
+  const companyId = Number(data.company_id);
+  if (!Number.isInteger(companyId) || companyId <= 0) {
+    throw new Error('company_id is required to post a voucher (no silent fallback to company 1).');
+  }
 
   // 1. Resolve Voucher Type
   let vt = null;
@@ -107,19 +177,31 @@ function createVoucher(data, userId = 'local') {
   }
 
   if (!vt) {
-    // Default to SALES
-    vt = db.prepare('SELECT * FROM voucher_types WHERE internal_key = "SALES" AND company_id = ?').get(companyId);
+    // Never silently post as SALES: an unknown or missing voucher type means
+    // the caller's masters are stale or the payload is incomplete.
+    const requested = data.voucher_type_key || (data.voucher_type_id ? `#${data.voucher_type_id}` : '(none)');
+    throw new Error(
+      `Voucher type ${requested} was not found for company ${companyId}. Reload the accounting masters and try again.`
+    );
   }
 
-  const voucherTypeId = vt ? vt.id : 1;
-  const voucherTypeKey = vt ? vt.internal_key : 'SALES';
+  const voucherTypeId = vt.id;
+  const voucherTypeKey = vt.internal_key;
 
   // 2. Numbering Engine
   let voucherNo = data.voucher_no || '';
   if (!voucherNo || vt.numbering_style === 'AUTO') {
-    const prefix = vt.numbering_prefix || 'VCH-';
-    const nextNum = (vt.next_number || 0) + 1;
-    voucherNo = core.formatVoucherNumber(prefix, nextNum, 4, vt.numbering_suffix || '');
+    // core.formatVoucherNumber does not exist; the core numbering engine is
+    // generateVoucherNumber(config). Use it instead of crashing on undefined.
+    const generated = core.generateVoucherNumber({
+      numbering_style: 'AUTO',
+      numbering_prefix: vt.numbering_prefix || 'VCH-',
+      numbering_suffix: vt.numbering_suffix || '',
+      next_number: vt.next_number || 0,
+      padLength: 4
+    });
+    voucherNo = generated.voucherNo;
+    const nextNum = generated.nextNumber;
     // Increment atomically
     db.prepare('UPDATE voucher_types SET next_number = ? WHERE id = ?').run(nextNum, vt.id);
   }
@@ -136,6 +218,15 @@ function createVoucher(data, userId = 'local') {
 
   const grandTotalInput = Number(data.grand_total || data.amount || 0);
 
+  // The posting engine reads explicit header fields (account_ledger_id for
+  // Receipt/Payment, from/to_ledger_id for Contra). Older callers only sent a
+  // generic `entries` array, so map those selections onto the fields the
+  // engine actually consumes instead of dropping them.
+  const rawEntries = Array.isArray(data.entries) ? data.entries : [];
+  const firstEntryLedgerId = Number((rawEntries.find(e => Number(e.ledger_id) > 0) || {}).ledger_id || 0);
+  const debitEntryLedgerId = Number((rawEntries.find(e => Number(e.debit) > 0) || {}).ledger_id || 0);
+  const creditEntryLedgerId = Number((rawEntries.find(e => Number(e.credit) > 0) || {}).ledger_id || 0);
+
   const context = {
     taxUnitStateCode,
     partyLedgerId,
@@ -146,7 +237,7 @@ function createVoucher(data, userId = 'local') {
     igstLedgerId: voucherTypeKey === 'PURCHASE' ? sysLedgers.input_igst : sysLedgers.output_igst,
     cessLedgerId: sysLedgers.cess,
     discountLedgerId: sysLedgers.discount,
-    cashBankLedgerId: data.cash_bank_ledger_id || sysLedgers.bank || sysLedgers.cash,
+    cashBankLedgerId: data.cash_bank_ledger_id || firstEntryLedgerId || sysLedgers.bank || sysLedgers.cash,
     ledgers: {
       ...sysLedgers,
       receivable: partyLedgerId,
@@ -165,9 +256,9 @@ function createVoucher(data, userId = 'local') {
     voucher_date: data.voucher_date || new Date().toISOString().slice(0, 10),
     party_id: data.party_id || 0,
     party_ledger_id: partyLedgerId,
-    account_ledger_id: data.account_ledger_id || data.cash_bank_ledger_id || sysLedgers.bank || sysLedgers.cash,
-    to_ledger_id: data.to_ledger_id || sysLedgers.bank,
-    from_ledger_id: data.from_ledger_id || sysLedgers.cash,
+    account_ledger_id: data.account_ledger_id || data.cash_bank_ledger_id || firstEntryLedgerId || sysLedgers.bank || sysLedgers.cash,
+    to_ledger_id: data.to_ledger_id || debitEntryLedgerId || sysLedgers.bank,
+    from_ledger_id: data.from_ledger_id || creditEntryLedgerId || sysLedgers.cash,
     amount: grandTotalInput,
     grand_total: grandTotalInput,
     place_of_supply: posCode,
@@ -180,7 +271,18 @@ function createVoucher(data, userId = 'local') {
 
   let items = [];
   if (voucherTypeKey === 'JOURNAL') {
-    const rawLines = data.journal_entries || data.items || [];
+    const rawLines = Array.isArray(data.journal_entries)
+      ? data.journal_entries
+      : (Array.isArray(data.items) ? data.items : []);
+
+    for (const l of rawLines) {
+      const debit = Number(l.debit || 0);
+      const credit = Number(l.credit || 0);
+      if (debit < 0 || credit < 0 || (debit > 0 && credit > 0)) {
+        throw new Error('Journal lines must have exactly one positive amount: a debit or a credit, never both and never negative.');
+      }
+    }
+
     items = rawLines.map(l => ({
       ledger_id: Number(l.ledger_id),
       cost_centre_id: Number(l.cost_centre_id || 0),
@@ -188,7 +290,11 @@ function createVoucher(data, userId = 'local') {
       narration: l.narration || data.narration || '',
       debit: Number(l.debit || 0),
       credit: Number(l.credit || 0)
-    }));
+    })).filter(l => l.ledger_id > 0 && (l.debit > 0 || l.credit > 0));
+
+    if (items.length === 0) {
+      throw new Error('Cannot post a JOURNAL voucher with no resolved ledger lines. Pick a ledger and enter a debit or credit amount on at least one line.');
+    }
   } else {
     items = (data.items || []).map(itm => ({
       item_id: itm.product_id || itm.item_id || 0,
@@ -207,6 +313,20 @@ function createVoucher(data, userId = 'local') {
   const postingResult = core.postVoucher(voucherModel, items, context);
   const { entries, stockEntries, taxSummary } = postingResult;
 
+  // A financial voucher that produces no ledger entries must never be saved
+  // as if it posted successfully.
+  if (['RECEIPT', 'PAYMENT', 'CONTRA'].includes(voucherTypeKey)) {
+    if (grandTotalInput <= 0) {
+      throw new Error(`${voucherTypeKey} voucher amount must be greater than zero.`);
+    }
+    if (entries.length === 0) {
+      throw new Error(`${voucherTypeKey} voucher produced no ledger entries. Check the selected account(s).`);
+    }
+  }
+  if (voucherTypeKey === 'JOURNAL' && entries.length === 0) {
+    throw new Error('Cannot post a JOURNAL voucher with no resolved ledger lines.');
+  }
+
   const isItemBearing = ['SALES', 'PURCHASE', 'POS', 'DEBIT_NOTE', 'CREDIT_NOTE', 'DELIVERY_NOTE', 'RECEIPT_NOTE', 'STOCK_JOURNAL', 'PHYSICAL_STOCK'].includes(voucherTypeKey);
 
   let finalGrandTotal = taxSummary?.grand_total || 0;
@@ -217,6 +337,9 @@ function createVoucher(data, userId = 'local') {
       finalGrandTotal = grandTotalInput;
     }
   }
+  const finalSubTotal = isItemBearing
+    ? (taxSummary.taxable_total ?? taxSummary.taxable_value ?? 0)
+    : finalGrandTotal;
 
   // 6. Insert `vouchers` record
   const voucherStmt = db.prepare(`
@@ -246,7 +369,7 @@ function createVoucher(data, userId = 'local') {
     voucherModel.narration,
     voucherModel.reference_no,
     voucherModel.reference_date,
-    taxSummary.taxable_value || finalGrandTotal,
+    taxSummary.taxable_total ?? taxSummary.taxable_value ?? finalSubTotal,
     taxSummary.discount_total || 0,
     taxSummary.cgst_total || 0,
     taxSummary.sgst_total || 0,
@@ -254,7 +377,7 @@ function createVoucher(data, userId = 'local') {
     taxSummary.cess_total || 0,
     taxSummary.tds_total || 0,
     taxSummary.tcs_total || 0,
-    taxSummary.rcm_total || 0,
+    taxSummary.rcm_tax_total ?? taxSummary.rcm_total ?? 0,
     finalGrandTotal,
     core.toRupeesInWords(finalGrandTotal),
     data.source || 'DESKTOP'
@@ -433,26 +556,25 @@ function createVoucher(data, userId = 'local') {
   db.prepare(`
     INSERT INTO audit_log (company_id, user_id, entity, entity_id, action, new_value)
     VALUES (?, ?, 'voucher', ?, 'CREATE', ?)
-  `).run(companyId, userId, insertedVoucherId, JSON.stringify({ voucherNo, grand_total: taxSummary.grand_total }));
+  `).run(companyId, userId, insertedVoucherId, JSON.stringify({ voucherNo, grand_total: finalGrandTotal }));
 
-  core.recordOp(db, companyId, 'voucher', insertedVoucherId, 'INSERT', { voucherNo, type: voucherTypeKey, grand_total: taxSummary.grand_total }, core.ruleDigest);
+  core.recordOp(db, companyId, 'voucher', insertedVoucherId, 'INSERT', { voucherNo, type: voucherTypeKey, grand_total: finalGrandTotal }, core.ruleDigest);
 
   // Unsent work queue (§Wave 0, Item 14)
   try {
     db.prepare(`
       INSERT INTO pending_writes (company_id, kind, payload_json, status, attempts)
       VALUES (?, 'voucher', ?, 'PENDING', 0)
-    `).run(companyId, JSON.stringify({ voucherId: insertedVoucherId, voucherNo, type: voucherTypeKey, grand_total: taxSummary.grand_total }));
+    `).run(companyId, JSON.stringify({ voucherId: insertedVoucherId, voucherNo, type: voucherTypeKey, grand_total: finalGrandTotal }));
   } catch (e) {}
-
-  saveDatabase();
 
   return {
     id: insertedVoucherId,
     voucher_no: voucherNo,
     voucher_date: voucherModel.voucher_date,
-    grand_total: taxSummary.grand_total,
+    grand_total: finalGrandTotal,
     entries_count: entries.length,
+    voucher_type_key: voucherTypeKey,
     taxSummary
   };
 }
@@ -750,9 +872,9 @@ function allocatePayment(companyId, params) {
   return res;
 }
 
-function unallocate(settlementId) {
+function unallocate(settlementId, companyId, options) {
   const db = getDatabase();
-  const res = core.unallocate(db, settlementId);
+  const res = core.unallocate(db, settlementId, companyId, options);
   saveDatabase();
   return res;
 }

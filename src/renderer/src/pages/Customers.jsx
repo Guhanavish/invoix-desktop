@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, Pencil, Trash2, Search, Upload, Download, Users, BadgeCheck, MapPin, Mail } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Plus, Pencil, Trash2, Search, Upload, Download, Users, BadgeCheck, MapPin, Mail, RotateCw } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import FolioStrip from '../components/FolioStrip';
 import Modal from '../components/Modal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Toast from '../components/Toast';
+import { GSTIN_REGEX } from '../lib/invoicePreflight';
 
 const states = [
   { code: 1, name: 'Jammu & Kashmir' }, { code: 2, name: 'Himachal Pradesh' }, { code: 3, name: 'Punjab' },
@@ -23,33 +25,159 @@ const states = [
 ];
 
 const emptyCustomer = { name: '', gstin: '', address: '', city: '', state_code: 0, state: '', pincode: '', phone: '', email: '' };
+const TOAST_MS = 4000;
+
+function validateGstin(gstin, stateCode) {
+  const clean = String(gstin || '').trim().toUpperCase();
+  if (!clean) return { error: '', warning: '' };
+  if (!GSTIN_REGEX.test(clean)) {
+    return { error: 'Invalid GSTIN — use 15 characters, e.g. 27AAAAA0000A1Z5.', warning: '' };
+  }
+  const gstState = Number(clean.slice(0, 2));
+  const chosen = Number(stateCode) || 0;
+  if (chosen && gstState !== chosen) {
+    const gstName = states.find((s) => s.code === gstState)?.name || `code ${gstState}`;
+    const chosenName = states.find((s) => s.code === chosen)?.name || `code ${chosen}`;
+    return { error: '', warning: `GSTIN belongs to ${gstName} (${gstState}) but the selected state is ${chosenName} (${chosen}).` };
+  }
+  return { error: '', warning: '' };
+}
+
+/** Debounce a fast-changing value (search input) so the register loads once per pause. */
+function useDebouncedValue(value, delay = 300) {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, delay]);
+  return debounced;
+}
 
 export default function Customers() {
   const [customers, setCustomers] = useState([]);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [form, setForm] = useState(emptyCustomer);
   const [editId, setEditId] = useState(null);
   const [toast, setToast] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [showDiscard, setShowDiscard] = useState(false);
+  const [gstinError, setGstinError] = useState('');
+  const [gstinWarning, setGstinWarning] = useState('');
+  const [highlightId, setHighlightId] = useState(null);
+  const requestSeq = useRef(0);
+  const toastTimer = useRef(null);
+  const baselineRef = useRef(JSON.stringify(emptyCustomer));
+  const deepLinkHandled = useRef(null);
+  const [searchParams] = useSearchParams();
+  const deepLinkId = searchParams.get('id');
 
-  const load = useCallback(() => {
-    window.electronAPI?.getCustomers(search || null).then(setCustomers);
-  }, [search]);
+  const isDirty = dialogOpen && JSON.stringify(form) !== baselineRef.current;
+
+  const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
+    setLoading(true);
+    setLoadError('');
+    try {
+      const list = await window.electronAPI?.getCustomers(debouncedSearch || null);
+      if (seq !== requestSeq.current) return;
+      setCustomers(Array.isArray(list) ? list : []);
+    } catch (err) {
+      if (seq !== requestSeq.current) return;
+      setCustomers([]);
+      setLoadError(err?.message || 'Could not load customers.');
+    } finally {
+      if (seq === requestSeq.current) setLoading(false);
+    }
+  }, [debouncedSearch]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   const showToast = (message, severity = 'success') => {
     setToast({ message, severity });
-    setTimeout(() => setToast(null), 4000);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
+  };
+
+  const openCreate = () => {
+    setForm(emptyCustomer);
+    baselineRef.current = JSON.stringify(emptyCustomer);
+    setEditId(null);
+    setGstinError('');
+    setGstinWarning('');
+    setShowDiscard(false);
+    setDialogOpen(true);
+  };
+
+  const handleEdit = useCallback((customer) => {
+    setForm(customer);
+    baselineRef.current = JSON.stringify(customer);
+    setEditId(customer.id);
+    setGstinError('');
+    setGstinWarning(validateGstin(customer.gstin, customer.state_code).warning);
+    setShowDiscard(false);
+    setDialogOpen(true);
+  }, []);
+
+  // Deep link from the command palette: /customers?id=42 opens that record.
+  useEffect(() => {
+    if (!deepLinkId || deepLinkHandled.current === deepLinkId || loading || loadError || debouncedSearch) return;
+    const target = customers.find((customer) => String(customer.id) === String(deepLinkId));
+    deepLinkHandled.current = deepLinkId;
+    if (target) {
+      setHighlightId(target.id);
+      handleEdit(target);
+    } else {
+      showToast(`Customer #${deepLinkId} was not found.`, 'error');
+    }
+  }, [deepLinkId, customers, loading, loadError, debouncedSearch, handleEdit]);
+
+  const requestClose = () => {
+    if (isDirty) {
+      setShowDiscard(true);
+      return;
+    }
+    setDialogOpen(false);
+  };
+
+  const discardAndClose = () => {
+    setShowDiscard(false);
+    setForm(emptyCustomer);
+    setEditId(null);
+    setDialogOpen(false);
+  };
+
+  const handleGstinChange = (value) => {
+    const clean = String(value || '').toUpperCase();
+    setForm((prev) => ({ ...prev, gstin: clean }));
+    if (gstinError) setGstinError('');
+    if (gstinWarning) setGstinWarning('');
+  };
+
+  const handleGstinBlur = () => {
+    const result = validateGstin(form.gstin, form.state_code);
+    setGstinError(result.error);
+    setGstinWarning(result.warning);
   };
 
   const handleSave = async (event) => {
     event?.preventDefault();
+    const gstinCheck = validateGstin(form.gstin, form.state_code);
+    if (gstinCheck.error) {
+      setGstinError(gstinCheck.error);
+      showToast(gstinCheck.error, 'error');
+      return;
+    }
     setSaving(true);
     try {
-      const data = { ...form };
+      const data = { ...form, gstin: String(form.gstin || '').trim().toUpperCase() };
       const stateInfo = states.find((s) => s.code === Number(data.state_code));
       data.state = stateInfo?.name || '';
       if (editId) {
@@ -59,6 +187,8 @@ export default function Customers() {
         await window.electronAPI?.createCustomer(data);
         showToast('Customer created.');
       }
+      baselineRef.current = JSON.stringify(form);
+      setShowDiscard(false);
       setDialogOpen(false);
       setForm(emptyCustomer);
       setEditId(null);
@@ -68,12 +198,6 @@ export default function Customers() {
     } finally {
       setSaving(false);
     }
-  };
-
-  const handleEdit = (customer) => {
-    setForm(customer);
-    setEditId(customer.id);
-    setDialogOpen(true);
   };
 
   const handleDelete = async () => {
@@ -89,21 +213,45 @@ export default function Customers() {
   };
 
   const handleImport = async () => {
-    const result = await window.electronAPI?.importCustomers();
-    if (result?.success) {
-      showToast(`${result.imported} customers imported`);
-      load();
+    if (importing) return;
+    setImporting(true);
+    try {
+      const result = await window.electronAPI?.importCustomers();
+      if (result?.canceled) { showToast('Import cancelled.', 'info'); return; }
+      if (!result) return;
+      if (result.success) {
+        showToast(`${result.imported} customers imported`);
+        load();
+      } else {
+        showToast(result.error || 'Import failed.', 'error');
+      }
+    } catch (err) {
+      showToast(err?.message || 'Import failed.', 'error');
+    } finally {
+      setImporting(false);
     }
   };
 
   const handleExport = async () => {
-    const result = await window.electronAPI?.exportCustomers();
-    if (result?.success) showToast(`${result.count} customers exported`);
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const result = await window.electronAPI?.exportCustomers();
+      if (result?.canceled) { showToast('Export cancelled.', 'info'); return; }
+      if (!result) return;
+      if (result.success) showToast(`${result.count} customers exported`);
+      else showToast(result.error || 'Export failed.', 'error');
+    } catch (err) {
+      showToast(err?.message || 'Export failed.', 'error');
+    } finally {
+      setExporting(false);
+    }
   };
 
   const withGstin = customers.filter((customer) => customer.gstin).length;
   const cities = new Set(customers.map((customer) => customer.city).filter(Boolean)).size;
   const reachable = customers.filter((customer) => customer.email || customer.phone).length;
+  const scopedMeta = (text) => (search ? `Filtered · ${text}` : text);
 
   return (
     <div className="page register-page">
@@ -112,17 +260,13 @@ export default function Customers() {
         title="Customers"
         actions={
           <>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={handleImport}>
-              <Upload size={14} /> Import
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleImport} disabled={importing}>
+              <Upload size={14} /> {importing ? 'Importing…' : 'Import'}
             </button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={handleExport}>
-              <Download size={14} /> Export
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleExport} disabled={exporting}>
+              <Download size={14} /> {exporting ? 'Exporting…' : 'Export'}
             </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => { setForm(emptyCustomer); setEditId(null); setDialogOpen(true); }}
-            >
+            <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>
               <Plus size={14} /> Add Customer
             </button>
           </>
@@ -131,24 +275,39 @@ export default function Customers() {
 
       <section className="card register-panel" aria-labelledby="customers-register-title">
         <h2 className="register-title" id="customers-register-title">Customer directory</h2>
-      <div className="toolbar">
-        <div className="search-wrap">
-          <Search size={15} />
-          <input
-            className="input"
-            placeholder="Search customers..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search customers"
-          />
+        <div className="toolbar">
+          <div className="search-wrap">
+            <Search size={15} />
+            <input
+              className="input"
+              placeholder="Search customers..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search customers"
+            />
+          </div>
+          <span className="toolbar-meta">{customers.length} {customers.length === 1 ? 'customer' : 'customers'}</span>
         </div>
-        <span className="toolbar-meta">{customers.length} {customers.length === 1 ? 'customer' : 'customers'}</span>
-      </div>
 
-        {customers.length === 0 ? <p className="register-empty">No customers found.</p> :
+        {loading ? (
+          <p className="register-empty" role="status">Loading customers…</p>
+        ) : loadError ? (
+          <div className="register-empty" role="alert">
+            <p style={{ margin: 0 }}>{loadError}</p>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={load} style={{ marginTop: 8 }}>
+              <RotateCw size={13} /> Retry
+            </button>
+          </div>
+        ) : customers.length === 0 ? (
+          <p className="register-empty">No customers found{search ? ' for this search' : ''}.</p>
+        ) : (
           <ul className="directory-rows">
             {customers.map(customer => (
-              <li className="directory-row" key={customer.id}>
+              <li
+                className="directory-row"
+                key={customer.id}
+                style={highlightId === customer.id ? { boxShadow: 'inset 0 0 0 2px var(--accent)' } : undefined}
+              >
                 <div className="directory-identity">
                   <strong>{customer.name}</strong>
                   <div className="directory-details"><span>{[customer.city, customer.state].filter(Boolean).join(', ') || 'No billing location'}</span>
@@ -176,49 +335,56 @@ export default function Customers() {
                 </div>
               </li>
             ))}
-          </ul>}
+          </ul>
+        )}
       </section>
 
       <FolioStrip
         items={[
           {
-            label: 'Parties',
+            label: search ? 'Parties (filtered)' : 'Parties',
             value: customers.length,
-            meta: search ? 'Filtered view' : 'On the customer master',
+            meta: scopedMeta('On the customer master'),
             icon: Users,
             accent: true,
           },
           {
-            label: 'GST registered',
+            label: search ? 'GST registered (filtered)' : 'GST registered',
             value: withGstin,
-            meta: customers.length ? `${Math.round((withGstin / customers.length) * 100)}% carry a GSTIN` : 'No parties yet',
+            meta: scopedMeta(customers.length ? `${Math.round((withGstin / customers.length) * 100)}% carry a GSTIN` : 'No parties yet'),
             icon: BadgeCheck,
           },
           {
-            label: 'Cities',
+            label: search ? 'Cities (filtered)' : 'Cities',
             value: cities,
-            meta: 'Distinct billing towns',
+            meta: scopedMeta('Distinct billing towns'),
             icon: MapPin,
           },
           {
-            label: 'Reachable',
+            label: search ? 'Reachable (filtered)' : 'Reachable',
             value: reachable,
-            meta: 'With an email or phone',
+            meta: scopedMeta('With an email or phone'),
             icon: Mail,
           },
         ]}
       />
 
-
       <Modal
         open={dialogOpen}
-        onClose={() => setDialogOpen(false)}
+        onClose={requestClose}
+        beforeClose={() => {
+          if (isDirty) {
+            setShowDiscard(true);
+            return false;
+          }
+          return true;
+        }}
         title={editId ? 'Edit Customer' : 'Add Customer'}
         subtitle="GSTIN and state determine the place-of-supply treatment on invoices."
         size="modal-lg"
         footer={
           <>
-            <button type="button" className="btn btn-secondary" onClick={() => setDialogOpen(false)}>
+            <button type="button" className="btn btn-secondary" onClick={requestClose}>
               Cancel
             </button>
             <button type="submit" form="customer-form" className="btn btn-primary" disabled={saving}>
@@ -227,6 +393,19 @@ export default function Customers() {
           </>
         }
       >
+        {showDiscard && (
+          <div
+            role="alertdialog"
+            aria-label="Discard unsaved customer details?"
+            style={{ border: '1px solid var(--accent)', background: 'var(--accent-soft)', color: 'var(--warn-ink)', borderRadius: 8, padding: 12, marginBottom: 12 }}
+          >
+            <p className="small" style={{ margin: 0 }}>Discard the details you typed?</p>
+            <div className="row" style={{ gap: 8, marginTop: 8 }}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowDiscard(false)}>Keep editing</button>
+              <button type="button" className="btn btn-danger btn-sm" onClick={discardAndClose}>Discard details</button>
+            </div>
+          </div>
+        )}
         <form id="customer-form" onSubmit={handleSave} className="form-grid">
           <div className="field">
             <label htmlFor="customer-name">Name *</label>
@@ -244,9 +423,18 @@ export default function Customers() {
               id="customer-gstin"
               className="input mono"
               value={form.gstin}
-              onChange={(e) => setForm({ ...form, gstin: e.target.value })}
+              maxLength={15}
+              onChange={(e) => handleGstinChange(e.target.value)}
+              onBlur={handleGstinBlur}
+              aria-invalid={Boolean(gstinError)}
+              aria-describedby={gstinError || gstinWarning ? 'customer-gstin-note' : undefined}
               placeholder="27AABCS1429B1Z1"
             />
+            {gstinError ? (
+              <span className="field-error" id="customer-gstin-note" role="alert">{gstinError}</span>
+            ) : gstinWarning ? (
+              <span className="field-hint" id="customer-gstin-note" style={{ color: 'var(--warn-ink)' }}>{gstinWarning}</span>
+            ) : null}
           </div>
           <div className="field span-2">
             <label htmlFor="customer-address">Address</label>
@@ -273,7 +461,11 @@ export default function Customers() {
               id="customer-state"
               className="select"
               value={form.state_code}
-              onChange={(e) => setForm({ ...form, state_code: e.target.value })}
+              onChange={(e) => {
+                const next = { ...form, state_code: e.target.value };
+                setForm(next);
+                setGstinWarning(validateGstin(next.gstin, next.state_code).warning);
+              }}
             >
               <option value={0}>Select State</option>
               {states.map((state) => (
@@ -328,7 +520,7 @@ export default function Customers() {
 
       <Toast
         message={toast?.message}
-        type={toast?.severity === 'error' ? 'error' : 'success'}
+        type={toast?.severity || 'success'}
       />
     </div>
   );

@@ -24,6 +24,12 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
+// The web host refuses to load without a session secret. A smoke test must be
+// runnable from a fresh clone (no .env.local), so provide a test-safe secret
+// before any host module is required. NODE_ENV is left untouched so the
+// desktop host is exercised exactly as it boots.
+if (!process.env.TOKEN_SECRET) process.env.TOKEN_SECRET = 'startup-smoke-test-secret';
+
 const ROOT = path.resolve(__dirname, '../../..');
 const DESKTOP_MAIN = path.join(ROOT, 'src', 'main');
 const WEB_SERVER = path.join(ROOT, 'server');
@@ -44,7 +50,8 @@ const DESKTOP_MODULES = [
 ];
 
 const WEB_MODULES = [
-  'server/lib/db.js',
+  'server/app.js',
+  'server/lib/google.js',
   'server/routes/data.js',
   'server/routes/sync.js',
 ];

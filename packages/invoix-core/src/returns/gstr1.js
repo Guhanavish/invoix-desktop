@@ -69,8 +69,17 @@ function generateGstr1(options = {}) {
     }
 
     invoiceCount++;
-    if (!minInvoiceNo || v.voucher_no < minInvoiceNo) minInvoiceNo = v.voucher_no;
-    if (!maxInvoiceNo || v.voucher_no > maxInvoiceNo) maxInvoiceNo = v.voucher_no;
+    // Compare document numbers by their trailing numeric component; plain
+    // string comparison puts "INV-9" after "INV-10".
+    const numericOf = (value) => {
+      const match = String(value || '').match(/(\d+)(?!.*\d)/);
+      return match ? Number(match[1]) : Number.NaN;
+    };
+    const vNum = numericOf(v.voucher_no);
+    const minNum = numericOf(minInvoiceNo);
+    const maxNum = numericOf(maxInvoiceNo);
+    if (!minInvoiceNo || (Number.isFinite(vNum) && Number.isFinite(minNum) ? vNum < minNum : String(v.voucher_no) < String(minInvoiceNo))) minInvoiceNo = v.voucher_no;
+    if (!maxInvoiceNo || (Number.isFinite(vNum) && Number.isFinite(maxNum) ? vNum > maxNum : String(v.voucher_no) > String(maxInvoiceNo))) maxInvoiceNo = v.voucher_no;
 
     const partyGstin = (v.party_gstin || v.customer_gstin || '').trim();
     const pos = normalizeStateCode(v.place_of_supply_code || v.place_of_supply || '00');

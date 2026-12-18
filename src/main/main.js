@@ -1,8 +1,121 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, crashReporter } = require('electron');
+const { app, BrowserWindow, Menu, dialog, crashReporter, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+
+const LOCAL_DEV_ORIGINS = Object.freeze(['http://127.0.0.1:5173', 'http://localhost:5173']);
+// Only known-safe external destinations may be promoted to the OS browser.
+const EXTERNAL_ORIGIN_ALLOWLIST = Object.freeze([
+  'accounts.google.com',
+  'accounts.google.co.in',
+  'console.cloud.google.com',
+  'developers.google.com',
+  'www.google.com',
+  'invoix.in',
+  'www.invoix.in',
+  'invoix.app',
+  'www.invoix.app',
+  'invoixweb.vercel.app',
+]);
+
+function isLocalAppUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  const url = rawUrl.trim();
+  if (url === 'about:blank') return true;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'file:') return true;
+    if (parsed.protocol !== 'http:') return false;
+    return LOCAL_DEV_ORIGINS.some((origin) => {
+      try {
+        const allowed = new URL(origin);
+        return parsed.hostname.toLowerCase() === allowed.hostname.toLowerCase() && parsed.port === allowed.port;
+      } catch (_) {
+        return false;
+      }
+    });
+  } catch (_) {
+    return false;
+  }
+}
+
+function isAllowedExternalUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    return EXTERNAL_ORIGIN_ALLOWLIST.includes(parsed.hostname.toLowerCase());
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Block in-window navigation to any origin other than the app's own frames. */
+function applyNavigationGuards(webContents) {
+  if (!webContents || typeof webContents.on !== 'function') return;
+  const forbid = (event, url) => {
+    if (!isLocalAppUrl(url)) {
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      logger.warn('E_IPC', `Blocked renderer navigation to untrusted origin: ${url}`);
+    }
+  };
+  webContents.on('will-navigate', (event, url) => forbid(event, url));
+  webContents.on('will-frame-navigate', (event, details) => forbid(event, details && details.url));
+}
+
+function handleWindowOpen({ url = '' } = {}) {
+  if (!url || url === 'about:blank' || isLocalAppUrl(url)) return { action: 'allow' };
+  if (isAllowedExternalUrl(url)) {
+    try {
+      Promise.resolve(shell.openExternal(url)).catch((err) => {
+        logger.warn('E_IPC', `Could not open external link: ${err && err.message}`);
+      });
+    } catch (err) {
+      logger.warn('E_IPC', `Could not open external link: ${err && err.message}`);
+    }
+  }
+  return { action: 'deny' };
+}
+
+/** Bring the existing main window back to the foreground (second-instance event). */
+function focusMainWindow() {
+  if (!mainWindow) return;
+  try {
+    if (typeof mainWindow.isMinimized === 'function' && mainWindow.isMinimized()) mainWindow.restore();
+    if (typeof mainWindow.isVisible === 'function' && !mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  } catch (_) {}
+}
+
+/**
+ * Acquire the single-instance lock for the current userData profile.
+ *
+ * This MUST run after app.setPath('userData', ...): the lock is per profile, so
+ * two different profiles may run side by side while two copies of the SAME
+ * profile can never race each other over the encrypted database or the
+ * first-run keystore creation.
+ *
+ * @returns {boolean} false when another instance already owns this profile.
+ */
+function acquireSingleInstanceLock(electronApp = app, onSecondInstance) {
+  if (!electronApp || typeof electronApp.requestSingleInstanceLock !== 'function') return true;
+  const acquired = electronApp.requestSingleInstanceLock();
+  if (!acquired) {
+    try { electronApp.quit(); } catch (_) {}
+    return false;
+  }
+  if (typeof electronApp.on === 'function') {
+    electronApp.on('second-instance', () => {
+      try {
+        if (typeof onSecondInstance === 'function') onSecondInstance();
+        else focusMainWindow();
+      } catch (_) {}
+    });
+  }
+  return true;
+}
+
 
 if (process.platform === 'win32' && app && typeof app.setAppUserModelId === 'function') {
   try {
@@ -15,13 +128,33 @@ if (process.env.INVOIX_USER_DATA && app?.setPath) {
     app.setPath('userData', process.env.INVOIX_USER_DATA);
   } catch (e) {}
 }
-const { initDatabase, closeDatabase, getStartupNotice, restorePremigrationSnapshot, restoreBackup, listBackups } = require('./database');
+
+// Per-profile single-instance lock. Two copies of the same profile would
+// overwrite each other's encrypted database and race first-run keystore
+// creation, so the second instance quits before any window, IPC handler or
+// database is opened.
+if (!acquireSingleInstanceLock(app)) {
+  module.exports = { acquireSingleInstanceLock };
+  return;
+}
+
+const { initDatabase, setDbBasename, closeDatabase, getStartupNotice, restorePremigrationSnapshot, restoreBackup, listBackups } = require('./database');
 const { registerIpcHandlers } = require('./ipc-handlers');
 const { createLogger } = require('./lib/logger');
 const { StartupError } = require('./lib/errors');
 
 const logger = createLogger('main');
 const rendererLogger = createLogger('renderer');
+
+// Apply the same navigation policy to popups/child windows (e.g. receipt print)
+// as to the primary window.
+if (app && typeof app.on === 'function') {
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents && contents.getType && contents.getType() === 'window') {
+      applyNavigationGuards(contents);
+    }
+  });
+}
 
 process.on('uncaughtException', (err) => {
   logger.fatal('E_MAIN_CRASH', `Uncaught exception: ${err.message}`, { stack: err.stack });
@@ -140,6 +273,11 @@ function createWindow() {
     },
   });
 
+  applyNavigationGuards(mainWindow.webContents);
+  if (typeof mainWindow.webContents.setWindowOpenHandler === 'function') {
+    mainWindow.webContents.setWindowOpenHandler(handleWindowOpen);
+  }
+
   // Permanently remove native window menu bar on Windows/Linux
   if (typeof mainWindow.removeMenu === 'function') {
     mainWindow.removeMenu();
@@ -247,6 +385,8 @@ app.whenReady().then(async () => {
     });
 
     try {
+      const syncService = require('./services/sync-service');
+      setDbBasename(syncService.resolveInitialDbBasename());
       await initDatabase();
       logger.info('E_DB_WRITE', 'Database initialized successfully');
       const notice = getStartupNotice();
@@ -269,8 +409,11 @@ app.whenReady().then(async () => {
 
     if (!globalStartupState.error) {
       try {
-        require('./services/drive/drive-service').startAutoBackup();
-        logger.info('E_IPC', 'Google Drive auto-backup started');
+        const st = require('./services/sync-service').getStatus();
+        if (st.mode === 'google' && st.driveAuthorized) {
+          require('./services/drive/drive-service').startAutoBackup();
+          logger.info('E_IPC', 'Google Drive auto-backup started');
+        }
       } catch (e) {
         logger.warn('E_SYNC_NETWORK', `Google Drive auto-backup error: ${e.message}`);
       }
@@ -311,7 +454,15 @@ app.on('before-quit', (event) => {
   } catch (e) {}
 
   if (!drive || !drive.hasPendingBackup()) {
-    closeDatabase();
+    const closeResult = closeDatabase();
+    if (closeResult && closeResult.ok === false && dialog?.showErrorBox) {
+      try {
+        dialog.showErrorBox(
+          'Invoix could not save your last changes',
+          `${closeResult.error?.message || 'The database could not be written.'}\n\nA diagnostic entry was written to the app log.`
+        );
+      } catch (_) {}
+    }
     return;
   }
 
@@ -334,5 +485,11 @@ app.on('before-quit', (event) => {
 module.exports = {
   createWindow,
   recoverRenderer,
-  getStartupState
+  focusMainWindow,
+  acquireSingleInstanceLock,
+  getStartupState,
+  isLocalAppUrl,
+  isAllowedExternalUrl,
+  applyNavigationGuards,
+  handleWindowOpen,
 };

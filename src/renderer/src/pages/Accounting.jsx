@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   BookOpen, PlusCircle, CheckCircle2, AlertTriangle, FileSpreadsheet, RefreshCw,
   Upload, Download, ArrowRightLeft, Printer, Clipboard, Save, Check, Filter, Layers, Clock
@@ -6,12 +7,14 @@ import {
 import PageHeader from '../components/PageHeader';
 import FolioStrip from '../components/FolioStrip';
 import Tabs from '../components/Tabs';
+import { todayLocal, localDateString } from '../lib/date';
 
 const formatCurrency = (val) =>
   new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
 
 export default function Accounting() {
   const [tab, setTab] = useState('vouchers'); // 'vouchers' | 'pdc' | 'bank_recon' | 'audit' | 'chart' | 'trial_balance' | 'day_book' | 'reports' | 'legacy'
+  const [searchParams] = useSearchParams();
   const companyId = localStorage.getItem('activeCompanyId') || '1';
 
   // Common masters
@@ -22,10 +25,12 @@ export default function Accounting() {
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState(null);
+  const [mastersError, setMastersError] = useState('');
+  const [deepLinkVoucher, setDeepLinkVoucher] = useState(null);
 
   // Voucher entry state
   const [selectedTypeKey, setSelectedTypeKey] = useState('SALES');
-  const [voucherDate, setVoucherDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [voucherDate, setVoucherDate] = useState(() => todayLocal());
   const [partyId, setPartyId] = useState('');
   const [referenceNo, setReferenceNo] = useState('');
   const [narration, setNarration] = useState('');
@@ -51,7 +56,7 @@ export default function Accounting() {
   const [isPdc, setIsPdc] = useState(false);
   const [chequeNo, setChequeNo] = useState('');
   const [bankName, setBankName] = useState('');
-  const [pdcDueDate, setPdcDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [pdcDueDate, setPdcDueDate] = useState(() => todayLocal());
 
   // PDC Register state
   const [pdcList, setPdcList] = useState([]);
@@ -62,7 +67,7 @@ export default function Accounting() {
   const [bankFormat, setBankFormat] = useState('MT940');
   const [reconResults, setReconResults] = useState(null);
   const [bankAccounts, setBankAccounts] = useState([]);
-  const [selectedBankAccountId, setSelectedBankAccountId] = useState(1);
+  const [selectedBankAccountId, setSelectedBankAccountId] = useState('');
 
   // Audit trail state
   const [auditRows, setAuditRows] = useState([]);
@@ -70,9 +75,14 @@ export default function Accounting() {
   const [auditEntity, setAuditEntity] = useState('');
   const [auditAction, setAuditAction] = useState('');
   const [auditUser, setAuditUser] = useState('');
+  const [auditUserDebounced, setAuditUserDebounced] = useState('');
+  const [auditFrom, setAuditFrom] = useState('');
+  const [auditTo, setAuditTo] = useState('');
+  const [auditOffset, setAuditOffset] = useState(0);
+  const AUDIT_PAGE_SIZE = 100;
 
   // Trial balance & Day book state
-  const [asOfDate, setAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [asOfDate, setAsOfDate] = useState(() => todayLocal());
   const [trialBalanceData, setTrialBalanceData] = useState(null);
   const [dayBookData, setDayBookData] = useState(null);
 
@@ -82,12 +92,14 @@ export default function Accounting() {
 
   // Reports catalogue state
   const [reportsList, setReportsList] = useState([]);
+  const [reportsError, setReportsError] = useState('');
   const [selectedReportId, setSelectedReportId] = useState('trial-balance');
   const [reportResult, setReportResult] = useState(null);
-  const [reportFromDate, setReportFromDate] = useState(() =>
-    new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10)
-  );
-  const [reportToDate, setReportToDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportFromDate, setReportFromDate] = useState(() => {
+    const now = new Date();
+    return localDateString(new Date(now.getFullYear(), now.getMonth(), 1));
+  });
+  const [reportToDate, setReportToDate] = useState(() => todayLocal());
   const [reportLedgerId, setReportLedgerId] = useState('');
 
   // Load masters on mount
@@ -97,6 +109,7 @@ export default function Accounting() {
 
   async function loadMasters() {
     try {
+      setMastersError('');
       const [vts, ch, custs, prods, tmpls, banks] = await Promise.all([
         window.electronAPI?.getVoucherTypes?.(companyId) || [],
         window.electronAPI?.getChartOfAccounts?.(companyId) || { groups: [], ledgers: [] },
@@ -111,11 +124,12 @@ export default function Accounting() {
       setProducts(prods || []);
       setTemplates(tmpls || []);
       setBankAccounts(banks || []);
-      if (banks && banks.length > 0 && !selectedBankAccountId) {
-        setSelectedBankAccountId(banks[0].id);
+      if (banks && banks.length > 0) {
+        setSelectedBankAccountId(current => (current && banks.some(b => String(b.id) === String(current)) ? current : String(banks[0].id)));
       }
     } catch (e) {
       console.error('Failed to load accounting masters:', e);
+      setMastersError(e?.message || 'Failed to load accounting masters.');
     }
   }
 
@@ -143,19 +157,79 @@ export default function Accounting() {
     if (tab === 'day_book') loadDayBook();
     if (tab === 'pdc') loadPdcCheques();
     if (tab === 'audit') loadAuditTrail();
-  }, [tab, asOfDate, pdcFilter, auditEntity, auditAction, auditUser]);
+  }, [tab, asOfDate, pdcFilter, auditEntity, auditAction, auditUserDebounced, auditFrom, auditTo, auditOffset]);
+
+  // Debounce the free-text audit user filter instead of querying on every keystroke.
+  useEffect(() => {
+    const timeout = setTimeout(() => setAuditUserDebounced(auditUser), 400);
+    return () => clearTimeout(timeout);
+  }, [auditUser]);
+
+  // Any filter change restarts pagination at page 1.
+  useEffect(() => {
+    setAuditOffset(0);
+  }, [auditEntity, auditAction, auditUserDebounced, auditFrom, auditTo]);
+
+  // Deep links from the command palette: ?tab=, ?report=, ?voucherId=
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    const reportParam = searchParams.get('report');
+    const voucherParam = searchParams.get('voucherId');
+    if (tabParam) {
+      setTab(tabParam);
+      if (tabParam === 'reports') loadReportsCatalogue();
+    }
+    if (reportParam) {
+      setTab('reports');
+      setSelectedReportId(reportParam);
+      loadReportsCatalogue().then(() => handleRunCatalogueReport(reportParam));
+    }
+    if (voucherParam) {
+      (async () => {
+        try {
+          const voucher = await window.electronAPI?.getVoucher?.(Number(voucherParam));
+          if (voucher) {
+            setDeepLinkVoucher(voucher);
+            setTab('vouchers');
+          } else {
+            setMessage({ type: 'error', text: `Voucher #${voucherParam} was not found.` });
+          }
+        } catch (e) {
+          setMessage({ type: 'error', text: `Could not open voucher #${voucherParam}: ${e.message}` });
+        }
+      })();
+    }
+    // Intentionally runs once: later user navigation should win over the URL.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Load PDC Cheques
   async function loadPdcCheques() {
     try {
-      const filter = pdcFilter === 'ALL' ? undefined : pdcFilter;
+      const openOnly = pdcFilter === 'PENDING';
+      const filter = pdcFilter === 'ALL' || openOnly ? undefined : pdcFilter;
       const res = await window.electronAPI?.listPdcCheques?.({
         companyId: Number(companyId),
         status: filter
       });
-      setPdcList(res || []);
+      const today = todayLocal();
+      let rows = (res || []).map(chq => {
+        const due = chq.pdc_due_date || '';
+        const days = due
+          ? Math.round((new Date(due + 'T00:00:00') - new Date(today + 'T00:00:00')) / 86400000)
+          : 0;
+        return {
+          ...chq,
+          status: chq.effective_status || chq.pdc_status || 'PENDING',
+          days_overdue: days < 0 ? Math.abs(days) : 0,
+          days_till_due: days > 0 ? days : 0
+        };
+      });
+      if (openOnly) rows = rows.filter(chq => chq.status !== 'CLEARED' && chq.status !== 'BOUNCED');
+      setPdcList(rows);
     } catch (e) {
       console.error('Failed to load PDC cheques:', e);
+      setMessage({ type: 'error', text: 'Failed to load PDC cheques: ' + e.message });
     }
   }
 
@@ -166,18 +240,22 @@ export default function Accounting() {
         companyId: Number(companyId),
         entity: auditEntity || undefined,
         action: auditAction || undefined,
-        userId: auditUser || undefined,
-        limit: 100
+        userId: auditUserDebounced || undefined,
+        from: auditFrom || undefined,
+        to: auditTo || undefined,
+        limit: AUDIT_PAGE_SIZE,
+        offset: auditOffset
       });
       setAuditRows(res?.rows || []);
       setAuditTotal(res?.total || 0);
     } catch (e) {
       console.error('Failed to load audit trail:', e);
+      setMessage({ type: 'error', text: 'Failed to load audit trail: ' + e.message });
     }
   }
 
-  // Selected voucher type object
-  const currentVt = voucherTypes.find(v => v.internal_key === selectedTypeKey) || voucherTypes[0] || {};
+  // Selected voucher type object (no fallback: posting is disabled if it is missing)
+  const currentVt = voucherTypes.find(v => v.internal_key === selectedTypeKey) || {};
   const isItemVoucher = ['SALES', 'PURCHASE'].includes(selectedTypeKey) || Boolean(currentVt.requires_items);
   const isReceipt = selectedTypeKey === 'RECEIPT';
   const isPayment = selectedTypeKey === 'PAYMENT';
@@ -214,7 +292,7 @@ export default function Accounting() {
     const newAlloc = {};
     for (const inv of openInvoices) {
       if (remaining <= 0) break;
-      const pend = Number(inv.pending_amount || 0);
+      const pend = Number(inv.outstanding_amount ?? inv.pending_amount ?? 0);
       const alloc = Math.min(remaining, pend);
       newAlloc[inv.id] = alloc;
       remaining -= alloc;
@@ -305,6 +383,10 @@ export default function Accounting() {
   // Submit Voucher
   async function handleSubmitVoucher(e) {
     e.preventDefault();
+    if (!currentVt?.id) {
+      setMessage({ type: 'error', text: 'Voucher types are not loaded. Refresh the page or reload masters before posting.' });
+      return;
+    }
     setLoading(true);
     setMessage(null);
     try {
@@ -336,6 +418,8 @@ export default function Accounting() {
           throw new Error('Please select a Bank or Cash account');
         }
         payload.grand_total = Number(payAmount);
+        // The posting engine reads cash_bank_ledger_id / account_ledger_id.
+        payload.cash_bank_ledger_id = Number(bankLedgerId);
         payload.entries = [
           {
             ledger_id: Number(bankLedgerId),
@@ -347,10 +431,16 @@ export default function Accounting() {
         if (!contraFromLedgerId || !contraToLedgerId) {
           throw new Error('Please select both From and To accounts for Contra transfer');
         }
+        if (String(contraFromLedgerId) === String(contraToLedgerId)) {
+          throw new Error('Contra From and To accounts must be different');
+        }
         if (!payAmount || Number(payAmount) <= 0) {
           throw new Error('Please enter transfer amount');
         }
         payload.grand_total = Number(payAmount);
+        // The posting engine reads from_ledger_id / to_ledger_id.
+        payload.from_ledger_id = Number(contraFromLedgerId);
+        payload.to_ledger_id = Number(contraToLedgerId);
         payload.entries = [
           { ledger_id: Number(contraToLedgerId), debit: Number(payAmount), credit: 0 },
           { ledger_id: Number(contraFromLedgerId), debit: 0, credit: Number(payAmount) }
@@ -359,32 +449,40 @@ export default function Accounting() {
         if (!isJournalBalanced) {
           throw new Error(`Double-entry unbalanced: Debits ₹${journalDebitTotal.toFixed(2)} ≠ Credits ₹${journalCreditTotal.toFixed(2)}`);
         }
-        payload.entries = journalEntries.filter(entry => entry.ledger_id && (entry.debit > 0 || entry.credit > 0));
+        // The service reads `journal_entries`; `entries` was silently ignored.
+        const journalLines = journalEntries
+          .filter(entry => entry.ledger_id && (Number(entry.debit) > 0 || Number(entry.credit) > 0))
+          .map(entry => ({
+            ledger_id: Number(entry.ledger_id),
+            debit: Number(entry.debit || 0),
+            credit: Number(entry.credit || 0),
+          }));
+        if (journalLines.length === 0) {
+          throw new Error('Journal needs at least one line with a ledger and a debit or credit amount.');
+        }
+        payload.journal_entries = journalLines;
         payload.grand_total = journalDebitTotal;
       }
 
-      const res = await window.electronAPI?.createVoucher?.(payload);
+      // Invoice allocations ride along with the voucher so the service can
+      // settle them in the same call and report per-invoice results.
+      const allocationList = Object.entries(allocations)
+        .filter(([, amount]) => Number(amount) > 0)
+        .map(([invoiceId, amount]) => ({ invoiceId: Number(invoiceId), amount: Number(amount) }));
+      if (allocationList.length > 0) {
+        if (!partyId) throw new Error('Select a party before allocating a payment to invoices.');
+        payload.allocations = allocationList;
+        payload.mode = isPdc ? 'PDC' : 'BANK';
+        payload.is_pdc = isPdc ? 1 : 0;
+        payload.cheque_no = chequeNo || '';
+        payload.bank_name = bankName || '';
+        payload.pdc_due_date = isPdc ? pdcDueDate : '';
+      }
 
-      // Settle open invoices if allocations were provided
-      if (Object.keys(allocations).length > 0 && res?.voucher_id) {
-        for (const [invId, allocAmt] of Object.entries(allocations)) {
-          if (Number(allocAmt) > 0) {
-            await window.electronAPI?.allocatePayment?.({
-              companyId: Number(companyId),
-              voucherId: res.voucher_id,
-              invoiceId: Number(invId),
-              partyId: Number(partyId),
-              amount: Number(allocAmt),
-              settlementDate: voucherDate,
-              paymentMode: isPdc ? 'PDC' : 'BANK',
-              referenceNo: referenceNo || chequeNo,
-              isPdc: isPdc ? 1 : 0,
-              chequeNo: chequeNo || '',
-              bankName: bankName || '',
-              pdcDueDate: isPdc ? pdcDueDate : ''
-            });
-          }
-        }
+      const res = await window.electronAPI?.createVoucher?.(payload);
+      if (!res) throw new Error('No response from the accounting service.');
+      if (res.ok === false || res.success === false) {
+        throw new Error(res.error || 'Voucher could not be posted.');
       }
 
       // Record audit log entry (§Wave 1 Item 23)
@@ -392,16 +490,21 @@ export default function Accounting() {
         await window.electronAPI?.recordAudit?.({
           companyId: Number(companyId),
           entity: 'voucher',
-          entityId: res.voucher_id || 0,
+          entityId: res.id || res.voucher_id || 0,
           action: 'CREATE',
           newValue: `${currentVt.name} #${res.voucher_no} for ₹${payload.grand_total || grandTotal}`,
           reason: narration || 'New voucher posted'
         });
       } catch (ae) {}
 
+      const allocationNote = res.allocations
+        ? (res.allocations.ok === false
+            ? ` Voucher posted, but invoice allocation failed: ${res.allocations.error}`
+            : ` Allocated against ${res.allocations.settlements?.length || 0} invoice(s).`)
+        : '';
       setMessage({
-        type: 'success',
-        text: `Voucher ${res.voucher_no} created and balanced successfully! (Entries: ${res.entries_count})`
+        type: res.allocations && res.allocations.ok === false ? 'error' : 'success',
+        text: `Voucher ${res.voucher_no} created and balanced successfully! (Entries: ${res.entries_count})${allocationNote}`
       });
 
       // Reset form
@@ -435,14 +538,24 @@ export default function Accounting() {
     }
   };
 
-  // Mark PDC cleared
-  const handleMarkChequeCleared = async (settlementId) => {
+  // Mark PDC cleared / bounced / returned (irreversible register transition)
+  const handleChequeStatus = async (cheque, status) => {
+    const label = status === 'CLEARED' ? 'clear' : 'mark as bounced/returned';
+    const ok = window.confirm(
+      `${label.charAt(0).toUpperCase() + label.slice(1)} cheque ${cheque.cheque_no || '#' + cheque.id} for ₹${formatCurrency(cheque.amount)}?\n\nThis updates the cheque register and cannot be undone from this screen.`
+    );
+    if (!ok) return;
     try {
-      await window.electronAPI?.updateChequeStatus?.({
-        settlementId,
-        status: 'CLEARED'
+      const res = await window.electronAPI?.updateChequeStatus?.({
+        companyId: Number(companyId),
+        settlementId: cheque.id,
+        status,
+        clearedDate: status === 'CLEARED' ? todayLocal() : ''
       });
-      setMessage({ type: 'success', text: 'Cheque marked as CLEARED!' });
+      if (!res || res.ok === false || res.success === false) {
+        throw new Error(res?.error || 'The cheque register did not accept the update.');
+      }
+      setMessage({ type: 'success', text: `Cheque ${cheque.cheque_no || '#' + cheque.id} marked ${res.status || status}.` });
       loadPdcCheques();
     } catch (e) {
       setMessage({ type: 'error', text: 'Failed to update cheque: ' + e.message });
@@ -455,22 +568,45 @@ export default function Accounting() {
       setMessage({ type: 'error', text: 'Please paste bank statement content' });
       return;
     }
+    if (!selectedBankAccountId) {
+      setMessage({ type: 'error', text: 'Select a bank account first (no bank account is configured).' });
+      return;
+    }
     setLoading(true);
     try {
-      await window.electronAPI?.importBankStatementLines?.({
+      // banking:importStatement parses the MT940/CSV in the main process.
+      // bankRecon:importStatement only accepts already-parsed `lines`, which the
+      // renderer was never sending, so imports silently did nothing.
+      const imported = await window.electronAPI?.importBankStatement?.({
         companyId: Number(companyId),
-        bankAccountId: Number(selectedBankAccountId || 1),
+        bankAccountId: Number(selectedBankAccountId),
         fileContent: bankFileContent,
         format: bankFormat
       });
+      if (imported && (imported.ok === false || imported.success === false)) {
+        throw new Error(imported.error || 'Bank statement import failed.');
+      }
+      const importedCount = Number(imported?.importedCount || 0);
+      if (importedCount === 0) {
+        setReconResults(null);
+        setMessage({
+          type: 'error',
+          text: `No statement lines could be parsed from this ${bankFormat} content. Nothing was imported; check the format and paste the full statement.`
+        });
+        return;
+      }
       const res = await window.electronAPI?.reconcileBankAssistant?.({
         companyId: Number(companyId),
-        bankAccountId: Number(selectedBankAccountId || 1)
+        bankAccountId: Number(selectedBankAccountId)
       });
+      if (res && (res.ok === false || res.success === false)) {
+        setReconResults(null);
+        throw new Error(res.error || 'Reconciliation failed.');
+      }
       setReconResults(res);
       setMessage({
         type: 'success',
-        text: `Reconciliation processed: ${res.matched_count || 0} matched lines, difference ₹${formatCurrency(res.difference || 0)}`
+        text: `Imported ${importedCount} statement line(s). Reconciliation: ${res?.summary?.matched_count ?? res?.matched_count ?? 0} matched, difference ₹${formatCurrency(res?.difference || 0)}`
       });
     } catch (e) {
       setMessage({ type: 'error', text: e.message || 'Reconciliation failed' });
@@ -546,14 +682,24 @@ export default function Accounting() {
   // Reports catalogue handlers
   async function loadReportsCatalogue() {
     try {
+      setReportsError('');
       const list = await window.electronAPI?.listReports?.();
-      setReportsList(list || []);
+      const rows = list || [];
+      setReportsList(rows);
+      return rows;
     } catch (e) {
       console.error('Failed to list reports:', e);
+      setReportsList([]);
+      setReportsError(e?.message || 'Failed to load the reports catalogue.');
+      return [];
     }
   }
 
   async function handleRunCatalogueReport(repId = selectedReportId) {
+    if (!repId) {
+      setMessage({ type: 'error', text: 'Select a report first.' });
+      return;
+    }
     setLoading(true);
     try {
       const res = await window.electronAPI?.executeReport?.({
@@ -575,6 +721,10 @@ export default function Accounting() {
   }
 
   async function handleExportCatalogueReport(format = 'csv') {
+    if (!reportResult) {
+      setMessage({ type: 'error', text: 'Run a report before exporting.' });
+      return;
+    }
     try {
       const exported = await window.electronAPI?.exportReport?.({
         reportId: selectedReportId,
@@ -588,7 +738,10 @@ export default function Accounting() {
         format
       });
 
-      if (!exported) return;
+      if (!exported || (format !== 'xlsx' && !exported.data)) {
+        setMessage({ type: 'error', text: 'Export returned no data.' });
+        return;
+      }
       let blob;
       if (format === 'csv') {
         blob = new Blob([exported.data], { type: 'text/csv;charset=utf-8;' });
@@ -596,13 +749,15 @@ export default function Accounting() {
         blob = new Blob([exported.data], { type: 'application/json' });
       } else if (format === 'xlsx') {
         blob = new Blob([exported.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      } else {
-        blob = new Blob([JSON.stringify(exported.docDefinition, null, 2)], { type: 'application/json' });
+      }
+      if (!blob) {
+        setMessage({ type: 'error', text: `Unsupported export format: ${format}` });
+        return;
       }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${selectedReportId}.${format === 'pdf' ? 'docDef.json' : format}`;
+      a.download = `${selectedReportId}.${format}`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
@@ -627,6 +782,16 @@ export default function Accounting() {
     for (const k of Object.keys(d)) if (Array.isArray(d[k])) return d[k];
     return [];
   }
+
+  const reportRows = reportResult ? rowsOf(reportResult) : [];
+  const reportColumnCount = reportRows[0] ? Object.keys(reportRows[0]).length : 0;
+  const tbRoot = trialBalanceData?.data || trialBalanceData;
+  const tbSummary = tbRoot?.summary || null;
+  const tbAccounts = tbRoot?.accounts || [];
+  const tbBalanced = tbSummary
+    ? (tbSummary.balanced ?? tbSummary.is_balanced ?? null)
+    : null;
+  const canPost = Boolean(currentVt?.id) && !loading && !(isJournal && !isJournalBalanced);
 
   return (
     <div className="page">
@@ -690,6 +855,56 @@ export default function Accounting() {
         <div className={`alert ${message.type === 'success' ? 'alert-success' : 'alert-danger'}`}>
           {message.type === 'success' ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
           <span>{message.text}</span>
+        </div>
+      )}
+
+      {mastersError && (
+        <div className="alert alert-danger">
+          <AlertTriangle size={16} />
+          <span>
+            Accounting masters failed to load ({mastersError}). Voucher posting is disabled until they load.
+            <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 8 }} onClick={loadMasters}>
+              <RefreshCw size={13} /> Retry
+            </button>
+          </span>
+        </div>
+      )}
+
+      {deepLinkVoucher && tab === 'vouchers' && (
+        <div className="card card-pad" style={{ marginBottom: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>
+              Voucher {deepLinkVoucher.voucher_no}{' '}
+              <span className="badge badge-info">{deepLinkVoucher.voucher_type_key || deepLinkVoucher.voucher_type_name}</span>
+            </div>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDeepLinkVoucher(null)}>
+              Dismiss
+            </button>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, fontSize: 13, marginBottom: 8 }}>
+            <div><span className="label">Date</span>{deepLinkVoucher.voucher_date}</div>
+            <div><span className="label">Party</span>{deepLinkVoucher.party_name || '—'}</div>
+            <div><span className="label">Narration</span>{deepLinkVoucher.narration || '—'}</div>
+            <div><span className="label">Grand total</span>₹{formatCurrency(deepLinkVoucher.grand_total)}</div>
+          </div>
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr><th>Ledger</th><th className="num">Debit</th><th className="num">Credit</th></tr>
+              </thead>
+              <tbody>
+                {(deepLinkVoucher.entries || []).length === 0 ? (
+                  <tr><td colSpan={3} className="tbl-empty">No ledger entries on this voucher.</td></tr>
+                ) : deepLinkVoucher.entries.map(en => (
+                  <tr key={en.id}>
+                    <td>{en.ledger_name || `Ledger #${en.ledger_id}`}</td>
+                    <td className="num mono">{en.debit ? formatCurrency(en.debit) : '—'}</td>
+                    <td className="num mono">{en.credit ? formatCurrency(en.credit) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -904,18 +1119,18 @@ export default function Accounting() {
                         <tbody>
                           {openInvoices.map(inv => (
                             <tr key={inv.id}>
-                              <td style={{ fontWeight: 600 }}>{inv.invoice_no}</td>
+                              <td style={{ fontWeight: 600 }}>{inv.invoice_number ?? inv.invoice_no}</td>
                               <td>{inv.invoice_date}</td>
-                              <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>₹{formatCurrency(inv.grand_total)}</td>
+                              <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>₹{formatCurrency(inv.total ?? inv.grand_total)}</td>
                               <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--danger)', fontWeight: 600 }}>
-                                ₹{formatCurrency(inv.pending_amount)}
+                                ₹{formatCurrency(inv.outstanding_amount ?? inv.pending_amount)}
                               </td>
                               <td style={{ textAlign: 'right' }}>
                                 <input
                                   type="number"
                                   step="0.01"
                                   min="0"
-                                  max={inv.pending_amount}
+                                  max={inv.outstanding_amount ?? inv.pending_amount}
                                   className="input"
                                   style={{ width: 110, textAlign: 'right', padding: '2px 6px', fontSize: 12 }}
                                   value={allocations[inv.id] || ''}
@@ -1106,6 +1321,8 @@ export default function Accounting() {
                                 type="button"
                                 className="btn btn-ghost btn-sm"
                                 style={{ color: 'var(--danger)', padding: 4 }}
+                                aria-label="Remove item line"
+                                title="Remove item line"
                                 onClick={() => setItems(items.filter((_, i) => i !== idx))}
                               >
                                 ✕
@@ -1178,6 +1395,7 @@ export default function Accounting() {
                           <input
                             type="number"
                             step="0.01"
+                            min="0"
                             className="input"
                             style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}
                             value={entry.debit}
@@ -1193,6 +1411,7 @@ export default function Accounting() {
                           <input
                             type="number"
                             step="0.01"
+                            min="0"
                             className="input"
                             style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}
                             value={entry.credit}
@@ -1210,6 +1429,8 @@ export default function Accounting() {
                               type="button"
                               className="btn btn-ghost btn-sm"
                               style={{ color: 'var(--danger)', padding: 4 }}
+                              aria-label="Remove journal line"
+                              title="Remove journal line"
                               onClick={() => setJournalEntries(journalEntries.filter((_, i) => i !== idx))}
                             >
                               ✕
@@ -1264,7 +1485,8 @@ export default function Accounting() {
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={loading || (isJournal && !isJournalBalanced)}
+                disabled={!canPost}
+                title={!currentVt?.id ? 'Voucher types are not loaded' : undefined}
               >
                 {loading ? 'Posting...' : 'Post & Balances Voucher'}
               </button>
@@ -1352,20 +1574,31 @@ export default function Accounting() {
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
-                          {chq.status !== 'CLEARED' && (
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              onClick={() => handleMarkChequeCleared(chq.id)}
-                              title="Mark Cleared"
-                              style={{ color: 'var(--success)' }}
-                            >
-                              <Check size={14} /> Clear
-                            </button>
+                          {chq.status !== 'CLEARED' && chq.status !== 'BOUNCED' && (
+                            <>
+                              <button
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => handleChequeStatus(chq, 'CLEARED')}
+                                title="Mark Cleared"
+                                style={{ color: 'var(--success)' }}
+                              >
+                                <Check size={14} /> Clear
+                              </button>
+                              <button
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => handleChequeStatus(chq, 'BOUNCED')}
+                                title="Mark Bounced / Returned"
+                                style={{ color: 'var(--danger)' }}
+                              >
+                                <AlertTriangle size={14} /> Bounce
+                              </button>
+                            </>
                           )}
                           <button
                             className="btn btn-ghost btn-sm"
                             onClick={() => handlePrintCheque(chq)}
                             title="Print Cheque Preview"
+                            aria-label="Print cheque preview"
                           >
                             <Printer size={14} />
                           </button>
@@ -1393,16 +1626,16 @@ export default function Accounting() {
                   value={selectedBankAccountId}
                   onChange={e => setSelectedBankAccountId(e.target.value)}
                 >
+                  <option value="">{bankAccounts.length === 0 ? '-- No bank accounts configured --' : '-- Select bank account --'}</option>
                   {bankAccounts.map(b => (
                     <option key={b.id} value={b.id}>{b.account_name} - {b.account_number}</option>
                   ))}
-                  {bankAccounts.length === 0 && <option value="1">Primary Current Account</option>}
                 </select>
               </div>
               <div style={{ textAlign: 'center', padding: '8px 12px', background: 'var(--paper-2)', borderRadius: 6 }}>
                 <div style={{ fontSize: 11, color: 'var(--stone)' }}>STATEMENT BALANCE</div>
                 <div style={{ fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-mono)' }}>
-                  ₹{formatCurrency(reconResults?.closing_balance || 0)}
+                  ₹{formatCurrency(reconResults?.statement_balance ?? reconResults?.closing_balance ?? 0)}
                 </div>
               </div>
               <div style={{ textAlign: 'center', padding: '8px 12px', background: 'var(--paper-2)', borderRadius: 6 }}>
@@ -1446,7 +1679,8 @@ export default function Accounting() {
               <button
                 className="btn btn-primary btn-sm"
                 onClick={handleBankReconcile}
-                disabled={loading}
+                disabled={loading || !selectedBankAccountId}
+                title={!selectedBankAccountId ? 'Select or configure a bank account first' : undefined}
               >
                 {loading ? 'Processing...' : 'Run Auto-Matcher Assistant'}
               </button>
@@ -1460,7 +1694,7 @@ export default function Accounting() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', background: 'var(--paper-2)', borderRadius: 4 }}>
                     <span>Total Statement Lines:</span>
-                    <strong>{reconResults.summary?.total_statement_lines || reconResults.total_lines || 0}</strong>
+                    <strong>{reconResults.summary?.total_statement_lines ?? reconResults.total_lines ?? ((reconResults.matched_count || 0) + (reconResults.unmatched_statement_lines?.length || 0))}</strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', background: 'var(--success-soft)', borderRadius: 4, color: 'var(--success)' }}>
                     <span>Matched Lines:</span>
@@ -1468,7 +1702,7 @@ export default function Accounting() {
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', background: 'var(--danger-soft)', borderRadius: 4, color: 'var(--danger)' }}>
                     <span>Unmatched / Open Items:</span>
-                    <strong>{reconResults.summary?.unmatched_count || reconResults.unmatched_count || 0}</strong>
+                    <strong>{reconResults.summary?.unmatched_count ?? reconResults.unmatched_statement_lines?.length ?? reconResults.unmatched_count ?? 0}</strong>
                   </div>
                 </div>
               ) : (
@@ -1494,19 +1728,19 @@ export default function Accounting() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(reconResults?.results || reconResults?.lines || []).map((r, i) => (
+                  {(reconResults?.results || reconResults?.lines || (reconResults?.unmatched_statement_lines || []).map(line => ({ line, status: 'UNMATCHED', match_score: 0 }))).map((r, i) => (
                     <tr key={i}>
                       <td>
                         <span className={`badge ${r.status === 'MATCHED' ? 'badge-success' : 'badge-danger'}`}>
                           {r.status}
                         </span>
                       </td>
-                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{r.line?.statementDate || r.line?.date}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{r.line?.statement_date || r.line?.statementDate || r.line?.date}</td>
                       <td>{r.line?.description}</td>
                       <td style={{ fontFamily: 'var(--font-mono)' }}>{r.line?.reference || '-'}</td>
                       <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{r.line?.debit > 0 ? formatCurrency(r.line.debit) : '-'}</td>
                       <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{r.line?.credit > 0 ? formatCurrency(r.line.credit) : '-'}</td>
-                      <td style={{ fontWeight: 600 }}>{r.match_score || 100}%</td>
+                      <td style={{ fontWeight: 600 }}>{r.match_score ?? 100}%</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1520,7 +1754,7 @@ export default function Accounting() {
       {tab === 'audit' && (
         <div>
           <div className="card card-pad" style={{ marginBottom: 16 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, alignItems: 'flex-end' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 12, alignItems: 'flex-end' }}>
               <div>
                 <label className="label">Filter by Entity</label>
                 <select className="select" value={auditEntity} onChange={e => setAuditEntity(e.target.value)}>
@@ -1552,6 +1786,14 @@ export default function Accounting() {
                 />
               </div>
               <div>
+                <label className="label">From Date</label>
+                <input className="input" type="date" value={auditFrom} onChange={e => setAuditFrom(e.target.value)} />
+              </div>
+              <div>
+                <label className="label">To Date</label>
+                <input className="input" type="date" value={auditTo} onChange={e => setAuditTo(e.target.value)} />
+              </div>
+              <div>
                 <button className="btn btn-secondary" onClick={loadAuditTrail} style={{ width: '100%' }}>
                   <Filter size={14} /> Refresh Log
                 </button>
@@ -1560,8 +1802,28 @@ export default function Accounting() {
           </div>
 
           <div className="card" style={{ overflow: 'hidden' }}>
-            <div style={{ padding: '10px 16px', background: 'var(--paper-2)', borderBottom: '1px solid var(--line)', fontSize: 13, color: 'var(--stone-light)' }}>
-              Showing {auditRows.length} of {auditTotal} recorded audit events
+            <div style={{ padding: '10px 16px', background: 'var(--paper-2)', borderBottom: '1px solid var(--line)', fontSize: 13, color: 'var(--stone-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>
+                Showing {auditRows.length === 0 ? 0 : auditOffset + 1}–{auditOffset + auditRows.length} of {auditTotal} recorded audit events
+              </span>
+              <span style={{ display: 'inline-flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={auditOffset === 0}
+                  onClick={() => setAuditOffset(Math.max(0, auditOffset - AUDIT_PAGE_SIZE))}
+                >
+                  ← Previous
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={auditOffset + AUDIT_PAGE_SIZE >= auditTotal}
+                  onClick={() => setAuditOffset(auditOffset + AUDIT_PAGE_SIZE)}
+                >
+                  Next →
+                </button>
+              </span>
             </div>
             <table className="tbl" style={{ width: '100%' }}>
               <thead>
@@ -1669,13 +1931,17 @@ export default function Accounting() {
               <RefreshCw size={14} /> Refresh
             </button>
             <div style={{ marginLeft: 'auto', display: 'flex', gap: 16, fontSize: 13 }}>
-              <span>Total Debit: <strong>₹{formatCurrency(trialBalanceData?.total_debit)}</strong></span>
-              <span>Total Credit: <strong>₹{formatCurrency(trialBalanceData?.total_credit)}</strong></span>
+              <span>Total Debit: <strong>₹{formatCurrency(tbSummary?.total_debit)}</strong></span>
+              <span>Total Credit: <strong>₹{formatCurrency(tbSummary?.total_credit)}</strong></span>
               <span style={{
-                color: trialBalanceData?.balanced ? 'var(--success)' : 'var(--danger)',
+                color: tbBalanced === null ? 'var(--stone)' : (tbBalanced ? 'var(--success)' : 'var(--danger)'),
                 fontWeight: 700
               }}>
-                {trialBalanceData?.balanced ? '✓ Perfectly Balanced' : '⚠ Unbalanced'}
+                {tbBalanced === null
+                  ? '– Not loaded'
+                  : tbBalanced
+                    ? '✓ Perfectly Balanced'
+                    : '⚠ Unbalanced'}
               </span>
             </div>
           </div>
@@ -1691,7 +1957,9 @@ export default function Accounting() {
                 </tr>
               </thead>
               <tbody>
-                {(trialBalanceData?.accounts || []).map(acc => (
+                {tbAccounts.length === 0 ? (
+                  <tr><td colSpan={4} className="tbl-empty">{loading ? 'Loading trial balance…' : 'No ledger balances for this date.'}</td></tr>
+                ) : tbAccounts.map(acc => (
                   <tr key={acc.ledger_id}>
                     <td style={{ fontWeight: 500 }}>{acc.ledger_name}</td>
                     <td style={{ color: 'var(--stone)', fontSize: 12 }}>{acc.group_name}</td>
@@ -1734,7 +2002,7 @@ export default function Accounting() {
                 {(Array.isArray(dayBookData?.data) ? dayBookData.data : (dayBookData?.data?.vouchers || [])).map(v => (
                   <tr key={v.id}>
                     <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{v.voucher_no}</td>
-                    <td><span className="badge badge-info">{v.voucher_type_name || v.voucher_type_key}</span></td>
+                    <td><span className="badge badge-info">{v.voucher_type || v.voucher_type_name || v.internal_key}</span></td>
                     <td>{v.party_name || '-'}</td>
                     <td style={{ color: 'var(--stone)', fontSize: 12 }}>{v.narration || '-'}</td>
                     <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 600 }}>
@@ -1754,10 +2022,13 @@ export default function Accounting() {
           <div className="card card-pad" style={{ marginBottom: 16 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, alignItems: 'flex-end' }}>
               <div>
-                <label className="label">Select Report (25 Available)</label>
+                <label className="label">
+                  {reportsList.length > 0 ? `Select Report (${reportsList.length} Available)` : 'Select Report'}
+                </label>
                 <select
                   className="select"
                   value={selectedReportId}
+                  disabled={reportsList.length === 0}
                   onChange={e => {
                     setSelectedReportId(e.target.value);
                     handleRunCatalogueReport(e.target.value);
@@ -1766,8 +2037,15 @@ export default function Accounting() {
                   {reportsList.map(r => (
                     <option key={r.id} value={r.id}>{r.name} ({r.id})</option>
                   ))}
-                  {reportsList.length === 0 && <option value="trial-balance">Trial Balance</option>}
                 </select>
+                {reportsError && (
+                  <div style={{ color: 'var(--danger)', fontSize: 11, marginTop: 4 }}>
+                    {reportsError}{' '}
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={loadReportsCatalogue}>
+                      <RefreshCw size={12} /> Retry
+                    </button>
+                  </div>
+                )}
               </div>
               <div>
                 <label className="label">From Date</label>
@@ -1778,7 +2056,7 @@ export default function Accounting() {
                 <input className="input" type="date" value={reportToDate} onChange={e => setReportToDate(e.target.value)} />
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn btn-primary" onClick={() => handleRunCatalogueReport()} disabled={loading} style={{ flex: 1 }}>
+                <button className="btn btn-primary" onClick={() => handleRunCatalogueReport()} disabled={loading || !selectedReportId} style={{ flex: 1 }}>
                   {loading ? 'Running...' : 'Run Report'}
                 </button>
               </div>
@@ -1793,13 +2071,13 @@ export default function Accounting() {
                 )}
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button className="btn btn-ghost btn-sm" onClick={() => handleExportCatalogueReport('csv')}>
+                <button className="btn btn-ghost btn-sm" onClick={() => handleExportCatalogueReport('csv')} disabled={!reportResult}>
                   <Download size={14} /> Export CSV
                 </button>
-                <button className="btn btn-ghost btn-sm" onClick={() => handleExportCatalogueReport('xlsx')}>
+                <button className="btn btn-ghost btn-sm" onClick={() => handleExportCatalogueReport('xlsx')} disabled={!reportResult}>
                   <FileSpreadsheet size={14} /> Export XLSX
                 </button>
-                <button className="btn btn-ghost btn-sm" onClick={() => handleExportCatalogueReport('json')}>
+                <button className="btn btn-ghost btn-sm" onClick={() => handleExportCatalogueReport('json')} disabled={!reportResult}>
                   Export JSON
                 </button>
               </div>
@@ -1813,18 +2091,30 @@ export default function Accounting() {
                 {selectedReportId.toUpperCase().replace(/-/g, ' ')}
               </div>
 
-              {Array.isArray(rowsOf(reportResult)) ? (
+              {(reportRows.length > 200 || reportColumnCount > 8) && (
+                <div className="alert alert-warn" style={{ marginBottom: 8 }}>
+                  <AlertTriangle size={14} />
+                  <span>
+                    Showing {Math.min(reportRows.length, 200)} of {reportRows.length} rows and {Math.min(reportColumnCount, 8)} of {reportColumnCount} columns.
+                    Use an export above for the full dataset.
+                  </span>
+                </div>
+              )}
+
+              {Array.isArray(reportRows) ? (
                 <div className="table-wrap">
                   <table className="tbl">
                     <thead>
                       <tr>
-                        {Object.keys((rowsOf(reportResult))[0] || {}).slice(0, 8).map(k => (
+                        {Object.keys(reportRows[0] || {}).slice(0, 8).map(k => (
                           <th key={k}>{k.toUpperCase().replace(/_/g, ' ')}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {(rowsOf(reportResult)).slice(0, 200).map((row, idx) => (
+                      {reportRows.length === 0 ? (
+                        <tr><td colSpan={8} className="tbl-empty">No rows returned for this period.</td></tr>
+                      ) : reportRows.slice(0, 200).map((row, idx) => (
                         <tr key={idx}>
                           {Object.keys(row).slice(0, 8).map(k => (
                             <td key={k} style={{ fontFamily: typeof row[k] === 'number' ? 'var(--font-mono)' : 'inherit' }}>

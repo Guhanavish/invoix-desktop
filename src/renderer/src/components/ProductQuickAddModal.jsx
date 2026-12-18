@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { X, ChevronDown, ChevronUp, AlertTriangle, Check, Loader2, PackagePlus } from 'lucide-react';
 
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+
 const COMMON_UNITS = ['Nos', 'Pcs', 'Kg', 'Gm', 'Mtr', 'Box', 'Set', 'Ltr', 'Hours', 'Days'];
 const GST_RATES = [0, 5, 12, 18, 28];
 
@@ -37,6 +39,8 @@ export default function ProductQuickAddModal({
   const [errorMessage, setErrorMessage] = useState('');
   const [showConfirmDiscard, setShowConfirmDiscard] = useState(false);
   const isDirtyRef = useRef(false);
+  const panelRef = useRef(null);
+  const confirmRef = useRef(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -108,6 +112,47 @@ export default function ProductQuickAddModal({
     onClose();
   };
 
+  // Keyboard/focus contract for the dialog and its nested discard confirmation.
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const lastFocus = document.activeElement;
+    const timer = window.setTimeout(() => {
+      // The name field autofocuses itself; only the nested confirmation needs
+      // an explicit focus move so Tab cannot reach the form behind it.
+      if (showConfirmDiscard) confirmRef.current?.querySelector('button')?.focus();
+    }, 0);
+
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        if (showConfirmDiscard) setShowConfirmDiscard(false);
+        else handleRequestClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const scope = showConfirmDiscard ? confirmRef.current : panelRef.current;
+      if (!scope) return;
+      const nodes = Array.from(scope.querySelectorAll(FOCUSABLE)).filter((el) => el.offsetParent !== null);
+      if (nodes.length === 0) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('keydown', onKeyDown);
+      if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+    };
+  }, [isOpen, showConfirmDiscard]);
+
   const handleSubmit = async (e) => {
     e?.preventDefault();
     const cleanName = (formData.name || '').trim();
@@ -164,7 +209,13 @@ export default function ProductQuickAddModal({
     >
       <div
         className="card"
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="product-quick-add-title"
+        tabIndex={-1}
         style={{
+          position: 'relative',
           width: '100%',
           maxWidth: 520,
           background: 'var(--paper)',
@@ -190,7 +241,7 @@ export default function ProductQuickAddModal({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <PackagePlus size={18} color="var(--accent)" />
-            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--ink)' }}>
+            <h3 id="product-quick-add-title" style={{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--ink)' }}>
               Add Product / Service
             </h3>
           </div>
@@ -480,6 +531,10 @@ export default function ProductQuickAddModal({
         {/* Unsaved Changes Confirmation Dialog */}
         {showConfirmDiscard && (
           <div
+            ref={confirmRef}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="product-discard-title"
             style={{
               position: 'absolute',
               inset: 0,
@@ -495,7 +550,7 @@ export default function ProductQuickAddModal({
             }}
           >
             <AlertTriangle size={32} color="var(--warn-ink)" style={{ marginBottom: 10 }} />
-            <h4 style={{ margin: '0 0 6px 0', fontSize: 15, fontWeight: 600, color: 'var(--ink)' }}>
+            <h4 id="product-discard-title" style={{ margin: '0 0 6px 0', fontSize: 15, fontWeight: 600, color: 'var(--ink)' }}>
               Discard unsaved item details?
             </h4>
             <p style={{ margin: '0 0 16px 0', fontSize: 13, color: 'var(--stone)', maxWidth: 320 }}>

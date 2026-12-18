@@ -62,13 +62,19 @@ function generateGstr3B(options = {}) {
 
     // Multiplier for notes (+1 for normal/debit note, -1 for credit note)
     const multiplier = isCreditNote ? -1 : 1;
+    // The vouchers table has no party_kind column. Default credit notes to
+    // outward (sales returns) and debit notes to inward (purchase returns)
+    // unless a caller supplies an explicit side.
+    const noteSide = String(
+      v.party_kind || v.note_side || (isCreditNote ? 'RECEIVABLE' : 'PAYABLE')
+    ).toUpperCase();
 
     const supplyType = (v.supply_type || 'TAXABLE').toUpperCase();
     const pos = String(v.place_of_supply_code || v.place_of_supply || taxUnitStateCode).padStart(2, '0');
     const isInterState = pos !== String(taxUnitStateCode).padStart(2, '0');
 
     // --- Outward Supplies (Table 3.1) ---
-    if (isOutward || ((isCreditNote || isDebitNote) && v.party_kind === 'RECEIVABLE')) {
+    if (isOutward || ((isCreditNote || isDebitNote) && noteSide === 'RECEIVABLE')) {
       if (supplyType === 'NON_GST') {
         t31.e.txval = round2(t31.e.txval + multiplier * (v.sub_total || 0));
       } else if (supplyType === 'NIL_RATED' || supplyType === 'EXEMPTED') {
@@ -88,7 +94,7 @@ function generateGstr3B(options = {}) {
     }
 
     // --- Inward Supplies (Table 3.1(d) & Table 4 & Table 5) ---
-    if (isInward || ((isCreditNote || isDebitNote) && v.party_kind === 'PAYABLE')) {
+    if (isInward || ((isCreditNote || isDebitNote) && noteSide === 'PAYABLE')) {
       if (isRcm) {
         // Table 3.1(d) Inward supplies liable to reverse charge (liability)
         const rcmTax = v.rcm_tax_total || (v.cgst_total + v.sgst_total + v.igst_total);

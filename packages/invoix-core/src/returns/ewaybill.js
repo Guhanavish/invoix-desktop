@@ -29,20 +29,10 @@ function calculateValidityDuration(distanceKm, vehicleType = 'R') {
   const km = Math.max(1, Number(distanceKm) || 1);
   const isOdc = String(vehicleType).toUpperCase() === 'O';
 
-  if (isOdc) {
-    const days = Math.max(1, Math.ceil(km / 20));
-    return { days, hours: days * 24 };
-  }
-
-  if (km <= 50) return { days: 1, hours: 24 };
-  if (km <= 100) return { days: 2, hours: 48 };
-  if (km <= 150) return { days: 3, hours: 72 };
-  if (km <= 200) return { days: 4, hours: 96 };
-
-  const extraKm = km - 200;
-  const extraDays = Math.ceil(extraKm / 200);
-  const totalDays = 4 + extraDays;
-  return { days: totalDays, hours: totalDays * 24 };
+  // Rule 138(10): one day for every 200 km or part thereof (20 km for ODC).
+  const kmPerDay = isOdc ? 20 : 200;
+  const days = Math.max(1, Math.ceil(km / kmPerDay));
+  return { days, hours: days * 24, isOdc, kmPerDay };
 }
 
 /**

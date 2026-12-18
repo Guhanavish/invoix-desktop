@@ -8,6 +8,19 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="./src/styles/app.css" />
+    <script>
+      // Apply the theme before first paint: no light flash for dark users.
+      (function () {
+        try {
+          var saved = localStorage.getItem('themeMode');
+          var dark = saved === 'dark' || saved === 'light'
+            ? saved === 'dark'
+            : window.matchMedia('(prefers-color-scheme: dark)').matches;
+          document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+          document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+        } catch (e) {}
+      })();
+    </script>
     <style>
       body { margin: 0; }
       input, textarea, select, [contenteditable] { -webkit-user-select: text !important; user-select: text !important; }

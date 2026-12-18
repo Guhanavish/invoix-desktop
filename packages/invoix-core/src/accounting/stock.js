@@ -146,15 +146,18 @@ function recordStockMovement(db, {
     }
   }
 
-  // Get current balance from stock_ledger for this item + godown
-  const lastLedger = db.prepare(`
-    SELECT balance_qty, balance_value FROM stock_ledger
+  // Aggregate all movements: the last inserted row is only one batch's
+  // balance and is wrong for backdated entries.
+  const ledger = db.prepare(`
+    SELECT
+      COALESCE(SUM(in_qty - out_qty), 0) AS qty,
+      COALESCE(SUM(in_value - out_value), 0) AS val
+    FROM stock_ledger
     WHERE company_id = ? AND item_id = ? AND godown_id = ?
-    ORDER BY id DESC LIMIT 1
   `).get(companyId, itemId, godownId);
 
-  const curQty = lastLedger ? Number(lastLedger.balance_qty) || 0 : 0;
-  const curVal = lastLedger ? Number(lastLedger.balance_value) || 0 : 0;
+  const curQty = Number(ledger?.qty) || 0;
+  const curVal = Number(ledger?.val) || 0;
 
   const newQty = round2(curQty + inQty - outQty);
   let isNegative = false;
@@ -255,7 +258,8 @@ function postStockJournal(db, {
   }
 
   const date = voucherDate || clock.today();
-  const num = voucherNo || `SJ-${Date.now()}`;
+  const seq = (db.prepare('SELECT COUNT(*) AS n FROM vouchers WHERE voucher_no LIKE ?').get('SJ-%')?.n || 0) + 1;
+  const num = voucherNo || `SJ-${String(seq).padStart(6, '0')}`;
 
   const vt = db.prepare("SELECT id FROM voucher_types WHERE internal_key = 'STOCK_JOURNAL' AND company_id = ?").get(companyId);
   const voucherTypeId = vt ? vt.id : 13;

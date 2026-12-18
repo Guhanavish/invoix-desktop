@@ -1,28 +1,34 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Wallet, Plus, Search, Users, ArrowDownLeft, ArrowUpRight, Scale } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import FolioStrip from '../components/FolioStrip';
 import Modal from '../components/Modal';
 import Toast from '../components/Toast';
 import EmptyState from '../components/EmptyState';
+import { todayLocal } from '../lib/date';
 
 const formatCurrency = (val) =>
   new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val || 0);
 
 export default function Ledger() {
+  const [searchParams] = useSearchParams();
   const [entries, setEntries] = useState([]);
   const [balances, setBalances] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [selectedCustomer, setSelectedCustomer] = useState('');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [entriesError, setEntriesError] = useState('');
+  const [balancesError, setBalancesError] = useState('');
   const [entryForm, setEntryForm] = useState({
     customer_id: '',
-    entry_date: new Date().toISOString().slice(0, 10),
+    entry_date: todayLocal(),
     particulars: '',
     debit: '',
     credit: '',
@@ -36,24 +42,52 @@ export default function Ledger() {
   };
 
   const loadBalances = useCallback(async () => {
-    const data = await window.electronAPI?.getLedgerBalances(companyId);
-    setBalances(data || []);
+    try {
+      setBalancesError('');
+      const data = await window.electronAPI?.getLedgerBalances(companyId);
+      setBalances(data || []);
+    } catch (e) {
+      setBalances([]);
+      setBalancesError(e?.message || 'Failed to load ledger balances.');
+    }
   }, [companyId]);
 
   const loadEntries = useCallback(async () => {
-    const filters = { company_id: companyId };
-    if (selectedCustomer) filters.customer_id = selectedCustomer;
-    if (search) filters.search = search;
-    if (fromDate) filters.from = fromDate;
-    if (toDate) filters.to = toDate;
-    const data = await window.electronAPI?.getLedgerEntries(filters);
-    setEntries(data || []);
-  }, [companyId, selectedCustomer, search, fromDate, toDate]);
+    try {
+      setEntriesError('');
+      const filters = { company_id: companyId };
+      if (selectedCustomer) filters.customer_id = selectedCustomer;
+      if (debouncedSearch) filters.search = debouncedSearch;
+      if (fromDate) filters.from = fromDate;
+      if (toDate) filters.to = toDate;
+      const data = await window.electronAPI?.getLedgerEntries(filters);
+      setEntries(data || []);
+    } catch (e) {
+      setEntries([]);
+      setEntriesError(e?.message || 'Failed to load ledger entries.');
+    }
+  }, [companyId, selectedCustomer, debouncedSearch, fromDate, toDate]);
 
   const loadCustomers = useCallback(async () => {
-    const data = await window.electronAPI?.getCustomers();
-    setCustomers(data || []);
+    try {
+      const data = await window.electronAPI?.getCustomers();
+      setCustomers(data || []);
+    } catch (e) {
+      setCustomers([]);
+    }
   }, []);
+
+  // Debounce the free-text search: it used to hit the DB on every keystroke.
+  useEffect(() => {
+    const timeout = setTimeout(() => setDebouncedSearch(search), 350);
+    return () => clearTimeout(timeout);
+  }, [search]);
+
+  // Deep link from global search / command palette: /ledger?ledgerId=<customerId>
+  useEffect(() => {
+    const ledgerId = searchParams.get('ledgerId');
+    if (ledgerId) setSelectedCustomer(ledgerId);
+  }, [searchParams]);
 
   useEffect(() => {
     loadBalances();
@@ -66,12 +100,18 @@ export default function Ledger() {
 
   const handleAddEntry = async (event) => {
     event?.preventDefault();
+    const debit = Number(entryForm.debit || 0);
+    const credit = Number(entryForm.credit || 0);
     if (!entryForm.customer_id) {
       showToast('Select a customer', 'error');
       return;
     }
-    if (!entryForm.debit && !entryForm.credit) {
-      showToast('Enter a debit or credit amount', 'error');
+    if (debit < 0 || credit < 0) {
+      showToast('Debit and credit cannot be negative', 'error');
+      return;
+    }
+    if ((debit > 0) === (credit > 0)) {
+      showToast('Enter exactly one positive amount: a debit or a credit', 'error');
       return;
     }
     setSaving(true);
@@ -81,13 +121,13 @@ export default function Ledger() {
         customer_id: parseInt(entryForm.customer_id),
         entry_date: entryForm.entry_date,
         particulars: entryForm.particulars,
-        debit: parseFloat(entryForm.debit) || 0,
-        credit: parseFloat(entryForm.credit) || 0,
+        debit,
+        credit,
       });
       setDialogOpen(false);
       setEntryForm({
         customer_id: '',
-        entry_date: new Date().toISOString().slice(0, 10),
+        entry_date: todayLocal(),
         particulars: '',
         debit: '',
         credit: '',
@@ -102,12 +142,10 @@ export default function Ledger() {
     }
   };
 
-  const runningBalances = [];
-  let running = 0;
-  entries.forEach((entry) => {
-    running += entry.debit - entry.credit;
-    runningBalances.push(running);
-  });
+  // Only meaningful when a single party is selected: the backend stores a
+  // per-customer running balance on each entry. For the mixed view the column
+  // is dropped rather than showing a filter-dependent number.
+  const showBalanceColumn = Boolean(selectedCustomer);
 
   const hasFilters = search || selectedCustomer || fromDate || toDate;
 
@@ -158,7 +196,12 @@ export default function Ledger() {
         ]}
       />
 
-      {balances.length === 0 ? (
+      {balancesError ? (
+        <div className="alert alert-danger" role="alert">
+          <span>{balancesError}</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={loadBalances}>Retry</button>
+        </div>
+      ) : balances.length === 0 ? (
         <EmptyState
           icon={Wallet}
           title="No ledger balances yet"
@@ -259,18 +302,25 @@ export default function Ledger() {
                 <th>Particulars</th>
                 <th className="num">Debit (₹)</th>
                 <th className="num">Credit (₹)</th>
-                <th className="num">Balance (₹)</th>
+                {showBalanceColumn && <th className="num">Balance (₹)</th>}
               </tr>
             </thead>
             <tbody>
-              {entries.length === 0 ? (
+              {entriesError ? (
                 <tr>
-                  <td colSpan={6} className="tbl-empty">
+                  <td colSpan={showBalanceColumn ? 6 : 5} className="tbl-empty">
+                    <span className="text-danger">{entriesError}</span>{' '}
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={loadEntries}>Retry</button>
+                  </td>
+                </tr>
+              ) : entries.length === 0 ? (
+                <tr>
+                  <td colSpan={showBalanceColumn ? 6 : 5} className="tbl-empty">
                     {hasFilters ? 'No matching ledger entries.' : 'No ledger entries found.'}
                   </td>
                 </tr>
               ) : (
-                entries.map((entry, index) => (
+                entries.map((entry) => (
                   <tr key={entry.id}>
                     <td className="mono">{entry.entry_date}</td>
                     <td className="strong">{entry.customer_name}</td>
@@ -286,10 +336,16 @@ export default function Ledger() {
                     <td className={`num mono ${entry.credit > 0 ? 'text-success strong' : ''}`}>
                       {entry.credit > 0 ? formatCurrency(entry.credit) : '—'}
                     </td>
-                    <td className={`num mono strong ${runningBalances[index] >= 0 ? 'text-success' : 'text-danger'}`}>
-                      {runningBalances[index] >= 0 ? 'Dr ' : 'Cr '}
-                      {formatCurrency(Math.abs(runningBalances[index]))}
-                    </td>
+                    {showBalanceColumn && (
+                      <td className={`num mono strong ${Number(entry.balance) >= 0 ? 'text-success' : 'text-danger'}`}>
+                        {entry.balance === undefined || entry.balance === null
+                          ? '—'
+                          : <>
+                              {Number(entry.balance) >= 0 ? 'Dr ' : 'Cr '}
+                              {formatCurrency(Math.abs(Number(entry.balance)))}
+                            </>}
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
@@ -355,9 +411,10 @@ export default function Ledger() {
               id="ledger-debit"
               className="input mono"
               type="number"
+              min="0"
               step="any"
               value={entryForm.debit}
-              onChange={(e) => setEntryForm({ ...entryForm, debit: e.target.value })}
+              onChange={(e) => setEntryForm({ ...entryForm, debit: e.target.value, credit: e.target.value ? '' : entryForm.credit })}
             />
           </div>
           <div className="field">
@@ -366,9 +423,10 @@ export default function Ledger() {
               id="ledger-credit"
               className="input mono"
               type="number"
+              min="0"
               step="any"
               value={entryForm.credit}
-              onChange={(e) => setEntryForm({ ...entryForm, credit: e.target.value })}
+              onChange={(e) => setEntryForm({ ...entryForm, credit: e.target.value, debit: e.target.value ? '' : entryForm.debit })}
             />
           </div>
         </form>

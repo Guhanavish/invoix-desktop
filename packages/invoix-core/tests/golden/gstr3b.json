@@ -3,10 +3,10 @@
   "data": {
     "table_3_1": {
       "a": {
-        "txval": 20250,
-        "iamt": 1960,
-        "camt": 267.5,
-        "samt": 267.5,
+        "txval": 18800,
+        "iamt": 1897.5,
+        "camt": 249.5,
+        "samt": 249.5,
         "csamt": 60
       },
       "b": {
@@ -104,9 +104,9 @@
     },
     "table_6_1": {
       "tax_payable": {
-        "iamt": 1960,
-        "camt": 267.5,
-        "samt": 267.5,
+        "iamt": 1897.5,
+        "camt": 249.5,
+        "samt": 249.5,
         "csamt": 60
       },
       "net_itc_claimed": {

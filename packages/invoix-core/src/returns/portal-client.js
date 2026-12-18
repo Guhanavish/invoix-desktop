@@ -3,6 +3,37 @@
 const clock = require('../util/clock');
 const { recordStatutoryPortalCall } = require('./ewaybill');
 
+/** Longest request/response body persisted to the statutory call log. */
+const MAX_LOGGED_BODY_CHARS = 4000;
+
+/** Field names whose values must never reach the audit log. */
+const SENSITIVE_FIELD_RE = /(pass(word)?|app.?key|auth.?token|access.?token|refresh.?token|token|secret|api.?key|authorization|session.?key)/i;
+
+/** Returns a deep copy with sensitive field values replaced by [REDACTED]. */
+function redactSensitive(value) {
+  if (Array.isArray(value)) return value.map(redactSensitive);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, val] of Object.entries(value)) {
+      out[key] = SENSITIVE_FIELD_RE.test(key) ? '[REDACTED]' : redactSensitive(val);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Caps a logged body so one huge payload cannot bloat the audit table. */
+function truncateForLog(text, max = MAX_LOGGED_BODY_CHARS) {
+  const str = String(text == null ? '' : text);
+  if (str.length <= max) return str;
+  return `${str.slice(0, max)}…[truncated ${str.length - max} chars]`;
+}
+
+/** True for the authentication endpoint, whose body must never be persisted. */
+function isAuthPath(path) {
+  return /\/auth\/?$/i.test(String(path || '').split('?')[0]);
+}
+
 /**
  * StatutoryPortalClient
  * Official NIC E-Invoice & E-Way Bill System integration client.
@@ -277,11 +308,16 @@ class StatutoryPortalClient {
     while (attempt < maxAttempts) {
       attempt++;
       const startTime = Date.now();
+      // Auth request bodies carry the portal password and app key: they are
+      // never persisted. Every other body is redacted and truncated first.
+      const loggedRequestBody = body && !isAuthPath(path)
+        ? truncateForLog(JSON.stringify(redactSensitive(body)))
+        : '';
       const callLog = {
         direction: 'OUT',
         method,
         url,
-        request_body: body ? JSON.stringify(body) : '',
+        request_body: loggedRequestBody,
         response_body: '',
         http_status: 0,
         duration_ms: 0,
@@ -321,7 +357,7 @@ class StatutoryPortalClient {
 
         callLog.http_status = httpStatus;
         callLog.duration_ms = Date.now() - startTime;
-        callLog.response_body = JSON.stringify(responseJson);
+        callLog.response_body = truncateForLog(JSON.stringify(redactSensitive(responseJson)));
         this.portalCalls.push(callLog);
 
         if (this.db) {

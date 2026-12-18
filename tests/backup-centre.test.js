@@ -93,26 +93,24 @@ test('Backup and Recovery Centre (§Feature F)', async (t) => {
     );
   });
 
-  await t.test('safety copies pruning keeps maximum 3 pre-restore copies', () => {
-    // Simulate safety copies
-    for (let i = 1; i <= 5; i++) {
-      const fileName = path.join(tmpDir, `pre-restore-2026-03-0${i}T10-00-00.db.enc`);
-      fs.writeFileSync(fileName, Buffer.alloc(100, i));
+  await t.test('safety copies pruning keeps maximum 3 pre-restore copies', async () => {
+    const previousUserData = process.env.INVOIX_USER_DATA;
+    process.env.INVOIX_USER_DATA = tmpDir;
+    try {
+      const database = require('../src/main/database');
+      // Create real safety-copy filenames and call the production pruner.
+      for (let i = 1; i <= 5; i++) {
+        const fileName = path.join(tmpDir, `pre-restore-2026-03-0${i}T10-00-00.db.enc`);
+        fs.writeFileSync(fileName, Buffer.alloc(100, i));
+        fs.utimesSync(fileName, new Date(2026, 2, i), new Date(2026, 2, i));
+      }
+
+      assert.equal(database.listSafetyCopies().length, 5);
+      database.pruneSafetyCopies(3);
+      assert.equal(database.listSafetyCopies().length, 3);
+    } finally {
+      if (previousUserData === undefined) delete process.env.INVOIX_USER_DATA;
+      else process.env.INVOIX_USER_DATA = previousUserData;
     }
-
-    const filesBefore = fs.readdirSync(tmpDir).filter((n) => /^pre-restore-.*\.db\.enc$/.test(n));
-    assert.equal(filesBefore.length, 5);
-
-    // Prune logic: sort by mtime desc, slice keep
-    const copies = filesBefore
-      .map((name) => ({ file: path.join(tmpDir, name), mtime: fs.statSync(path.join(tmpDir, name)).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime);
-
-    for (const old of copies.slice(3)) {
-      fs.unlinkSync(old.file);
-    }
-
-    const filesAfter = fs.readdirSync(tmpDir).filter((n) => /^pre-restore-.*\.db\.enc$/.test(n));
-    assert.equal(filesAfter.length, 3);
   });
 });

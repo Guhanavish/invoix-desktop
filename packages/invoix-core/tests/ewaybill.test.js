@@ -20,40 +20,41 @@ test('E-Way Bill & E-Invoice Portal Integration', async (t) => {
     assert.equal(local.validityDays, 1);
     assert.equal(local.requiresPartB, false);
 
-    // Short haul: 90 km (2 days)
+    // Rule 138(10): one day per 200 km or part thereof.
     const short = computeAatoDistanceBand(90);
     assert.equal(short.band, 'SHORT');
-    assert.equal(short.validityDays, 2);
+    assert.equal(short.validityDays, 1);
+    assert.equal(short.kmPerDay, 200);
     assert.equal(short.requiresPartB, true);
 
-    // Medium haul: 350 km (5 days)
     const medium = computeAatoDistanceBand(350);
     assert.equal(medium.band, 'MEDIUM');
-    assert.equal(medium.validityDays, 5);
+    assert.equal(medium.validityDays, 2);
 
-    // Long haul: 1200 km (9 days)
     const longHaul = computeAatoDistanceBand(1200);
     assert.equal(longHaul.band, 'LONG');
-    assert.equal(longHaul.validityDays, 9);
+    assert.equal(longHaul.validityDays, 6);
   });
 
   await t.test('the validity window matches the rule for the distance', () => {
-    // Regular cargo: 1 day per 50 km up to 200 km, then 1 day per 200 km
+    // Regular cargo: 1 day per 200 km or part thereof.
     const r1 = calculateValidityDuration(50, 'R');
     assert.equal(r1.days, 1);
     assert.equal(r1.hours, 24);
+    assert.equal(r1.kmPerDay, 200);
+    assert.equal(r1.isOdc, false);
 
     const r2 = calculateValidityDuration(90, 'R');
-    assert.equal(r2.days, 2);
-    assert.equal(r2.hours, 48);
+    assert.equal(r2.days, 1);
+    assert.equal(r2.hours, 24);
 
     const r3 = calculateValidityDuration(180, 'R');
-    assert.equal(r3.days, 4);
-    assert.equal(r3.hours, 96);
+    assert.equal(r3.days, 1);
+    assert.equal(r3.hours, 24);
 
     const r4 = calculateValidityDuration(350, 'R');
-    assert.equal(r4.days, 5);
-    assert.equal(r4.hours, 120);
+    assert.equal(r4.days, 2);
+    assert.equal(r4.hours, 48);
 
     // Over Dimensional Cargo (ODC): 1 day per 20 km (or part thereof)
     const odc1 = calculateValidityDuration(18, 'O');
@@ -160,7 +161,7 @@ test('E-Way Bill & E-Invoice Portal Integration', async (t) => {
     assert.equal(payload.partA.docNo, 'INV-2026-099');
     assert.equal(payload.partA.fromGstin, '27AABCU9603R1ZN');
     assert.equal(payload.partB.vehicleNo, 'MH12AB1234');
-    assert.equal(payload.estimatedValidity.days, 5);
+    assert.equal(payload.estimatedValidity.days, 2);
     assert.equal(payload.distanceBand.band, 'MEDIUM');
   });
 });

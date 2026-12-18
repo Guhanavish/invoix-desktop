@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 
 export function usePrefersReducedMotion() {
   const [reduced, setReduced] = useState(false);
@@ -116,8 +116,20 @@ export function Skeleton({ rows = 4 }) {
   );
 }
 export function Select({ children, ...props }) { return <select className="select" {...props}>{children}</select>; }
-export function Field({ label, children }) {
-  return <div className="field"><label>{label}</label>{children}</div>;
+export function Field({ label, children, hint, error }) {
+  const id = useId();
+  // Associate the label with the control: without htmlFor/id, clicking the
+  // label does nothing and screen readers announce the input unnamed.
+  const control = React.isValidElement(children)
+    ? React.cloneElement(children, { id: children.props.id || id })
+    : children;
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {control}
+      {error ? <span className="field-error" role="alert">{error}</span> : hint ? <span className="field-hint">{hint}</span> : null}
+    </div>
+  );
 }
 export function Empty({ icon, title, sub }) {
   return <div style={{ textAlign: 'center', padding: 40, color: 'var(--stone)' }}><div style={{ width: 48, height: 48, borderRadius: 12, background: 'var(--paper-2)', border: '1px solid var(--line)', display: 'grid', placeItems: 'center', margin: '0 auto 12px', color: 'var(--stone-light)' }}>{icon}</div><div style={{ fontFamily: 'var(--font-display)', fontWeight: 600 }}>{title}</div><div style={{ fontSize: 13, marginTop: 4, color: 'var(--stone-light)' }}>{sub}</div></div>;

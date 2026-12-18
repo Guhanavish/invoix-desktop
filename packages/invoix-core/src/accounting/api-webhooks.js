@@ -176,6 +176,31 @@ function createWebhookEndpoint(db, {
 }
 
 /**
+ * Deletes a webhook endpoint (and its queued deliveries) for a company.
+ * Company-scoped so one tenant can never delete another's endpoint.
+ */
+function deleteWebhookEndpoint(db, webhookId, companyId) {
+  const id = Number(webhookId);
+  const cid = Number(companyId);
+  if (!id || !cid) {
+    throw new Error('webhookId and companyId are required to delete a webhook endpoint');
+  }
+  const existing = db.prepare(
+    'SELECT id FROM webhook_endpoints WHERE id = ? AND company_id = ?'
+  ).get(id, cid);
+  if (!existing) {
+    throw new Error(`Webhook endpoint #${id} not found for company ${cid}`);
+  }
+  try {
+    db.prepare('DELETE FROM webhook_deliveries WHERE endpoint_id = ?').run(id);
+  } catch (e) {
+    // Older schemas may not have the deliveries table.
+  }
+  db.prepare('DELETE FROM webhook_endpoints WHERE id = ? AND company_id = ?').run(id, cid);
+  return { id, company_id: cid, deleted: true };
+}
+
+/**
  * Signs a webhook payload using HMAC-SHA256.
  * Header format: sha256=<hex>
  *
@@ -288,6 +313,7 @@ module.exports = {
   revokeApiKey,
   listApiKeys,
   createWebhookEndpoint,
+  deleteWebhookEndpoint,
   signWebhookPayload,
   verifyWebhookSignature,
   queueWebhook,

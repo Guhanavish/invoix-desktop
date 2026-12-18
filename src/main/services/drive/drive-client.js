@@ -13,6 +13,7 @@ const {
   mapDriveError,
   isSnapshotFile,
   isProposalFile,
+  isCatalogFile,
 } = require('./drive-logic');
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
@@ -23,8 +24,47 @@ const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 45 * 1000;
 const RETRY_DELAYS_MS = [500, 1500];
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms, signal) {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(cancelError());
+      return;
+    }
+    let timer = null;
+    const onAbort = () => {
+      if (timer) clearTimeout(timer);
+      reject(cancelError());
+    };
+    timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function cancelError() {
+  const err = new Error('Google Drive operation cancelled.');
+  err.code = 'E_DRIVE_CANCELLED';
+  return err;
+}
+
+function throwIfCancelled(signal) {
+  if (signal && signal.aborted) throw cancelError();
+}
+
+/** Combine the per-request timeout with an optional caller-provided signal. */
+function requestSignal(signal) {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  if (!signal) return timeout;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([timeout, signal]);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted) controller.abort();
+  else signal.addEventListener('abort', abort, { once: true });
+  timeout.addEventListener('abort', abort, { once: true });
+  return controller.signal;
 }
 
 function escapeQueryValue(value) {
@@ -51,10 +91,11 @@ class DriveClient {
     this.fetchImpl = fetchImpl || fetch;
   }
 
-  async request(url, { method = 'GET', body, headers = {}, allowAuthRetry = true } = {}) {
+  async request(url, { method = 'GET', body, headers = {}, allowAuthRetry = true, signal = null } = {}) {
     let lastError = null;
 
     for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+      throwIfCancelled(signal);
       let token;
       try {
         token = await this.getAccessToken(false);
@@ -72,15 +113,17 @@ class DriveClient {
             ...headers,
           },
           body,
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          signal: requestSignal(signal),
         });
       } catch (err) {
+        // A caller cancel is never retried; a request timeout still is.
+        if (signal && signal.aborted) throw cancelError();
         lastError = driveError(
           'E_DRIVE_NETWORK',
           'Could not reach Google Drive. Check your internet connection.'
         );
         if (attempt < RETRY_DELAYS_MS.length) {
-          await sleep(RETRY_DELAYS_MS[attempt]);
+          await sleep(RETRY_DELAYS_MS[attempt], signal);
           continue;
         }
         throw lastError;
@@ -91,7 +134,7 @@ class DriveClient {
         try {
           const fresh = await this.getAccessToken(true);
           if (fresh) {
-            return this.request(url, { method, body, headers, allowAuthRetry: false });
+            return this.request(url, { method, body, headers, allowAuthRetry: false, signal });
           }
         } catch (err) {
           throw err;
@@ -121,7 +164,7 @@ class DriveClient {
         response.status === 504;
       if (retryable && attempt < RETRY_DELAYS_MS.length) {
         lastError = mapDriveError(response.status, payload, 'Google Drive is busy.');
-        await sleep(RETRY_DELAYS_MS[attempt]);
+        await sleep(RETRY_DELAYS_MS[attempt], signal);
         continue;
       }
 
@@ -143,7 +186,13 @@ class DriveClient {
       )}&pageSize=10&spaces=drive`
     );
     const found = (byApp && byApp.files) || [];
-    if (found.length > 0) return found[0];
+    if (found.length > 1) {
+      throw driveError(
+        'E_DRIVE_AMBIGUOUS_FOLDER',
+        'Multiple Invoix Backups folders exist in Google Drive. Keep one folder and retry.'
+      );
+    }
+    if (found.length === 1) return found[0];
 
     const byName = await this.request(
       `${DRIVE_API}/files?q=${encodeURIComponent(
@@ -151,7 +200,13 @@ class DriveClient {
       )}&fields=${encodeURIComponent(`files(${FILE_FIELDS})`)}&pageSize=10&spaces=drive`
     );
     const named = (byName && byName.files) || [];
-    if (named.length > 0) return named[0];
+    if (named.length > 1) {
+      throw driveError(
+        'E_DRIVE_AMBIGUOUS_FOLDER',
+        'Multiple Invoix Backups folders exist in Google Drive. Keep one folder and retry.'
+      );
+    }
+    if (named.length === 1) return named[0];
 
     return this.request(`${DRIVE_API}/files?fields=${encodeURIComponent(FILE_FIELDS)}`, {
       method: 'POST',
@@ -187,6 +242,13 @@ class DriveClient {
       pages += 1;
     } while (pageToken && pages < 10);
 
+    if (pageToken) {
+      throw driveError(
+        'E_DRIVE_INCOMPLETE_LISTING',
+        'Google Drive returned more files than could be listed safely in one pass. Retry after archiving old files.'
+      );
+    }
+
     return files;
   }
 
@@ -196,7 +258,7 @@ class DriveClient {
     return files.filter(isSnapshotFile);
   }
 
-  async uploadSnapshot({ folderId, name, buffer, appProperties }) {
+  async uploadSnapshot({ folderId, name, buffer, appProperties, signal = null }) {
     if (!folderId) throw driveError('E_DRIVE_NOT_CONFIGURED', 'The Drive backup folder is missing.');
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
       throw driveError('E_BACKUP_EMPTY', 'There is no backup data to upload.');
@@ -216,15 +278,16 @@ class DriveClient {
         method: 'POST',
         headers: { 'Content-Type': contentType },
         body,
+        signal,
       }
     );
   }
 
-  async uploadKeyFile({ folderId, name, buffer, appProperties }) {
-    return this.uploadJsonFile({ folderId, name, buffer, appProperties });
+  async uploadKeyFile({ folderId, name, buffer, appProperties, signal = null }) {
+    return this.uploadJsonFile({ folderId, name, buffer, appProperties, signal });
   }
 
-  async uploadJsonFile({ folderId, name, buffer, appProperties }) {
+  async uploadJsonFile({ folderId, name, buffer, appProperties, signal = null }) {
     if (!folderId) throw driveError('E_DRIVE_NOT_CONFIGURED', 'The Drive backup folder is missing.');
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
       throw driveError('E_KEY_FILE_FORMAT', 'There is no sync-key data to upload.');
@@ -244,6 +307,7 @@ class DriveClient {
         method: 'POST',
         headers: { 'Content-Type': contentType },
         body,
+        signal,
       }
     );
   }
@@ -288,8 +352,78 @@ class DriveClient {
     return files.filter(isProposalFile);
   }
 
+  /** List encrypted catalog files in the folder. */
+  async listCatalogs(folderId) {
+    const files = await this.listFolderFiles(folderId);
+    return files.filter(isCatalogFile);
+  }
+
+  /** Fetch verified Drive metadata for a single file (used for post-upload readback check). */
+  async getFileMetadata(fileId, { signal = null } = {}) {
+    if (!fileId) throw driveError('E_DRIVE_NOT_FOUND', 'The file was not found in Google Drive.');
+    return this.request(
+      `${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(FILE_FIELDS)}`,
+      { signal }
+    );
+  }
+
+  /** Upload or update the encrypted binary catalog with optional revision metadata. */
+  async uploadCatalog({ folderId, name, buffer, appProperties = {}, signal = null }) {
+    if (!folderId) throw driveError('E_DRIVE_NOT_CONFIGURED', 'The Drive backup folder is missing.');
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw driveError('E_CATALOG_FORMAT', 'There is no catalog data to upload.');
+    }
+    const metadata = {
+      name,
+      parents: [folderId],
+      mimeType: 'application/octet-stream',
+      appProperties,
+    };
+    const { body, contentType } = buildMultipartBody(metadata, buffer);
+    return this.request(
+      `${DRIVE_UPLOAD_API}/files?uploadType=multipart&fields=${encodeURIComponent(FILE_FIELDS)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': contentType },
+        body,
+        signal,
+      }
+    );
+  }
+
+  async updateCatalogFile({ fileId, name, buffer, appProperties = {}, expectedRevisionId = null, signal = null }) {
+    if (!fileId) throw driveError('E_DRIVE_NOT_FOUND', 'The catalog file was not found in Google Drive.');
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw driveError('E_CATALOG_FORMAT', 'There is no catalog data to upload.');
+    }
+    const headers = { 'Content-Type': 'application/octet-stream' };
+    if (expectedRevisionId) {
+      headers['If-Match'] = String(expectedRevisionId);
+    }
+    const updated = await this.request(
+      `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(fileId)}?uploadType=media&fields=${encodeURIComponent(FILE_FIELDS)}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: buffer,
+        signal,
+      }
+    );
+    if (name || appProperties) {
+      // The content is already stored; a cancelled rename leaves a valid file
+      // with stale metadata, which is preferable to reporting a false failure.
+      if (signal && signal.aborted) return updated;
+      try {
+        return await this.renameFile(fileId, name || updated.name, appProperties);
+      } catch (_) {
+        return updated;
+      }
+    }
+    return updated;
+  }
+
   /** Upload an encrypted proposal envelope to Drive. */
-  async uploadProposal({ folderId, name, buffer, appProperties = {} }) {
+  async uploadProposal({ folderId, name, buffer, appProperties = {}, signal = null }) {
     if (!folderId) throw driveError('E_DRIVE_NOT_CONFIGURED', 'The Drive backup folder is missing.');
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
       throw driveError('E_BACKUP_EMPTY', 'There is no proposal data to upload.');
@@ -314,6 +448,7 @@ class DriveClient {
         method: 'POST',
         headers: { 'Content-Type': contentType },
         body,
+        signal,
       }
     );
   }
@@ -345,8 +480,9 @@ class DriveClient {
   }
 
   /** Raw request used for binary downloads. */
-  async requestRaw(url, { method = 'GET', headers = {}, allowAuthRetry = true } = {}) {
+  async requestRaw(url, { method = 'GET', headers = {}, allowAuthRetry = true, signal = null } = {}) {
     for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+      throwIfCancelled(signal);
       const token = await this.getAccessToken(attempt > 0 && allowAuthRetry);
       if (!token) throw driveError('E_DRIVE_NOT_CONNECTED', 'Connect Google Drive first.');
 
@@ -355,11 +491,12 @@ class DriveClient {
         response = await this.fetchImpl(url, {
           method,
           headers: { Authorization: `Bearer ${token}`, ...headers },
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          signal: requestSignal(signal),
         });
       } catch (err) {
+        if (signal && signal.aborted) throw cancelError();
         if (attempt < RETRY_DELAYS_MS.length) {
-          await sleep(RETRY_DELAYS_MS[attempt]);
+          await sleep(RETRY_DELAYS_MS[attempt], signal);
           continue;
         }
         throw driveError('E_DRIVE_NETWORK', 'Could not reach Google Drive. Check your internet connection.');
@@ -367,7 +504,7 @@ class DriveClient {
 
       if (response.status === 401 && allowAuthRetry) {
         await this.getAccessToken(true);
-        return this.requestRaw(url, { method, headers, allowAuthRetry: false });
+        return this.requestRaw(url, { method, headers, allowAuthRetry: false, signal });
       }
       if (response.ok) return response;
 
@@ -380,7 +517,7 @@ class DriveClient {
       }
       const retryable = response.status === 429 || response.status >= 500;
       if (retryable && attempt < RETRY_DELAYS_MS.length) {
-        await sleep(RETRY_DELAYS_MS[attempt]);
+        await sleep(RETRY_DELAYS_MS[attempt], signal);
         continue;
       }
       throw mapDriveError(response.status, payload);

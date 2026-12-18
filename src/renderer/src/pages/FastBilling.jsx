@@ -5,6 +5,10 @@ import {
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import ThermalReceipt from '../components/ThermalReceipt';
+import ConfirmDialog from '../components/ConfirmDialog';
+import { todayLocal } from '../lib/date';
+
+const DRAFT_KEY = 'fastBillingDraft';
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -14,30 +18,71 @@ function fmt(n) {
   return Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function readOperatorName() {
+  try {
+    const raw = localStorage.getItem('eip_user');
+    if (raw) {
+      const user = JSON.parse(raw);
+      return user?.name || user?.email || '';
+    }
+  } catch { /* ignore malformed local state */ }
+  return '';
+}
+
+function readDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Exact barcode/name/HSN hit first, then prefix, then substring matches. */
+function findProductMatches(products, rawQuery) {
+  const query = String(rawQuery || '').toLowerCase().trim();
+  if (!query) return [];
+  const fields = (product) => [product.barcode, product.name, product.hsn_code]
+    .filter(Boolean)
+    .map((value) => String(value).toLowerCase());
+  const exact = products.filter((product) => fields(product).some((value) => value === query));
+  if (exact.length) return exact;
+  const prefix = products.filter((product) => fields(product).some((value) => value.startsWith(query)));
+  if (prefix.length) return prefix;
+  return products.filter((product) => fields(product).some((value) => value.includes(query)));
+}
+
 export default function FastBilling() {
+  const [restoredDraft] = useState(readDraft);
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [company, setCompany] = useState(null);
+  const [mastersLoading, setMastersLoading] = useState(true);
   const companyId = Number(localStorage.getItem('activeCompanyId')) || 1;
   const [quote, setQuote] = useState(null);
   const [quoteVersion, setQuoteVersion] = useState(0);
-  const submissionId = useRef('');
+  const [submissionId, setSubmissionId] = useState(restoredDraft?.submissionId || '');
   const settling = useRef(false);
-  const [cart, setCart] = useState([]);
+  const [cart, setCart] = useState(() => (Array.isArray(restoredDraft?.cart) ? restoredDraft.cart : []));
   const [barcodeQuery, setBarcodeQuery] = useState('');
-  const [selectedCustomerId, setSelectedCustomerId] = useState('');
-  const [customerName, setCustomerName] = useState('Counter Customer');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [customerGstin, setCustomerGstin] = useState('');
-  const [paymentMode, setPaymentMode] = useState('Cash');
+  const [barcodeMatches, setBarcodeMatches] = useState([]);
+  const [barcodeQueryEcho, setBarcodeQueryEcho] = useState('');
+  const [selectedCustomerId, setSelectedCustomerId] = useState(restoredDraft?.selectedCustomerId || '');
+  const [customerName, setCustomerName] = useState(restoredDraft?.customerName || 'Counter Customer');
+  const [customerPhone, setCustomerPhone] = useState(restoredDraft?.customerPhone || '');
+  const [customerGstin, setCustomerGstin] = useState(restoredDraft?.customerGstin || '');
+  const [paymentMode, setPaymentMode] = useState(restoredDraft?.paymentMode || 'Cash');
   const [tenderedAmount, setTenderedAmount] = useState('');
-  const [overallDiscount, setOverallDiscount] = useState(0);
+  const [overallDiscount, setOverallDiscount] = useState(() => Number(restoredDraft?.overallDiscount) || 0);
   const [showQuickCreate, setShowQuickCreate] = useState(false);
   const [unknownBarcode, setUnknownBarcode] = useState('');
   const [newProdName, setNewProdName] = useState('');
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdGst, setNewProdGst] = useState('18');
   const [newProdHsn, setNewProdHsn] = useState('');
+  const [quickCreateError, setQuickCreateError] = useState('');
+  const [creatingProduct, setCreatingProduct] = useState(false);
+  const [clearConfirm, setClearConfirm] = useState(false);
   const [receiptInvoice, setReceiptInvoice] = useState(null);
   const [receiptPaymentInfo, setReceiptPaymentInfo] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -64,18 +109,42 @@ export default function FastBilling() {
         if (custs) setCustomers(custs);
       } catch (err) {
         if (active) setSaveError('Could not load the product catalogue. Reopen Fast Billing to try again.');
+      } finally {
+        if (active) setMastersLoading(false);
       }
     };
     loadMasters();
     return () => { active = false; };
   }, [companyId]);
 
-  // Autofocus scanner input
+  // Persist the in-progress sale so leaving the page does not lose it.
   useEffect(() => {
-    if (barcodeInputRef.current) {
-      barcodeInputRef.current.focus();
-    }
-  }, [showQuickCreate, receiptInvoice]);
+    try {
+      if (!cart.length) {
+        localStorage.removeItem(DRAFT_KEY);
+        return;
+      }
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({
+        cart,
+        submissionId,
+        selectedCustomerId,
+        customerName,
+        customerPhone,
+        customerGstin,
+        paymentMode,
+        overallDiscount,
+        savedAt: new Date().toISOString(),
+      }));
+    } catch { /* storage full or unavailable: billing still works */ }
+  }, [cart, submissionId, selectedCustomerId, customerName, customerPhone, customerGstin, paymentMode, overallDiscount]);
+
+  const dialogOpen = showQuickCreate || showShortcuts || Boolean(receiptInvoice) || clearConfirm;
+
+  // Autofocus the scanner only while no dialog owns the screen.
+  useEffect(() => {
+    if (dialogOpen) return;
+    barcodeInputRef.current?.focus();
+  }, [dialogOpen]);
 
   // Global scanner detection (scanner emits keys < 50ms apart followed by Enter)
   useEffect(() => {
@@ -83,6 +152,16 @@ export default function FastBilling() {
       // Don't intercept if typing in a modal or input other than barcodeInput
       const activeEl = document.activeElement;
       const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+
+      // While any dialog is open only its own dismissal keys apply; POS
+      // shortcuts must not steal focus or settle a sale behind it.
+      if (dialogOpen || settling.current) {
+        if (e.key === 'Escape') {
+          if (showQuickCreate) setShowQuickCreate(false);
+          else if (showShortcuts) setShowShortcuts(false);
+        }
+        return;
+      }
 
       // Function keys
       if (e.key === 'F2') {
@@ -111,17 +190,10 @@ export default function FastBilling() {
         return;
       }
       if (e.key === 'Escape') {
-        if (showQuickCreate) {
-          setShowQuickCreate(false);
-        } else if (showShortcuts) {
-          setShowShortcuts(false);
-        } else if (receiptInvoice) {
-          setReceiptInvoice(null);
-        }
         return;
       }
 
-      if (isInput || showQuickCreate || showShortcuts || receiptInvoice || settling.current) return;
+      if (isInput) return;
       // Barcode scanner listener
       const now = Date.now();
       const elapsed = now - lastKeyTimeRef.current;
@@ -149,24 +221,31 @@ export default function FastBilling() {
 
   const handleBarcodeScanned = (code) => {
     if (!code) return;
-    const query = code.toLowerCase().trim();
-    // Look up by barcode, then SKU/name
-    const found = products.find(
-      (p) => (p.barcode && p.barcode.toLowerCase() === query) ||
-             (p.name && p.name.toLowerCase() === query) ||
-             (p.hsn_code && p.hsn_code.toLowerCase() === query)
-    );
-
-    if (found) {
-      addProductToCart(found);
-    } else {
-      setUnknownBarcode(code);
-      setNewProdName(code);
-      setNewProdPrice('');
-      setNewProdGst('18');
-      setNewProdHsn('');
-      setShowQuickCreate(true);
+    if (mastersLoading) {
+      setSaveError('The product catalogue is still loading. Try again in a moment.');
+      return;
     }
+    const matches = findProductMatches(products, code);
+    if (matches.length === 1) {
+      addProductToCart(matches[0]);
+      setBarcodeMatches([]);
+      return;
+    }
+    if (matches.length > 1) {
+      // Several plausible items: let the operator pick instead of guessing
+      // or offering to create a duplicate.
+      setBarcodeMatches(matches);
+      setBarcodeQueryEcho(code);
+      return;
+    }
+    setBarcodeMatches([]);
+    setUnknownBarcode(code);
+    setNewProdName(code);
+    setNewProdPrice('');
+    setNewProdGst('18');
+    setNewProdHsn('');
+    setQuickCreateError('');
+    setShowQuickCreate(true);
   };
 
   const handleBarcodeFormSubmit = (e) => {
@@ -200,16 +279,32 @@ export default function FastBilling() {
 
   const clearCart = () => {
     setCart([]);
-    submissionId.current = '';
+    setSubmissionId('');
     setOverallDiscount(0);
     setTenderedAmount('');
     setSaveError('');
+    setBarcodeMatches([]);
+    try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+  };
+
+  const requestClearCart = () => {
+    if (!cart.length) {
+      clearCart();
+      return;
+    }
+    setClearConfirm(true);
   };
 
   const handleCreateUnknownProduct = async (e) => {
     e.preventDefault();
-    if (!newProdName.trim() || !newProdPrice) return;
+    if (creatingProduct) return;
+    if (!newProdName.trim() || !newProdPrice) {
+      setQuickCreateError('Enter a product name and a price.');
+      return;
+    }
 
+    setCreatingProduct(true);
+    setQuickCreateError('');
     try {
       const created = await window.electronAPI?.createProduct?.({
         name: newProdName.trim(),
@@ -219,21 +314,25 @@ export default function FastBilling() {
         hsn_code: newProdHsn.trim(),
         unit: 'Nos',
         barcode: unknownBarcode.trim(),
-        stock_quantity: 100,
+        // Opening stock is a deliberate inventory decision, not a side
+        // effect of billing at the counter.
+        stock_quantity: 0,
       });
 
-      if (created) {
-        setProducts((prev) => [...prev, created]);
-        addProductToCart(created);
-      }
+      if (!created?.id) throw new Error('The product could not be created.');
+      setProducts((prev) => [...prev, created]);
+      addProductToCart(created);
       setShowQuickCreate(false);
       setUnknownBarcode('');
     } catch (err) {
-      console.error('Failed creating quick product:', err);
+      // Keep the dialog open with the typed values so the operator can fix it.
+      setQuickCreateError(err?.message || 'Failed to create the product.');
+    } finally {
+      setCreatingProduct(false);
     }
   };
 
-  const today = new Date().toLocaleDateString('en-CA');
+  const today = todayLocal();
   const supplyState = company?.state_code || '';
   const quoteRequest = React.useMemo(() => ({
     company_id: companyId, invoice_date: today, place_of_supply: supplyState, items: cart,
@@ -248,13 +347,24 @@ export default function FastBilling() {
   }, [quoteRequest, quoteVersion, company, cart.length]);
   const prices = quote?.request === quoteRequest ? quote.result : null;
   const quoteError = quote?.request === quoteRequest ? quote.error : '';
-  const subTotal = prices?.subTotal || 0;
-  const taxTotal = prices ? prices.cgstTotal + prices.sgstTotal + prices.igstTotal + prices.cessTotal : 0;
+  const lastGoodPrices = useRef(null);
+  useEffect(() => {
+    if (prices) lastGoodPrices.current = prices;
+  }, [prices]);
+  // Keep the previous totals on screen (flagged as updating) instead of
+  // flashing ₹0.00 on every cart change while the new quote is in flight.
+  const shownPrices = prices || (!quoteError && cart.length ? lastGoodPrices.current : null);
+  const isRecalculating = cart.length > 0 && !prices && !quoteError;
+  const subTotal = shownPrices?.subTotal || 0;
+  const taxTotal = shownPrices ? shownPrices.cgstTotal + shownPrices.sgstTotal + shownPrices.igstTotal + shownPrices.cessTotal : 0;
   const discountVal = round2(overallDiscount);
+  const shownGrandTotal = Math.max(0, round2((shownPrices?.grandTotal || 0) - discountVal));
+  // Settlement must use the fresh quote only; the stale display never posts.
   const grandTotal = Math.max(0, round2((prices?.grandTotal || 0) - discountVal));
-  const changeDue = tenderedAmount ? Math.max(0, round2(Number(tenderedAmount) - grandTotal)) : 0;
+  const changeDue = tenderedAmount ? Math.max(0, round2(Number(tenderedAmount) - shownGrandTotal)) : 0;
 
   const handleSettleExact = () => {
+    if (!prices) return; // never fill an exact amount from a stale quote
     setTenderedAmount(String(grandTotal));
   };
 
@@ -276,7 +386,7 @@ export default function FastBilling() {
   };
 
   const handleSettleAndSave = async () => {
-    if (settling.current || receiptInvoice || showQuickCreate || showShortcuts) return;
+    if (settling.current || receiptInvoice || showQuickCreate || showShortcuts || clearConfirm) return;
     if (!prices || !cart.length) {
       setSaveError(quoteError || (cart.length ? 'Calculating the cart total.' : 'Add an item before settling.'));
       return;
@@ -293,9 +403,10 @@ export default function FastBilling() {
     setSaving(true);
     setSaveError('');
     try {
-      submissionId.current ||= crypto.randomUUID();
+      const sid = submissionId || crypto.randomUUID();
+      if (!submissionId) setSubmissionId(sid);
       const created = await window.electronAPI.createInvoice({
-        ...quoteRequest, submission_id: submissionId.current, type: 'Sales',
+        ...quoteRequest, submission_id: sid, type: 'Sales',
         customer_id: Number(selectedCustomerId) || null, customer_name: customerName.trim() || 'Counter Customer',
         customer_phone: customerPhone.trim(), supply_type: customerGstin ? 'B2B' : 'B2C',
         counter_sale: { discount: discountVal, mode: paymentMode, tendered: tenderedAmount || grandTotal, expectedTotal: grandTotal },
@@ -304,7 +415,7 @@ export default function FastBilling() {
       const receipt = await window.electronAPI.getInvoice(created.id);
       if (!receipt) throw new Error('The saved receipt could not be opened. Retry to retrieve it.');
       setReceiptInvoice(receipt);
-      setReceiptPaymentInfo({ mode: paymentMode, tendered: tenderedAmount || String(grandTotal) });
+      setReceiptPaymentInfo({ mode: paymentMode, tendered: tenderedAmount || String(grandTotal), operator: readOperatorName() });
       clearCart();
     } catch (err) {
       setQuote(null);
@@ -324,7 +435,7 @@ export default function FastBilling() {
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowShortcuts(true)}>
             <HelpCircle size={14} /> Shortcuts
           </button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={clearCart} disabled={!cart.length}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={requestClearCart} disabled={!cart.length}>
             <RotateCcw size={14} /> Clear cart
           </button>
         </>} />
@@ -347,7 +458,7 @@ export default function FastBilling() {
                 ref={barcodeInputRef}
                 className="input"
                 aria-label="Scan barcode or search items" value={barcodeQuery}
-                onChange={(e) => setBarcodeQuery(e.target.value)}
+                onChange={(e) => { setBarcodeQuery(e.target.value); if (barcodeMatches.length) setBarcodeMatches([]); }}
                 placeholder="Scan barcode or type item name / HSN (F2)..."
                 style={{ paddingLeft: 34, fontSize: 14, fontFamily: 'var(--font-mono)' }}
                 autoComplete="off"
@@ -358,6 +469,32 @@ export default function FastBilling() {
               Add Item
             </button>
           </form>
+
+          {/* Ambiguous barcode/search matches: pick one, never auto-create a duplicate */}
+          {barcodeMatches.length > 0 && (
+            <div className="card" style={{ padding: 10, marginBottom: 12, display: 'grid', gap: 4 }} aria-label={`Matches for ${barcodeQueryEcho}`}>
+              <div style={{ fontSize: 11, color: 'var(--stone)' }}>
+                {barcodeMatches.length} matches for “{barcodeQueryEcho}” — pick the item:
+              </div>
+              {barcodeMatches.slice(0, 8).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ justifyContent: 'space-between', width: '100%' }}
+                  onClick={() => { addProductToCart(p); setBarcodeMatches([]); }}
+                >
+                  <span>{p.name}</span>
+                  <span className="mono" style={{ fontSize: 11 }}>
+                    {p.hsn_code ? `HSN ${p.hsn_code} · ` : ''}₹{fmt(p.price)}
+                  </span>
+                </button>
+              ))}
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setBarcodeMatches([])}>
+                Dismiss
+              </button>
+            </div>
+          )}
 
           {/* Quick Product Chips */}
           <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 8, marginBottom: 8 }}>
@@ -501,9 +638,13 @@ export default function FastBilling() {
                 <button
                   key={mode}
                   type="button"
-                  aria-selected={paymentMode === mode}
+                  aria-pressed={paymentMode === mode}
                   onClick={() => setPaymentMode(mode)}
-                  style={{ fontSize: 11, padding: '4px 8px' }}
+                  style={{
+                    fontSize: 11,
+                    padding: '4px 8px',
+                    ...(paymentMode === mode ? { background: 'var(--ink)', color: 'var(--paper)' } : null),
+                  }}
                 >
                   {mode}
                 </button>
@@ -536,13 +677,14 @@ export default function FastBilling() {
                       className="input"
                       aria-label="Cash tendered in rupees" value={tenderedAmount}
                       onChange={(e) => setTenderedAmount(e.target.value)}
-                      placeholder={String(grandTotal)}
+                      placeholder={String(shownGrandTotal)}
                       style={{ width: 100, textAlign: 'right', fontSize: 12, fontFamily: 'var(--font-mono)' }}
                     />
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       onClick={handleSettleExact}
+                      disabled={!prices}
                       style={{ fontSize: 10, padding: '2px 6px' }}
                       title="Exact amount (F9)"
                     >
@@ -570,8 +712,11 @@ export default function FastBilling() {
                 <span style={{ fontFamily: 'var(--font-mono)' }}>₹{fmt(taxTotal)}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 18, fontWeight: 800, marginTop: 8, color: 'var(--ink)' }}>
-                <span>Total:</span>
-                <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent)' }}>₹{fmt(grandTotal)}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  Total:
+                  {isRecalculating && <span className="badge badge-neutral" style={{ fontSize: 9 }}>Updating…</span>}
+                </span>
+                <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent)' }}>₹{fmt(shownGrandTotal)}</span>
               </div>
             </div>
 
@@ -584,7 +729,7 @@ export default function FastBilling() {
                 disabled={saving || !prices || cart.length === 0}
                 style={{ padding: '12px', fontSize: 14, fontWeight: 700, display: 'flex', justifyContent: 'center', gap: 8 }}
               >
-                <CheckCircle2 size={16} /> Settle & Print Receipt (F10)
+                <CheckCircle2 size={16} /> {saving ? 'Settling…' : 'Settle & Show Receipt (F10)'}
               </button>
             </div>
           </div>
@@ -594,7 +739,7 @@ export default function FastBilling() {
       {/* Quick Product Creation Dialog */}
       {showQuickCreate && (
         <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: 16 }}>
-          <div className="card" style={{ maxWidth: 360, width: '100%', padding: 20 }}>
+          <div className="card" role="dialog" aria-modal="true" aria-label="Create product for unknown barcode" style={{ maxWidth: 360, width: '100%', padding: 20 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <h3 style={{ fontSize: 14, fontWeight: 700, margin: 0 }}>Unknown Barcode: {unknownBarcode}</h3>
               <button className="btn btn-ghost btn-sm" onClick={() => setShowQuickCreate(false)} style={{ padding: 4 }}>
@@ -602,6 +747,11 @@ export default function FastBilling() {
               </button>
             </div>
             <form onSubmit={handleCreateUnknownProduct} style={{ display: 'grid', gap: 10 }}>
+              {quickCreateError && (
+                <div role="alert" style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 12 }}>
+                  {quickCreateError}
+                </div>
+              )}
               <div className="field">
                 <label style={{ fontSize: 11 }}>Product Name</label>
                 <input
@@ -651,11 +801,11 @@ export default function FastBilling() {
                 />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowQuickCreate(false)}>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowQuickCreate(false)} disabled={creatingProduct}>
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary btn-sm">
-                  Save & Add to Cart
+                <button type="submit" className="btn btn-primary btn-sm" disabled={creatingProduct}>
+                  {creatingProduct ? 'Saving…' : 'Save & Add to Cart'}
                 </button>
               </div>
             </form>
@@ -666,7 +816,7 @@ export default function FastBilling() {
       {/* Keyboard Shortcuts Help Dialog */}
       {showShortcuts && (
         <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, padding: 16 }}>
-          <div className="card" style={{ maxWidth: 320, width: '100%', padding: 20 }}>
+          <div className="card" role="dialog" aria-modal="true" aria-label="POS keyboard shortcuts" style={{ maxWidth: 320, width: '100%', padding: 20 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <h3 style={{ fontSize: 14, fontWeight: 700, margin: 0 }}>POS Keyboard Shortcuts</h3>
               <button className="btn btn-ghost btn-sm" onClick={() => setShowShortcuts(false)} style={{ padding: 4 }}>
@@ -678,7 +828,7 @@ export default function FastBilling() {
               <div style={{ display: 'flex', justifyContent: 'space-between' }}><kbd className="badge">F4</kbd><span>Select Customer</span></div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}><kbd className="badge">F8</kbd><span>Bill Discount</span></div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}><kbd className="badge">F9</kbd><span>Exact Cash Tendered</span></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><kbd className="badge">F10</kbd><span>Settle & Print Receipt</span></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}><kbd className="badge">F10</kbd><span>Settle &amp; Show Receipt</span></div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}><kbd className="badge">Esc</kbd><span>Close / Cancel</span></div>
             </div>
           </div>
@@ -694,6 +844,16 @@ export default function FastBilling() {
           onClose={() => setReceiptInvoice(null)}
         />
       )}
+
+      <ConfirmDialog
+        open={clearConfirm}
+        title="Clear the cart?"
+        message="This discards the in-progress sale. It cannot be undone."
+        confirmLabel="Clear cart"
+        danger
+        onConfirm={() => { setClearConfirm(false); clearCart(); }}
+        onCancel={() => setClearConfirm(false)}
+      />
     </div>
   );
 }

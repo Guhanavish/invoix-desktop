@@ -4,7 +4,7 @@
     "gstin": "27AABCU9603R1ZM",
     "fp": "062026",
     "version": "GST3.0.4",
-    "hash": "8f6afbf17c460c859440b93e017643e7bd840bf14058cce2230027d219be8acd",
+    "hash": "382eb22e3d87ca55132745e8db6b3ef9402c6e0a9eccaa013b32cc29a5722a24",
     "b2b": [
       {
         "ctin": "27AABCA1111A1Z1",
@@ -274,7 +274,7 @@
           "docs": [
             {
               "num": 1,
-              "from": "CN-0001",
+              "from": "INV-0001",
               "to": "INV-0007",
               "totcnt": 9,
               "canc": 0,

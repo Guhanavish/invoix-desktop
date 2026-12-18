@@ -75,12 +75,20 @@ function computeTreeDigest(rootDir, subDirs = ['src', 'tests'], filterFn = null)
   const entries = [];
 
   function walk(currentDir, basePrefix) {
-    if (!fs.existsSync(currentDir)) return;
+    // A missing directory must fail the digest rather than silently
+    // shrinking the verified file set.
+    if (!fs.existsSync(currentDir)) {
+      throw new Error(`[digest] Missing directory: ${currentDir}`);
+    }
     const items = fs.readdirSync(currentDir, { withFileTypes: true });
     for (const item of items) {
       const fullPath = path.join(currentDir, item.name);
       const relPath = path.join(basePrefix, item.name).split(path.sep).join('/');
 
+      // Junctions/symlinks must not silently remove files from the gate.
+      if (item.isSymbolicLink()) {
+        throw new Error(`[digest] Symlink is not allowed in core tree: ${relPath}`);
+      }
       if (item.isDirectory()) {
         walk(fullPath, relPath);
       } else if (item.isFile()) {

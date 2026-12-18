@@ -11,11 +11,17 @@ const {
   syncKeyId,
   base32Encode,
   base32Decode,
+  generateRecoveryKey,
+  normalizeRecoverySecret,
   PREFIX,
+  RECOVERY_PREFIX,
 } = require('../src/main/services/drive/sync-key');
 const {
   wrapSyncKey,
   unwrapSyncKey,
+  wrapSyncKeyV2,
+  unwrapSyncKeyV2,
+  unwrapSyncKeyAny,
   parseKeyFile,
   serializeKeyFile,
   keyFileName,
@@ -25,6 +31,9 @@ const {
 const {
   sealBackup,
   openBackup,
+  sealCatalog,
+  openCatalog,
+  isCatalogEnvelope,
   parseEnvelope,
   isV2Envelope,
   MAGIC_V2,
@@ -176,6 +185,54 @@ test('v1 passphrase snapshots still open for migration', async () => {
   assert.equal(opened.version, 1);
   await assert.rejects(
     () => openBackup({ envelope, key: generateSyncKey() }),
+    (err) => err.code === 'E_BACKUP_FORMAT'
+  );
+});
+
+test('v2 recovery-key wrapping omits email PII, requires recovery key, and round-trips', () => {
+  const key = generateSyncKey();
+  const recoveryKey = generateRecoveryKey();
+  assert.ok(recoveryKey.startsWith(RECOVERY_PREFIX));
+  assert.equal(
+    normalizeRecoverySecret(recoveryKey.toLowerCase().replace(/-/g, ' ')),
+    recoveryKey
+  );
+
+  const v2File = wrapSyncKeyV2({ key, sub: SUB, recoveryKey, vaultId: 'vault-abc' });
+  assert.equal(v2File.v, 2);
+  assert.equal(v2File.kdf.name, 'PBKDF2-SHA256');
+  assert.equal(v2File.kdf.iterations, 210000);
+  assert.equal('account' in v2File, false, 'v2 key file must not store raw Google email PII');
+
+  assert.throws(
+    () => unwrapSyncKeyAny({ file: v2File, sub: SUB }),
+    (err) => err.code === 'E_VAULT_RECOVERY_REQUIRED'
+  );
+  assert.throws(
+    () => unwrapSyncKeyAny({ file: v2File, sub: SUB, recoveryKey: generateRecoveryKey() }),
+    (err) => err.code === 'E_KEY_FILE_AUTH'
+  );
+  assert.deepEqual(
+    unwrapSyncKeyAny({ file: v2File, sub: SUB, recoveryKey: recoveryKey.toLowerCase() }),
+    key
+  );
+  assert.deepEqual(
+    unwrapSyncKeyV2({ file: serializeKeyFile(v2File), sub: SUB, recoveryKey }),
+    key
+  );
+});
+
+test('encrypted catalog envelope seals, detects, and opens without mixing with SQLite snapshots', async () => {
+  const key = generateSyncKey();
+  const catalog = { v: 2, vaultId: 'vault-xyz', revision: 5, appProfile: { displayName: 'Acme' } };
+  const envelope = await sealCatalog({ catalog, key });
+  assert.equal(isCatalogEnvelope(envelope), true);
+  assert.equal(isV2Envelope(envelope), false);
+
+  const opened = await openCatalog({ envelope, key });
+  assert.deepEqual(opened.catalog, catalog);
+  await assert.rejects(
+    () => openBackup({ envelope, key }),
     (err) => err.code === 'E_BACKUP_FORMAT'
   );
 });

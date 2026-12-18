@@ -8,9 +8,12 @@ export default function InvoicePreflightModal({ preflightResult, isOpen, onClose
   const ready = !errors.length && !warnings.length;
 
   function showField(field) {
+    // customer_gstin has no control of its own: the customer lookup edits it
+    // (the supply-type select used to carry this data-field by mistake).
+    const target = field === 'customer_gstin' ? 'customer' : field;
     onClose();
     requestAnimationFrame(() => {
-      const element = document.querySelector('[data-field="' + CSS.escape(field) + '"]');
+      const element = document.querySelector('[data-field="' + CSS.escape(target) + '"]');
       element?.focus({ preventScroll: true });
       element?.scrollIntoView({ block: 'center', inline: 'nearest' });
     });

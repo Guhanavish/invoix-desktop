@@ -93,13 +93,20 @@ export function findPendingOccurrences({
   if (!schedule || schedule.is_paused) return [];
   if (!isValidCalendarDate(asOfDate)) return [];
 
+  const cap = Math.max(1, parseInt(maxOccurrences, 10) || 60);
   const pending = [];
   let curr = schedule.next_occurrence || schedule.start_date;
   const targetDay = parseInt(String(schedule.start_date).slice(8, 10), 10);
 
   let count = 0;
-  while (curr <= asOfDate && count < maxOccurrences) {
+  let truncated = false;
+  while (curr <= asOfDate) {
     if (schedule.end_date && curr > schedule.end_date) break;
+    if (count >= cap) {
+      // The backlog is longer than the cap; the caller must run again.
+      truncated = true;
+      break;
+    }
 
     const key = generateOccurrenceKey(schedule.id, curr);
     if (!existingKeys.has(key)) {
@@ -115,6 +122,9 @@ export function findPendingOccurrences({
     count++;
   }
 
+  // Kept as an array for backwards compatibility, with an explicit flag so a
+  // capped backlog is never silently mistaken for a complete one.
+  pending.truncated = truncated;
   return pending;
 }
 

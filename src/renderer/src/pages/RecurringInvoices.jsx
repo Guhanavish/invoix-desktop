@@ -19,6 +19,8 @@ import {
 import PageHeader from '../components/PageHeader';
 import Tabs from '../components/Tabs';
 import Toast from '../components/Toast';
+import { todayLocal } from '../lib/date';
+import { findPendingOccurrences } from '../lib/recurringEngine';
 
 export default function RecurringInvoices() {
   const companyId = Number(localStorage.getItem('activeCompanyId')) || 1;
@@ -42,14 +44,14 @@ export default function RecurringInvoices() {
   const [formCustomerId, setFormCustomerId] = useState('');
   const [formFrequency, setFormFrequency] = useState('monthly');
   const [formInterval, setFormInterval] = useState(1);
-  const [formStartDate, setFormStartDate] = useState(new Date().toISOString().slice(0, 10));
+  const [formStartDate, setFormStartDate] = useState(todayLocal());
   const [formEndDate, setFormEndDate] = useState('');
   const [formItemDesc, setFormItemDesc] = useState('Monthly Retainer');
   const [formItemQty, setFormItemQty] = useState(1);
   const [formItemPrice, setFormItemPrice] = useState(1000);
   const [formItemGstRate, setFormItemGstRate] = useState(18);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = todayLocal();
 
   const loadData = async () => {
     try {
@@ -73,9 +75,25 @@ export default function RecurringInvoices() {
     loadData();
   }, []);
 
-  const pendingCount = schedules.filter(
-    (s) => !s.is_paused && s.next_occurrence && s.next_occurrence <= todayStr
-  ).length;
+  const existingOccurrenceKeys = new Set(occurrences.map((o) => o.occurrence_key));
+  const pendingInfo = schedules.reduce(
+    (acc, s) => {
+      try {
+        const pending = findPendingOccurrences({
+          schedule: s,
+          asOfDate: todayStr,
+          existingKeys: existingOccurrenceKeys,
+        });
+        acc.count += pending.length;
+        if (pending.truncated) acc.truncated = true;
+      } catch (e) {
+        // A malformed schedule date should not take the whole page down.
+      }
+      return acc;
+    },
+    { count: 0, truncated: false }
+  );
+  const pendingCount = pendingInfo.count;
 
   const handleGenerateDrafts = async () => {
     try {
@@ -129,6 +147,15 @@ export default function RecurringInvoices() {
       setToast({ type: 'error', message: 'Start date is required.' });
       return;
     }
+    const interval = Number(formInterval);
+    if (!Number.isInteger(interval) || interval < 1) {
+      setToast({ type: 'error', message: 'Repeat interval must be a whole number of 1 or more.' });
+      return;
+    }
+    if (formEndDate && formEndDate < formStartDate) {
+      setToast({ type: 'error', message: 'End date cannot be before the start date.' });
+      return;
+    }
 
     const customerObj = customers.find((c) => String(c.id) === String(formCustomerId));
     const template = {
@@ -157,7 +184,7 @@ export default function RecurringInvoices() {
         name: formName.trim(),
         template,
         frequency: formFrequency,
-        interval_value: Number(formInterval) || 1,
+        interval_value: interval,
         start_date: formStartDate,
         end_date: formEndDate || '',
         next_occurrence: formStartDate,
@@ -178,7 +205,7 @@ export default function RecurringInvoices() {
     setFormCustomerId('');
     setFormFrequency('monthly');
     setFormInterval(1);
-    setFormStartDate(new Date().toISOString().slice(0, 10));
+    setFormStartDate(todayLocal());
     setFormEndDate('');
     setFormItemDesc('Monthly Retainer');
     setFormItemQty(1);
@@ -197,7 +224,14 @@ export default function RecurringInvoices() {
       const options = { userId: getCurrentDraftUserId() };
       const existing = await window.electronAPI.getInvoiceDraft(companyId, options);
       if (existing) {
-        throw new Error('Finish or discard your existing invoice draft first.');
+        const replace = window.confirm(
+          'An invoice draft is already open in the editor.\n\nOK: discard it and load this recurring draft.\nCancel: open the existing draft instead.'
+        );
+        if (!replace) {
+          navigate('/invoices/new');
+          return;
+        }
+        await window.electronAPI.clearInvoiceDraft(companyId, options);
       }
       const result = await window.electronAPI.saveInvoiceDraft(companyId, {
         customer: payload.customer || customers.find(c => String(c.id) === String(payload.customer_id)) || {},
@@ -252,10 +286,11 @@ export default function RecurringInvoices() {
             <Clock size={20} style={{ color: 'var(--warn-ink)' }} />
             <div>
               <div style={{ fontWeight: 600, color: 'var(--warn-ink)', fontSize: '14px' }}>
-                {pendingCount} schedule{pendingCount > 1 ? 's' : ''} due for draft generation
+                {pendingCount} occurrence{pendingCount > 1 ? 's' : ''} due for draft generation
               </div>
               <div style={{ fontSize: '13px', color: 'var(--warn-ink)' }}>
                 Review pending occurrences up to today ({todayStr}).
+                {pendingInfo.truncated && ' More are pending than one run can generate; run Generate Drafts again after this batch.'}
               </div>
             </div>
           </div>
@@ -445,24 +480,47 @@ export default function RecurringInvoices() {
                         </span>
                       </td>
                       <td style={{ padding: '14px 16px', textAlign: 'right' }}>
-                        <button
-                          onClick={() => handleOpenDraft(occ)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            padding: '6px 12px',
-                            backgroundColor: 'var(--accent)',
-                            color: 'var(--on-accent)',
-                            border: 'none',
-                            borderRadius: '4px',
-                            fontSize: '12px',
-                            fontWeight: 500,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Review & Edit <ArrowRight size={12} />
-                        </button>
+                        {occ.status === 'converted' ? (
+                          <button
+                            type="button"
+                            disabled
+                            title="This occurrence was already converted to an invoice. Open it from the Invoices page."
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '6px 12px',
+                              backgroundColor: 'var(--paper-2)',
+                              color: 'var(--stone)',
+                              border: '1px solid var(--line)',
+                              borderRadius: '4px',
+                              fontSize: '12px',
+                              fontWeight: 500,
+                              cursor: 'not-allowed',
+                            }}
+                          >
+                            Converted <CheckCircle2 size={12} />
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => handleOpenDraft(occ)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '6px 12px',
+                              backgroundColor: 'var(--accent)',
+                              color: 'var(--on-accent)',
+                              border: 'none',
+                              borderRadius: '4px',
+                              fontSize: '12px',
+                              fontWeight: 500,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Review & Edit <ArrowRight size={12} />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}

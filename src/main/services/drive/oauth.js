@@ -35,14 +35,24 @@ const CONFIG_FILENAME = 'oauth-config.json';
 // These three loopback ports are registered once and reused by every install.
 const AUTH_PORTS = Object.freeze([42813, 42814, 42815]);
 
-function readConfigFile(file) {
+function readConfigFile(file, { allowSecret = false, allowInstalledSecret = false } = {}) {
   try {
     if (!fs.existsSync(file)) return null;
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!parsed || !parsed.clientId) return null;
+    const installed = Boolean(parsed.clientType === 'installed' || parsed.installed);
+    const clientId = parsed.clientId || parsed.installed?.client_id || parsed.web?.client_id;
+    if (!clientId) return null;
+    // Google's downloaded installed-app JSON uses client_secret; our public
+    // config uses the same snake_case key. Installed-app secrets are explicitly
+    // non-confidential, so they may ship with a public/PKC client. Web client
+    // secrets remain dev-only and are never read in packaged builds.
+    const secret = parsed.clientSecret || parsed.client_secret || parsed.installed?.client_secret;
     return {
-      clientId: String(parsed.clientId).trim(),
-      clientSecret: parsed.clientSecret ? String(parsed.clientSecret).trim() : '',
+      clientId: String(clientId).trim(),
+      clientType: installed ? 'installed' : 'web',
+      clientSecret: (allowSecret || (allowInstalledSecret && installed)) && secret
+        ? String(secret).trim()
+        : '',
     };
   } catch (e) {
     return null;
@@ -50,32 +60,40 @@ function readConfigFile(file) {
 }
 
 /**
- * Credentials are resolved in this order:
- *   1. INVOIX_GOOGLE_CLIENT_ID / INVOIX_GOOGLE_CLIENT_SECRET
- *   2. oauth-config.json beside this module (inside the asar when packaged)
- *   3. google-drive-oauth.json in the app resources folder
- *
- * The file is gitignored; a build without it simply reports "not configured"
- * instead of crashing.
+ * Credentials are resolved without shipping confidential secrets in packaged builds:
+ *   1. INVOIX_GOOGLE_CLIENT_ID (plus optional INVOIX_GOOGLE_CLIENT_SECRET in local dev)
+ *   2. oauth-config.public.json (clientId only — safe for public PKCE)
+ *   3. google-drive-oauth.json in app resources (clientId only)
+ *   4. oauth-config.json beside this module in unpackaged local dev ONLY (never in packaged builds)
  */
-function loadOAuthClientConfig({ moduleDir = __dirname, resourcesPath } = {}) {
+function loadOAuthClientConfig({ moduleDir = __dirname, resourcesPath, isPackaged = false } = {}) {
   const envId = process.env.INVOIX_GOOGLE_CLIENT_ID;
   if (envId) {
     return {
       clientId: String(envId).trim(),
-      clientSecret: process.env.INVOIX_GOOGLE_CLIENT_SECRET
+      clientSecret: !isPackaged && process.env.INVOIX_GOOGLE_CLIENT_SECRET
         ? String(process.env.INVOIX_GOOGLE_CLIENT_SECRET).trim()
         : '',
     };
   }
 
-  const local = readConfigFile(path.join(moduleDir, CONFIG_FILENAME));
-  if (local) return local;
+  const publicLocal = readConfigFile(path.join(moduleDir, 'oauth-config.public.json'), {
+    allowSecret: false,
+    allowInstalledSecret: true,
+  });
+  if (publicLocal) return publicLocal;
 
   if (resourcesPath) {
-    const packaged = readConfigFile(path.join(resourcesPath, 'google-drive-oauth.json'));
+    const packaged = readConfigFile(path.join(resourcesPath, 'google-drive-oauth.json'), {
+      allowSecret: false,
+      allowInstalledSecret: true,
+    });
     if (packaged) return packaged;
   }
+
+  // Packaged desktop builds NEVER read confidential web clientSecret from disk
+  const local = readConfigFile(path.join(moduleDir, CONFIG_FILENAME), { allowSecret: !isPackaged });
+  if (local) return local;
 
   return null;
 }
@@ -88,6 +106,15 @@ function requireConfig(config) {
     );
   }
   return config;
+}
+
+function escapeHtml(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function successPage(message) {
@@ -125,8 +152,8 @@ function successPage(message) {
       </svg>
     </div>
     <div class="badge">✓</div>
-    <h1>${message.title}</h1>
-    <p>${message.body}</p>
+    <h1>${escapeHtml(message.title)}</h1>
+    <p>${escapeHtml(message.body)}</p>
     <div class="sub">You may now close this browser tab and return to Invoix.</div>
   </main>
 </body></html>`;
@@ -146,7 +173,9 @@ function listenOnPort(server, port) {
     };
     const onListening = () => {
       server.removeListener('error', onError);
-      resolve(port);
+      // Port 0 asks the OS for a free port; report the real one.
+      const bound = server.address();
+      resolve(bound && bound.port ? bound.port : port);
     };
     server.once('error', onError);
     server.once('listening', onListening);
@@ -195,6 +224,12 @@ async function exchangeCode({ config, code, redirectUri, codeVerifier, fetchImpl
   const json = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = json.error_description || json.error || `HTTP ${response.status}`;
+    if (/client_secret\s+is\s+missing/i.test(detail)) {
+      throw oauthError(
+        'This Google Client ID is a Web application client requiring a client secret. Switch desktop OAuth to an Installed / Desktop app Client ID in the same Google Cloud Console project for secretless PKCE.',
+        'E_DRIVE_OAUTH_CLIENT_TYPE'
+      );
+    }
     throw oauthError(`Google rejected the Drive sign-in: ${detail}`, 'E_DRIVE_OAUTH');
   }
   return parseTokenResponse(json, { requireRefresh: true });
@@ -209,6 +244,7 @@ async function exchangeCode({ config, code, redirectUri, codeVerifier, fetchImpl
  * @param {string} [options.loginHint]
  * @param {number} [options.timeoutMs]
  * @param {typeof fetch} [options.fetchImpl]
+ * @param {AbortSignal} [options.signal] Cancels the flow and closes the loopback server.
  * @returns {Promise<{accessToken, refreshToken, expiresAt, scope, idToken, claims}>}
  */
 async function authorize({
@@ -218,22 +254,35 @@ async function authorize({
   timeoutMs = AUTH_TIMEOUT_MS,
   fetchImpl = fetch,
   ports = AUTH_PORTS,
+  signal = null,
 } = {}) {
   const client = requireConfig(config);
   if (typeof openExternal !== 'function') {
     throw oauthError('Cannot open the system browser.', 'E_DRIVE_OAUTH');
   }
 
+  const cancelledError = () => oauthError('Google Drive sign-in was cancelled.', 'E_DRIVE_CANCELLED');
+
   const { verifier, challenge } = createPkcePair();
   const state = crypto.randomBytes(24).toString('base64url');
+  const nonce = crypto.randomBytes(24).toString('base64url');
   let settled = false;
   let server = null;
   let timer = null;
+  let removeAbortListener = null;
+  let rejectCancelled = null;
 
   const settle = () => {
     if (settled) return false;
     settled = true;
-    if (timer) clearTimeout(timer);
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (removeAbortListener) {
+      try { removeAbortListener(); } catch (e) {}
+      removeAbortListener = null;
+    }
     if (server) {
       try { server.close(); } catch (e) {}
     }
@@ -255,6 +304,11 @@ async function authorize({
       }
 
       const reply = (status, html) => {
+        // After cancel/timeout the socket may already be gone; never write to it.
+        if (settled) {
+          try { res.end(); } catch (e) {}
+          return;
+        }
         res.writeHead(status, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
@@ -302,7 +356,7 @@ async function authorize({
           fetchImpl,
         });
         const claims = tokens.idToken ? parseIdToken(tokens.idToken) : null;
-        if (claims) validateIdTokenClaims(claims, { clientId: client.clientId });
+        if (claims) validateIdTokenClaims(claims, { clientId: client.clientId, nonce });
         reply(200, successPage({
           title: 'Google Drive connected',
           body: 'You can close this tab and return to Invoix.',
@@ -317,13 +371,45 @@ async function authorize({
     });
   });
 
-  const port = await listenOnPorts(server, ports);
+  // Cancellation: settle() tears down the loopback server, the timeout and the
+  // abort listener exactly once, whichever side (callback, timeout, cancel) wins.
+  const cancelled = new Promise((_, reject) => {
+    rejectCancelled = reject;
+  });
+  // The race below may never run if we throw earlier; keep it handled either way.
+  cancelled.catch(() => {});
+  if (signal) {
+    if (signal.aborted) {
+      settle();
+      throw cancelledError();
+    }
+    const onAbort = () => {
+      if (settle() && rejectCancelled) rejectCancelled(cancelledError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    removeAbortListener = () => signal.removeEventListener('abort', onAbort);
+  }
+
+  let port;
+  try {
+    port = await listenOnPorts(server, ports);
+  } catch (err) {
+    settle();
+    throw err;
+  }
+  if (settled) {
+    // Cancelled while the listener was still binding: make sure the now-open
+    // socket is closed too, then report the cancellation.
+    try { server.close(); } catch (e) {}
+    throw cancelledError();
+  }
   const redirectUri = `http://127.0.0.1:${port}${CALLBACK_PATH}`;
   const authUrl = buildAuthUrl({
     clientId: client.clientId,
     redirectUri,
     codeChallenge: challenge,
     state,
+    nonce,
     loginHint,
     scopes: DRIVE_SCOPES,
   });
@@ -345,8 +431,9 @@ async function authorize({
     settle();
     throw oauthError('Could not open your browser for Google sign-in.', 'E_DRIVE_OAUTH');
   }
+  if (settled) throw cancelledError();
 
-  return Promise.race([callback, timeout]).finally(() => {
+  return Promise.race([callback, timeout, cancelled]).finally(() => {
     if (!settled) settle();
   });
 }

@@ -24,6 +24,7 @@ const SNAPSHOT_EXTENSION = '.invb';
 const PROPOSAL_PREFIX = 'invoix-proposal-';
 const KEY_FILE_PREFIX = 'invoix-key-';
 const KEY_FILE_EXTENSION = '.json';
+const CATALOG_FILENAME = 'invoix-catalog.invc';
 const MAX_SNAPSHOTS = 10;
 
 function base64url(buffer) {
@@ -45,6 +46,7 @@ function buildAuthUrl({
   redirectUri,
   codeChallenge,
   state,
+  nonce,
   loginHint,
   scopes = DRIVE_SCOPES,
   prompt = 'select_account consent',
@@ -66,6 +68,7 @@ function buildAuthUrl({
     code_challenge_method: 'S256',
     state,
   });
+  if (nonce) params.set('nonce', nonce);
   if (loginHint) params.set('login_hint', loginHint);
   return `${GOOGLE_AUTH_URL}?${params.toString()}`;
 }
@@ -85,9 +88,9 @@ function parseIdToken(idToken) {
 /**
  * The ID token is received directly from Google's token endpoint over TLS, so
  * signature verification is not required (Google documents this explicitly for
- * the code-exchange flow). Audience, issuer and expiry must still be checked.
+ * the code-exchange flow). Audience, issuer, expiry and nonce must still be checked.
  */
-function validateIdTokenClaims(claims, { clientId, now = Date.now() } = {}) {
+function validateIdTokenClaims(claims, { clientId, nonce, now = Date.now() } = {}) {
   if (!claims || typeof claims !== 'object') throw oauthError('Google returned an empty ID token.');
   if (claims.iss !== 'https://accounts.google.com' && claims.iss !== 'accounts.google.com') {
     throw oauthError('Google ID token issuer is not recognised.');
@@ -97,6 +100,9 @@ function validateIdTokenClaims(claims, { clientId, now = Date.now() } = {}) {
   }
   if (!claims.exp || Number(claims.exp) * 1000 <= now) {
     throw oauthError('Google ID token has expired. Please try again.');
+  }
+  if (nonce && claims.nonce !== nonce) {
+    throw oauthError('Google ID token nonce mismatch. Please try again.');
   }
   if (!claims.sub) throw oauthError('Google ID token is missing a subject.');
   return claims;
@@ -188,7 +194,7 @@ function isSnapshotFile(file) {
 }
 
 function isKeyFile(file) {
-  if (!file || !file.id) return false;
+  if (!file || !file.id || file.trashed === true) return false;
   const props = file.appProperties || {};
   if (props.app && props.app !== 'invoix') return false;
   if (props.kind && props.kind !== 'key') return false;
@@ -196,6 +202,28 @@ function isKeyFile(file) {
   return (
     name.startsWith(KEY_FILE_PREFIX) && name.endsWith(KEY_FILE_EXTENSION)
   );
+}
+
+function isCatalogFile(file) {
+  if (!file || !file.id || file.trashed === true) return false;
+  const props = file.appProperties || {};
+  if (props.app && props.app !== 'invoix') return false;
+  if (props.kind === 'catalog') return true;
+  if (props.kind && props.kind !== 'catalog') return false;
+  return String(file.name || '') === CATALOG_FILENAME;
+}
+
+function catalogFiles(files) {
+  return (Array.isArray(files) ? files : []).filter(isCatalogFile);
+}
+
+function sortCatalogsNewestFirst(files) {
+  return [...catalogFiles(files)].sort((a, b) => {
+    const at = Date.parse(a.modifiedTime || a.createdTime || 0) || 0;
+    const bt = Date.parse(b.modifiedTime || b.createdTime || 0) || 0;
+    if (bt !== at) return bt - at;
+    return String(b.id).localeCompare(String(a.id));
+  });
 }
 
 function snapshotFiles(files) {
@@ -355,6 +383,10 @@ function friendlyDriveError(err) {
       return 'Enter your Invoix sync key.';
     case 'E_DRIVE_KEY_CONFLICT':
       return 'Google Drive holds a different sync key. Choose which key to keep.';
+    case 'E_VAULT_RECOVERY_REQUIRED':
+      return 'Enter your Invoix Recovery Key (or Sync Key) to unlock this encrypted Google Drive vault.';
+    case 'E_CATALOG_CONFLICT':
+      return 'Your Drive catalog was updated from another device. Refresh and review before publishing.';
     default:
       return err.message || 'Google Drive backup failed.';
   }
@@ -370,6 +402,7 @@ module.exports = {
   SNAPSHOT_EXTENSION,
   KEY_FILE_PREFIX,
   KEY_FILE_EXTENSION,
+  CATALOG_FILENAME,
   MAX_SNAPSHOTS,
   base64url,
   createPkcePair,
@@ -387,12 +420,15 @@ module.exports = {
   proposalStatus,
   proposalName,
   isKeyFile,
+  isCatalogFile,
   snapshotFiles,
   proposalFiles,
   keyFiles,
+  catalogFiles,
   sortSnapshotsNewestFirst,
   sortProposalsNewestFirst,
   sortKeyFilesNewestFirst,
+  sortCatalogsNewestFirst,
   selectPruneIds,
   detectConflict,
   buildMultipartBody,

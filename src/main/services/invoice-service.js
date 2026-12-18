@@ -1,6 +1,21 @@
 const { getDatabase, saveDatabase } = require('../database');
 const core = require('../../../packages/invoix-core/src');
 
+function getTableColumns(db, tableName) {
+  try {
+    return db.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name);
+  } catch (e) {
+    return [];
+  }
+}
+
+function insertDynamicRow(db, tableName, payload, tableCols) {
+  const cols = Object.keys(payload).filter((k) => tableCols.includes(k));
+  const placeholders = cols.map(() => '?').join(', ');
+  const vals = cols.map((k) => payload[k]);
+  return db.prepare(`INSERT INTO ${tableName} (${cols.join(', ')}) VALUES (${placeholders})`).run(...vals);
+}
+
 function createInvoice(data) {
   const db = getDatabase();
   const { items, ...invoiceData } = data;
@@ -21,13 +36,28 @@ function createInvoice(data) {
     if (existing) {
       if (Number(existing.company_id) !== Number(companyId)) throw new Error('This submission belongs to another company.');
       if (invoiceData.counter_sale) saveDatabase();
+      existing.items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(existing.id);
+      try {
+        existing.eway_bill = db.prepare('SELECT * FROM eway_bills WHERE invoice_id = ? ORDER BY id DESC LIMIT 1').get(existing.id) || null;
+      } catch (e) {
+        existing.eway_bill = null;
+      }
       return existing;
     }
   }
 
+  let taxUnit = null;
+  if (invoiceData.tax_unit_id) {
+    try {
+      taxUnit = db.prepare('SELECT * FROM tax_units WHERE id = ?').get(invoiceData.tax_unit_id);
+    } catch (e) {
+      taxUnit = null;
+    }
+  }
+
   const { processedItems, subTotal, discountTotal, cgstTotal, sgstTotal, igstTotal, cessTotal,
-    grandTotal, isRcm, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal } =
-    calculateInvoice(db, company, companyId, invoiceData, items);
+    otherCharges, roundOff, grandTotal, isRcm, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal, taxTotal } =
+    calculateInvoice(db, company, companyId, invoiceData, items, taxUnit);
   const counterSale = invoiceData.counter_sale;
   if (counterSale) {
     if (invoiceData.type !== 'Sales' || !processedItems.length) throw new Error('A counter sale needs at least one item.');
@@ -40,7 +70,6 @@ function createInvoice(data) {
   let invoiceId;
   db.exec('BEGIN TRANSACTION');
   try {
-
     if (counterSale && !invoiceData.customer_id) {
       const name = String(invoiceData.customer_name || '').trim() || 'Counter Customer';
       const phone = String(invoiceData.customer_phone || '').trim();
@@ -49,74 +78,202 @@ function createInvoice(data) {
         : null;
       invoiceData.customer_id = match?.id || db.prepare('INSERT INTO customers (name, phone) VALUES (?, ?)').run(name, phone).lastInsertRowid;
     }
-    const result = db.prepare(`
-      INSERT INTO invoices (
-        invoice_no, invoice_date, customer_id, company_id, type, place_of_supply, supply_type,
-        sub_total, discount_total, cgst_total, sgst_total, igst_total, cess_total, grand_total,
-        amount_in_words, is_reverse_charge, rcm_cgst_total, rcm_sgst_total, rcm_igst_total, rcm_tax_total,
-        eway_bill_no, eway_bill_date,
-        vehicle_no, delivery_note_ref, buyers_order_no, dispatch_doc_no, dispatched_through,
-        bill_of_lading_no, terms_of_delivery, mode_terms_of_payment,
-        other_references, destination,
-        due_date,
-        notes, terms,
-        submission_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      invoiceNo, invoiceData.invoice_date, invoiceData.customer_id,
-      companyId, invoiceData.type || 'Sales', invoiceData.place_of_supply || '', invoiceData.supply_type || 'B2B',
-      subTotal, discountTotal, cgstTotal, sgstTotal, igstTotal, cessTotal, grandTotal,
-      invoiceData.amount_in_words || numberToWords(grandTotal),
-      isRcm ? 1 : 0, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal,
-      invoiceData.eway_bill_no || '', invoiceData.eway_bill_date || '',
-      invoiceData.vehicle_no || '',
-      invoiceData.delivery_note_ref || '', invoiceData.buyers_order_no || '',
-      invoiceData.dispatch_doc_no || '', invoiceData.dispatched_through || '',
-      invoiceData.bill_of_lading_no || '', invoiceData.terms_of_delivery || '',
-      invoiceData.mode_terms_of_payment || '', invoiceData.other_references || '',
-      invoiceData.destination || '',
-      invoiceData.due_date || '',
-      invoiceData.notes || '', invoiceData.terms || '',
-      submissionId
-    );
 
-    invoiceId = result.lastInsertRowid;
+    const cust = invoiceData.customer_id
+      ? db.prepare('SELECT * FROM customers WHERE id = ?').get(invoiceData.customer_id)
+      : null;
 
-    for (const item of processedItems) {
-      db.prepare(`
-        INSERT INTO invoice_items (
-          invoice_id, product_id, description, hsn_code, quantity, unit, rate,
-          discount_percent, taxable_value, gst_rate, cgst, sgst, igst,
-          rcm_cgst, rcm_sgst, rcm_igst, cess, total, tax_rate_id, cgst_rate, sgst_rate, igst_rate, cess_rate
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        invoiceId, item.product_id, item.description, item.hsn_code,
-        item.quantity, item.unit, item.rate, item.discount_percent,
-        item.taxable_value, item.gst_rate, item.cgst, item.sgst,
-        item.igst, item.rcm_cgst, item.rcm_sgst, item.rcm_igst,
-        item.cess, item.total, item.tax_rate_id, item.cgst_rate, item.sgst_rate, item.igst_rate, item.cess_rate
-      );
+    // Resolve address roles if not explicitly supplied
+    let billFromAddress = invoiceData.bill_from_address || '';
+    if (!billFromAddress && company) {
+      billFromAddress = [
+        company.name,
+        taxUnit?.address || company.address,
+        [taxUnit?.locality || company.locality, taxUnit?.district || company.district].filter(Boolean).join(', '),
+        [taxUnit?.city || company.city, taxUnit?.pincode || company.pincode].filter(Boolean).join(' - '),
+        (taxUnit?.state || company.state)
+          ? `State: ${taxUnit?.state || company.state}${(taxUnit?.state_code || company.state_code) ? ` (${taxUnit?.state_code || company.state_code})` : ''}`
+          : '',
+        (taxUnit?.gstin || company.gstin) ? `GSTIN: ${taxUnit?.gstin || company.gstin}` : '',
+        [company.phone, company.alt_phone].filter(Boolean).length ? `Tel: ${[company.phone, company.alt_phone].filter(Boolean).join(', ')}` : '',
+      ].filter(Boolean).join('\n');
     }
 
-    if (invoiceData.eway_bill_no) {
-      db.prepare(`
-        INSERT INTO eway_bills (
-          invoice_id, eway_bill_no, eway_bill_date, valid_from, valid_to,
-          part_a_json, part_b_json, transporter_name, transporter_id, vehicle_no, distance
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        invoiceId,
-        invoiceData.eway_bill_no,
-        invoiceData.eway_bill_date || invoiceData.invoice_date || '',
-        invoiceData.valid_from || '',
-        invoiceData.valid_to || '',
-        invoiceData.part_a_json || '',
-        invoiceData.part_b_json || '',
-        invoiceData.transporter_name || '',
-        invoiceData.transporter_id || '',
-        invoiceData.vehicle_no || '',
-        invoiceData.distance || 0
-      );
+    const dispatchFromAddress = invoiceData.dispatch_from_address || '';
+
+    let billToAddress = invoiceData.bill_to_address || '';
+    if (!billToAddress && cust) {
+      billToAddress = [
+        cust.name,
+        cust.address,
+        [cust.district, cust.city, cust.pincode].filter(Boolean).join(', '),
+        cust.state ? `State: ${cust.state}${cust.state_code ? ` (${cust.state_code})` : ''}` : '',
+        `GSTIN: ${cust.gstin || 'URP'}`,
+      ].filter(Boolean).join('\n');
+    }
+
+    const shipToAddress = invoiceData.ship_to_address || '';
+    const invType = invoiceData.type || 'Sales';
+    const isPurchase = invType === 'Purchase';
+    const dispatchSame = invoiceData.dispatch_same_as_bill_from !== undefined
+      ? (invoiceData.dispatch_same_as_bill_from ? 1 : 0)
+      : ((dispatchFromAddress || invoiceData.dispatch_from_name || invoiceData.dispatch_from_gstin) ? 0 : 1);
+    const shipSame = invoiceData.ship_same_as_bill_to !== undefined
+      ? (invoiceData.ship_same_as_bill_to ? 1 : 0)
+      : ((shipToAddress || invoiceData.ship_to_name || invoiceData.ship_to_gstin) ? 0 : 1);
+
+    const invCols = getTableColumns(db, 'invoices');
+    const invoiceRecord = {
+      invoice_no: String(invoiceNo),
+      invoice_date: invoiceData.invoice_date,
+      customer_id: invoiceData.customer_id,
+      company_id: companyId,
+      type: invType,
+      place_of_supply: invoiceData.place_of_supply || '',
+      supply_type: invoiceData.supply_type || 'B2B',
+      sub_total: subTotal,
+      discount_total: discountTotal,
+      cgst_total: cgstTotal,
+      sgst_total: sgstTotal,
+      igst_total: igstTotal,
+      cess_total: cessTotal,
+      other_charges_label: String(invoiceData.other_charges_label || ''),
+      other_charges: otherCharges,
+      round_off: roundOff,
+      grand_total: grandTotal,
+      amount_in_words: invoiceData.amount_in_words || numberToWords(grandTotal),
+      tax_amount_in_words: invoiceData.tax_amount_in_words || numberToWords(taxTotal),
+      e_and_oe: invoiceData.e_and_oe !== undefined ? (invoiceData.e_and_oe ? 1 : 0) : (company.default_e_and_oe !== undefined ? (company.default_e_and_oe ? 1 : 0) : 1),
+      include_eway_annexure: invoiceData.include_eway_annexure !== undefined ? (invoiceData.include_eway_annexure ? 1 : 0) : (invoiceData.eway_bill_no ? 1 : 0),
+      is_reverse_charge: isRcm ? 1 : 0,
+      rcm_cgst_total: rcmCgstTotal,
+      rcm_sgst_total: rcmSgstTotal,
+      rcm_igst_total: rcmIgstTotal,
+      rcm_tax_total: rcmTaxTotal,
+      eway_bill_no: String(invoiceData.eway_bill_no || ''),
+      eway_bill_date: String(invoiceData.eway_bill_date || ''),
+      irn: String(invoiceData.irn || ''),
+      ack_no: String(invoiceData.ack_no || ''),
+      ack_date: String(invoiceData.ack_date || ''),
+      signed_invoice: String(invoiceData.signed_invoice || ''),
+      signed_qr: String(invoiceData.signed_qr || ''),
+      vehicle_no: String(invoiceData.vehicle_no || ''),
+      delivery_note_ref: String(invoiceData.delivery_note_ref || ''),
+      delivery_note_date: String(invoiceData.delivery_note_date || ''),
+      supplier_ref: String(invoiceData.supplier_ref || ''),
+      supplier_ref_date: String(invoiceData.supplier_ref_date || ''),
+      buyers_order_no: String(invoiceData.buyers_order_no || ''),
+      buyers_order_date: String(invoiceData.buyers_order_date || ''),
+      dispatch_doc_no: String(invoiceData.dispatch_doc_no || ''),
+      dispatched_through: String(invoiceData.dispatched_through || ''),
+      bill_of_lading_no: String(invoiceData.bill_of_lading_no || ''),
+      bill_of_lading_date: String(invoiceData.bill_of_lading_date || ''),
+      terms_of_delivery: String(invoiceData.terms_of_delivery || ''),
+      mode_terms_of_payment: String(invoiceData.mode_terms_of_payment || ''),
+      other_references: String(invoiceData.other_references || ''),
+      destination: String(invoiceData.destination || ''),
+      due_date: String(invoiceData.due_date || ''),
+      tax_unit_id: Number(invoiceData.tax_unit_id) || 0,
+      bill_from_address: billFromAddress,
+      bill_from_name: String(invoiceData.bill_from_name ?? company.name ?? ''),
+      bill_from_gstin: String(invoiceData.bill_from_gstin ?? company.gstin ?? ''),
+      bill_from_phone: String(invoiceData.bill_from_phone ?? company.phone ?? ''),
+      bill_from_alt_phone: String(invoiceData.bill_from_alt_phone ?? company.alt_phone ?? ''),
+      bill_from_email: String(invoiceData.bill_from_email ?? company.email ?? ''),
+      bill_from_state: String(invoiceData.bill_from_state ?? company.state ?? ''),
+      bill_from_state_code: Number(invoiceData.bill_from_state_code ?? company.state_code ?? 0) || 0,
+      bill_from_pincode: String(invoiceData.bill_from_pincode ?? company.pincode ?? ''),
+      dispatch_from_address: dispatchFromAddress,
+      dispatch_same_as_bill_from: dispatchSame,
+      dispatch_from_name: String(invoiceData.dispatch_from_name ?? (dispatchSame ? '' : (taxUnit?.name || ''))),
+      dispatch_from_gstin: String(invoiceData.dispatch_from_gstin ?? (dispatchSame ? '' : (taxUnit?.gstin || ''))),
+      dispatch_from_city: String(invoiceData.dispatch_from_city ?? (dispatchSame ? '' : (taxUnit?.city || ''))),
+      dispatch_from_district: String(invoiceData.dispatch_from_district ?? (dispatchSame ? '' : (taxUnit?.district || ''))),
+      dispatch_from_state: String(invoiceData.dispatch_from_state ?? (dispatchSame ? '' : (taxUnit?.state || ''))),
+      dispatch_from_state_code: Number(invoiceData.dispatch_from_state_code ?? (dispatchSame ? 0 : (taxUnit?.state_code || 0))) || 0,
+      dispatch_from_pincode: String(invoiceData.dispatch_from_pincode ?? (dispatchSame ? '' : (taxUnit?.pincode || ''))),
+      bill_to_address: billToAddress,
+      bill_to_name: String(invoiceData.bill_to_name ?? cust?.name ?? ''),
+      bill_to_gstin: String(invoiceData.bill_to_gstin ?? cust?.gstin ?? ''),
+      bill_to_phone: String(invoiceData.bill_to_phone ?? cust?.phone ?? ''),
+      bill_to_email: String(invoiceData.bill_to_email ?? cust?.email ?? ''),
+      bill_to_city: String(invoiceData.bill_to_city ?? cust?.city ?? ''),
+      bill_to_district: String(invoiceData.bill_to_district ?? cust?.district ?? ''),
+      bill_to_state: String(invoiceData.bill_to_state ?? cust?.state ?? ''),
+      bill_to_state_code: Number(invoiceData.bill_to_state_code ?? cust?.state_code ?? 0) || 0,
+      bill_to_pincode: String(invoiceData.bill_to_pincode ?? cust?.pincode ?? ''),
+      ship_to_address: shipToAddress,
+      ship_same_as_bill_to: shipSame,
+      ship_to_name: String(invoiceData.ship_to_name ?? ''),
+      ship_to_gstin: String(invoiceData.ship_to_gstin ?? ''),
+      ship_to_city: String(invoiceData.ship_to_city ?? ''),
+      ship_to_district: String(invoiceData.ship_to_district ?? ''),
+      ship_to_state: String(invoiceData.ship_to_state ?? ''),
+      ship_to_state_code: Number(invoiceData.ship_to_state_code ?? 0) || 0,
+      ship_to_pincode: String(invoiceData.ship_to_pincode ?? ''),
+      seller_bank_holder: String(invoiceData.seller_bank_holder ?? (isPurchase ? '' : (company.bank_account_holder || company.name || ''))),
+      seller_bank_name: String(invoiceData.seller_bank_name ?? (isPurchase ? '' : (company.bank_name || ''))),
+      seller_bank_account: String(invoiceData.seller_bank_account ?? (isPurchase ? '' : (company.bank_account || ''))),
+      seller_bank_branch: String(invoiceData.seller_bank_branch ?? (isPurchase ? '' : (company.bank_branch || ''))),
+      seller_bank_ifsc: String(invoiceData.seller_bank_ifsc ?? (isPurchase ? '' : (company.bank_ifsc || ''))),
+      declaration_text: String(invoiceData.declaration_text ?? company.declaration_text ?? ''),
+      authorised_signatory: String(invoiceData.authorised_signatory ?? company.authorised_signatory ?? ''),
+      signatory_designation: String(invoiceData.signatory_designation ?? company.signatory_designation ?? ''),
+      jurisdiction_text: String(invoiceData.jurisdiction_text ?? company.jurisdiction_text ?? ''),
+      computer_generated_note: String(invoiceData.computer_generated_note ?? company.computer_generated_note ?? ''),
+      notes: String(invoiceData.notes || ''),
+      terms: String(invoiceData.terms || ''),
+      submission_id: submissionId,
+    };
+
+    const result = insertDynamicRow(db, 'invoices', invoiceRecord, invCols);
+    invoiceId = result.lastInsertRowid;
+
+    const itemCols = getTableColumns(db, 'invoice_items');
+    for (const item of processedItems) {
+      insertDynamicRow(db, 'invoice_items', { invoice_id: invoiceId, ...item }, itemCols);
+    }
+
+    const ewayInput = invoiceData.eway_bill || invoiceData;
+    const hasEwayData = Boolean(
+      ewayInput.eway_bill_no ||
+      invoiceData.include_eway_annexure ||
+      ewayInput.generated_by ||
+      ewayInput.transport_mode ||
+      ewayInput.transporter_name ||
+      ewayInput.transporter_id ||
+      ewayInput.transport_doc_no ||
+      ewayInput.cewb_no ||
+      ewayInput.eway_qr ||
+      ewayInput.part_a_json ||
+      ewayInput.part_b_json
+    );
+    if (hasEwayData) {
+      const ewayCols = getTableColumns(db, 'eway_bills');
+      insertDynamicRow(db, 'eway_bills', {
+        invoice_id: invoiceId,
+        eway_bill_no: String(ewayInput.eway_bill_no || ''),
+        eway_bill_date: String(ewayInput.eway_bill_date || ''),
+        valid_from: String(ewayInput.valid_from || ''),
+        valid_to: String(ewayInput.valid_to || ''),
+        generated_by: String(ewayInput.generated_by || ''),
+        transport_mode: String(ewayInput.transport_mode || ''),
+        distance: Number(ewayInput.distance) || 0,
+        distance_unit: String(ewayInput.distance_unit || (ewayInput.distance ? 'KM' : '')),
+        supply_type: String(ewayInput.eway_supply_type || ewayInput.supply_type || ''),
+        sub_supply_type: String(ewayInput.sub_supply_type || ''),
+        transaction_type: String(ewayInput.transaction_type || ''),
+        part_a_json: String(ewayInput.part_a_json || ''),
+        part_b_json: String(ewayInput.part_b_json || ''),
+        transporter_name: String(ewayInput.transporter_name || ''),
+        transporter_id: String(ewayInput.transporter_id || ''),
+        transport_doc_no: String(ewayInput.transport_doc_no || ''),
+        transport_doc_date: String(ewayInput.transport_doc_date || ''),
+        vehicle_no: String(ewayInput.eway_vehicle_no || ewayInput.vehicle_no || invoiceData.vehicle_no || ''),
+        from_place: String(ewayInput.from_place || ''),
+        cewb_no: String(ewayInput.cewb_no || ''),
+        eway_qr: String(ewayInput.eway_qr || ''),
+      }, ewayCols);
     }
 
     db.prepare('UPDATE company SET invoice_last_number = ? WHERE id = ?').run(nextNum, companyId);
@@ -168,13 +325,22 @@ function createInvoice(data) {
     throw e;
   }
   saveDatabase();
-  return db.prepare(`
+  const created = db.prepare(`
     SELECT i.*, c.name as customer_name, c.gstin as customer_gstin
     FROM invoices i JOIN customers c ON i.customer_id = c.id WHERE i.id = ?
   `).get(invoiceId);
+  if (created) {
+    created.items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(invoiceId);
+    try {
+      created.eway_bill = db.prepare('SELECT * FROM eway_bills WHERE invoice_id = ? ORDER BY id DESC LIMIT 1').get(invoiceId) || null;
+    } catch (e) {
+      created.eway_bill = null;
+    }
+  }
+  return created;
 }
 
-function calculateInvoice(db, company, companyId, invoiceData, items) {
+function calculateInvoice(db, company, companyId, invoiceData, items, taxUnit = null) {
   let subTotal = 0;
   let discountTotal = 0;
   let cgstTotal = 0;
@@ -187,12 +353,13 @@ function calculateInvoice(db, company, companyId, invoiceData, items) {
   let rcmSgstTotal = 0;
   let rcmIgstTotal = 0;
   let rcmTaxTotal = 0;
+  const sellerStateCode = Number(invoiceData.bill_from_state_code || taxUnit?.state_code || company.state_code) || 0;
 
   const processedItems = items.map(item => {
-    const qty = parseFloat(item.quantity) || 1;
+    const qty = item.quantity === 0 || item.quantity === '0' ? 0 : (parseFloat(item.quantity) || 1);
     const rate = parseFloat(item.rate) || 0;
     const discPct = parseFloat(item.discount_percent) || 0;
-    const isInterState = checkInterState(invoiceData.place_of_supply, company.state_code);
+    const isInterState = checkInterState(invoiceData.place_of_supply, sellerStateCode);
     const hasManualOverride = Boolean(item.manual_override || item.rate_source === 'manual');
     let resolvedTaxRate = null;
     if (!hasManualOverride && item.hsn_code && invoiceData.invoice_date) {
@@ -248,10 +415,17 @@ function calculateInvoice(db, company, companyId, invoiceData, items) {
     return {
       product_id: item.product_id || null,
       description: item.description || '',
+      item_notes: String(item.item_notes || ''),
+      pack_count: String(item.pack_count || ''),
+      pack_type: String(item.pack_type || ''),
+      net_weight: Number(item.net_weight) || 0,
+      net_weight_unit: String(item.net_weight_unit || ''),
       hsn_code: item.hsn_code || '',
+      mrp_marginal: String(item.mrp_marginal || ''),
       quantity: qty,
       unit: item.unit || 'Nos',
       rate: rate,
+      rate_per_unit: String(item.rate_per_unit || ''),
       discount_percent: discPct,
       taxable_value: Math.round(taxableValue * 100) / 100,
       gst_rate: gstRate,
@@ -281,7 +455,9 @@ function calculateInvoice(db, company, companyId, invoiceData, items) {
   rcmIgstTotal = Math.round(rcmIgstTotal * 100) / 100;
   rcmTaxTotal = Math.round(rcmTaxTotal * 100) / 100;
   cessTotal = Math.round(cessTotal * 100) / 100;
-  grandTotal = Math.round(grandTotal * 100) / 100;
+  const otherCharges = Math.round((Number(invoiceData.other_charges) || 0) * 100) / 100;
+  const roundOff = Math.round((Number(invoiceData.round_off) || 0) * 100) / 100;
+  grandTotal = Math.round((grandTotal + otherCharges + roundOff) * 100) / 100;
   if (invoiceData.counter_sale) {
     const discount = Number(invoiceData.counter_sale.discount || 0);
     if (!Number.isFinite(discount) || discount < 0 || discount > grandTotal) {
@@ -290,9 +466,10 @@ function calculateInvoice(db, company, companyId, invoiceData, items) {
     discountTotal = Math.round((discountTotal + discount) * 100) / 100;
     grandTotal = Math.round((grandTotal - discount) * 100) / 100;
   }
+  const taxTotal = Math.round((isRcm ? rcmTaxTotal : (cgstTotal + sgstTotal + igstTotal + cessTotal)) * 100) / 100;
 
   return { processedItems, subTotal, discountTotal, cgstTotal, sgstTotal, igstTotal, cessTotal,
-    grandTotal, isRcm, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal };
+    otherCharges, roundOff, grandTotal, isRcm, rcmCgstTotal, rcmSgstTotal, rcmIgstTotal, rcmTaxTotal, taxTotal };
 }
 
 function quoteCounterSale(data) {
@@ -304,9 +481,11 @@ function quoteCounterSale(data) {
 }
 
 function checkInterState(placeOfSupply, companyStateCode) {
-  if (!placeOfSupply || !companyStateCode) return true;
-  const supplyCode = parseInt(placeOfSupply) || 0;
-  return supplyCode !== Number(companyStateCode);
+  const sellerCode = parseInt(companyStateCode, 10) || 0;
+  // An empty place of supply means "same as the seller", not inter-state.
+  const supplyCode = parseInt(placeOfSupply, 10) || sellerCode;
+  if (!supplyCode) return true; // neither side known: keep the conservative inter-state fallback
+  return supplyCode !== sellerCode;
 }
 
 function numberToWords(num) {
@@ -315,6 +494,7 @@ function numberToWords(num) {
   const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
 
   function convert(n) {
+    if (n === 0) return '';
     if (n < 20) return ones[n];
     if (n < 100) return tens[Math.floor(n / 10)] + (n % 10 ? ' ' + ones[n % 10] : '');
     if (n < 1000) return ones[Math.floor(n / 100)] + ' Hundred' + (n % 100 ? ' ' + convert(n % 100) : '');
@@ -323,13 +503,15 @@ function numberToWords(num) {
     return convert(Math.floor(n / 10000000)) + ' Crore' + (n % 10000000 ? ' ' + convert(n % 10000000) : '');
   }
 
-  const whole = Math.floor(num);
-  const decimal = Math.round((num - whole) * 100);
-  let words = convert(whole) + ' Rupees';
+  const totalPaise = Math.round(Math.max(0, Number(num) || 0) * 100);
+  if (totalPaise === 0) return 'Zero Rupees Only';
+  const whole = Math.floor(totalPaise / 100);
+  const decimal = totalPaise % 100;
+  let words = (convert(whole) || 'Zero') + ' Rupees';
   if (decimal > 0) {
     words += ' ' + convert(decimal) + ' Paise';
   }
   return words + ' Only';
 }
 
-module.exports = { createInvoice, quoteCounterSale };
+module.exports = { createInvoice, quoteCounterSale, numberToWords, checkInterState };

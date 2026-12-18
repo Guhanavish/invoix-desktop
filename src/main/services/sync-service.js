@@ -1,17 +1,24 @@
+'use strict';
+
 const fs = require('fs');
 const path = require('path');
-const { app, BrowserWindow } = require('electron');
+const { app } = require('electron');
 const core = require('../../../packages/invoix-core/src');
-const { getDatabase, saveDatabase } = require('../database');
+const database = require('../database');
 
 let config = null;
-let syncTimer = null;
-let periodicTimer = null;
-let inProgress = false;
+let memorySession = null;
 let mainWindowRef = null;
+let sessionEpoch = 0;
 
-const AUTO_SYNC_DEBOUNCE_MS = 4000;
-const PERIODIC_SYNC_MS = 15 * 60 * 1000;
+function getSessionEpoch() {
+  return sessionEpoch;
+}
+
+function bumpSessionEpoch() {
+  sessionEpoch += 1;
+  return sessionEpoch;
+}
 
 function getUserDataDir() {
   if (app && typeof app.getPath === 'function') {
@@ -24,468 +31,530 @@ function getConfigPath() {
   return path.join(getUserDataDir(), 'sync-config.json');
 }
 
-function getDbPath() {
-  return path.join(getUserDataDir(), 'einvoice.db');
-}
-
 const PRODUCTION_PORTAL = 'https://invoixweb.vercel.app';
+
+function defaultConfig() {
+  return {
+    serverUrl: PRODUCTION_PORTAL,
+    mode: 'unset', // 'unset' | 'guest' | 'google'
+    authMethod: 'unset', // 'unset' | 'guest' | 'google'
+    boundSub: null,
+    googleSub: null,
+    googleEmail: null,
+    googleName: null,
+    googlePicture: null,
+    username: '',
+    email: null,
+    rememberMe: true,
+    autoSync: true,
+    pendingLinkChoice: null,
+    lastSync: null,
+    lastResult: null,
+    lastError: null,
+    lastCounts: null,
+  };
+}
 
 function loadConfig() {
   if (config) return config;
   try {
-    config = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8'));
+    const raw = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8'));
+    config = { ...defaultConfig(), ...raw };
   } catch (e) {
-    config = {
-      serverUrl: PRODUCTION_PORTAL,
-      username: '',
-      password: '',
-      token: '',
-      authMethod: 'password', // 'password' | 'google'
-      googleEmail: null,
-      googleName: null,
-      email: null,
-      rememberMe: true,
-      autoSync: true,
-      lastSync: null,
-      lastResult: null,
-      lastError: null,
-      lastCounts: null,
-    };
+    config = defaultConfig();
   }
-  // Migrate very old configs that predate these fields
   if (config.rememberMe === undefined) config.rememberMe = true;
   if (!config.serverUrl || config.serverUrl === 'http://localhost:3000') {
     config.serverUrl = PRODUCTION_PORTAL;
   }
-  // "Remember me" unchecked = ask for login on every launch:
-  // never persist a token or password across restarts.
-  if (config.rememberMe === false && (config.token || config.password)) {
-    config.token = '';
-    config.password = '';
+  // Scrub any legacy password / server-JWT artifacts from old versions
+  if ('password' in config) delete config.password;
+  if ('token' in config) delete config.token;
+
+  // Migrate old mode cleanly: if authMethod === 'google' and remembered sub exists -> google; else unset
+  if (!config.mode || config.mode === 'password') {
+    if (config.authMethod === 'google' && config.googleSub && config.rememberMe !== false) {
+      config.mode = 'google';
+    } else {
+      config.mode = 'unset';
+    }
+  }
+
+  // If rememberMe is disabled, never leave an active signed-in Google session across restarts
+  if (config.rememberMe === false && config.mode === 'google') {
+    config.mode = 'unset';
+    config.googleSub = null;
+    config.googleEmail = null;
+    config.googleName = null;
+    config.googlePicture = null;
+    config.email = null;
     try { saveConfig(); } catch (e) {}
   }
   return config;
 }
 
 function saveConfig() {
-  fs.writeFileSync(getConfigPath(), JSON.stringify(config, null, 2));
+  const c = loadConfig();
+  fs.mkdirSync(path.dirname(getConfigPath()), { recursive: true });
+  const toPersist = { ...c };
+  if (c.rememberMe === false && c.mode === 'google') {
+    toPersist.mode = 'unset';
+    toPersist.googleSub = null;
+    toPersist.googleEmail = null;
+    toPersist.googleName = null;
+    toPersist.googlePicture = null;
+    toPersist.email = null;
+  }
+  fs.writeFileSync(getConfigPath(), JSON.stringify(toPersist, null, 2));
+}
+
+function resetConfigForTests() {
+  config = null;
+  memorySession = null;
+  sessionEpoch = 0;
+}
+
+function activeSession() {
+  if (memorySession && memorySession.mode === 'google') return memorySession;
+  const c = loadConfig();
+  if (c.mode === 'google' && c.googleSub) {
+    return {
+      mode: 'google',
+      sub: c.googleSub,
+      email: c.googleEmail || c.email || null,
+      name: c.googleName || null,
+      picture: c.googlePicture || null,
+    };
+  }
+  return null;
+}
+
+function resolveInitialDbBasename() {
+  const c = loadConfig();
+  if (c.mode === 'guest') {
+    return database.dbFilenameForNamespace('guest', c.boundSub);
+  }
+  const sess = activeSession();
+  if (sess && sess.sub) {
+    return database.dbFilenameForNamespace(`sub:${sess.sub}`, c.boundSub);
+  }
+  return 'einvoice.db.enc';
+}
+
+function safeDriveStatus() {
+  try {
+    const driveService = require('./drive/drive-service');
+    return driveService.getStatus();
+  } catch (e) {
+    return null;
+  }
 }
 
 function getStatus() {
   const c = loadConfig();
+  const sess = activeSession();
+  const ds = safeDriveStatus();
+  const mode = sess ? 'google' : c.mode === 'guest' ? 'guest' : 'unset';
+  const googleSignedIn = Boolean(sess && sess.sub);
+  const driveMatchesAccount = Boolean(
+    ds &&
+    ds.connected &&
+    (!ds.sub || !sess?.sub || ds.sub === sess.sub)
+  );
+  const driveAuthorized = Boolean(
+    googleSignedIn &&
+    driveMatchesAccount &&
+    ds.pauseReason !== 'reconnect'
+  );
+  const vaultUnlocked = Boolean(googleSignedIn && ds && ds.hasSyncKey);
+  const headLoaded = Boolean(googleSignedIn && ds && (ds.lastSnapshotId || ds.lastFileId));
+  const localWorkspaceAvailable = Boolean(
+    (() => {
+      try {
+        return Boolean(database.getDatabase());
+      } catch (e) {
+        return false;
+      }
+    })()
+  );
+
   return {
-    enabled: Boolean(c.serverUrl && (c.token || (c.username && c.password))),
-    loggedIn: Boolean(c.token),
+    mode,
+    isGuest: mode === 'guest',
+    enteredWorkspace: mode === 'guest' || googleSignedIn,
+    localWorkspaceAvailable,
+    googleSignedIn,
+    googleIdentity: sess ? { sub: sess.sub, email: sess.email, name: sess.name, picture: sess.picture } : null,
+    driveAuthorized,
+    vaultUnlocked,
+    headLoaded,
+    boundSub: c.boundSub || null,
+    activeDbFile: database.getDbBasename ? database.getDbBasename() : 'einvoice.db.enc',
+    needsWorkspaceLinkChoice: Boolean(c.pendingLinkChoice),
+    pendingLinkChoice: c.pendingLinkChoice || null,
+
+    // Legacy compatibility fields derived strictly from separated states
+    enabled: googleSignedIn && driveAuthorized,
+    loggedIn: googleSignedIn,
     serverUrl: c.serverUrl,
-    username: c.username,
-    email: c.email || c.googleEmail || null,
-    authMethod: c.authMethod,
-    googleEmail: c.googleEmail,
-    googleName: c.googleName,
-    hasToken: Boolean(c.token),
+    username: (sess && (sess.email || sess.name)) || c.username || '',
+    email: (sess && sess.email) || c.email || null,
+    authMethod: mode,
+    googleEmail: (sess && sess.email) || null,
+    googleName: (sess && sess.name) || null,
+    hasToken: googleSignedIn,
     rememberMe: c.rememberMe !== false,
     autoSync: c.autoSync,
     lastSync: c.lastSync,
     lastResult: c.lastResult,
     lastError: c.lastError,
     lastCounts: c.lastCounts,
-    inProgress,
+    inProgress: false,
   };
 }
 
-// Called by the startup login gate (and re-login flows).
-// With remember=true the session survives restarts; with remember=false the
-// token/password are kept in memory only and wiped the moment the app quits
-// (loadConfig also scrubs them defensively on next boot).
-async function loginWithPassword({ username, password, remember }) {
-  // Single fixed portal for every install: one identity everywhere.
-  const base = PRODUCTION_PORTAL;
-  const uid = String(username || '').trim();
-  if (!uid || !password) {
-    return { success: false, error: 'Enter your user id and password.' };
-  }
-  let loginData;
-  try {
-    const loginRes = await fetch(`${base}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: uid, password }),
-    });
-    loginData = await loginRes.json().catch(() => ({}));
-    if (!loginRes.ok || !loginData.token) {
-      if (loginRes.status === 403 && loginData.code === 'EMAIL_NOT_VERIFIED') {
-        return { success: false, error: 'Email not verified', code: 'EMAIL_NOT_VERIFIED', email: loginData.email || null };
-      }
-      throw new Error(loginData.error || 'Login failed. Check your user id and password.');
-    }
-  } catch (e) {
-    if (e && e.code === 'EMAIL_NOT_VERIFIED') throw e;
-    const msg = /fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(e.message || '')
-      ? 'Could not reach the web portal. Check your internet connection and the portal address.'
-      : (e.message || 'Login failed.');
-    return { success: false, error: msg };
-  }
+async function continueOffline({ databaseImpl = database } = {}) {
+  bumpSessionEpoch();
   const c = loadConfig();
-  c.serverUrl = base;
-  c.username = uid;
-  c.token = loginData.token;
-  c.authMethod = 'password';
-  c.email = (loginData.user && loginData.user.email) || c.email || null;
+  memorySession = null;
+
+  // Never allow Guest to implicitly unlock another signed-in user's workspace on a shared PC
+  const targetDb = databaseImpl.dbFilenameForNamespace('guest', c.boundSub);
+  if (databaseImpl.getDbBasename() !== targetDb || !isDbOpenSafe(databaseImpl)) {
+    databaseImpl.setDbBasename(targetDb);
+    await databaseImpl.initDatabase();
+  }
+
+  try {
+    const driveService = require('./drive/drive-service');
+    if (typeof driveService.stopAutoBackup === 'function') driveService.stopAutoBackup();
+    if (typeof driveService.clearAccessToken === 'function') driveService.clearAccessToken();
+  } catch (e) {}
+
+  c.mode = 'guest';
+  c.authMethod = 'guest';
+  c.googleSub = null;
   c.googleEmail = null;
   c.googleName = null;
-  c.rememberMe = remember !== false;
-  if (c.rememberMe) {
-    c.password = password;
-  } else {
-    c.password = '';
-  }
-  c.lastResult = null;
+  c.googlePicture = null;
+  c.email = null;
+  c.pendingLinkChoice = null;
   c.lastError = null;
   saveConfig();
-  if (!c.rememberMe) {
-    // Memory-only session: persist everything EXCEPT the secrets, so a
-    // restart always lands back on the login gate.
-    try {
-      const disk = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8'));
-      disk.token = '';
-      disk.password = '';
-      disk.rememberMe = false;
-      fs.writeFileSync(getConfigPath(), JSON.stringify(disk, null, 2));
-    } catch (e) {}
-  }
-  startAutoSync();
-  return { success: true, status: getStatus() };
+  return { success: true, mode: 'guest', status: getStatus() };
 }
 
-// Flip the "remember me" switch from the Switch Company screen.
-// Turning it ON forces a fresh login first, then the session is permanent.
-// Turning it OFF wipes persisted secrets immediately (this run keeps working
-// until quit, next launch asks for login again).
-async function setRemember(remember, credentials) {
+function isDbOpenSafe(dbMod) {
+  try {
+    return Boolean(dbMod.getDatabase());
+  } catch (e) {
+    return false;
+  }
+}
+
+async function applySignedInGoogleAccount({ claims, remember = true, databaseImpl = database, hasRemoteDriveBooks = false }) {
+  if (!claims || !claims.sub) {
+    return { success: false, error: 'Google did not return a verified account subject (sub).' };
+  }
   const c = loadConfig();
-  if (remember) {
-    if (!c.token) {
-      if (!credentials || !credentials.password) {
-        return { success: false, error: 'NEEDS_LOGIN' };
+  const sub = String(claims.sub);
+
+  // Switch/isolate DB when another signed-in account owns the primary DB
+  const targetDb = databaseImpl.dbFilenameForNamespace(`sub:${sub}`, c.boundSub);
+  const dbSwitched = databaseImpl.getDbBasename() !== targetDb;
+  if (dbSwitched || !isDbOpenSafe(databaseImpl)) {
+    databaseImpl.setDbBasename(targetDb);
+    await databaseImpl.initDatabase();
+  }
+
+  // If the primary DB was previously unlinked local/guest data (no boundSub) AND has real books AND Drive has books,
+  // ask the user explicitly whether to link local workspace, restore from Drive, or start separate for this sub.
+  let pendingChoice = null;
+  if (!c.boundSub && databaseImpl.hasUserWorkspaceData() && hasRemoteDriveBooks) {
+    pendingChoice = {
+      candidateSub: sub,
+      candidateEmail: claims.email || null,
+      candidateName: claims.name || null,
+      localHasData: true,
+      remoteHasBooks: true,
+    };
+  } else if (!c.boundSub && targetDb === 'einvoice.db.enc') {
+    c.boundSub = sub;
+  }
+
+  c.rememberMe = remember !== false;
+  c.mode = 'google';
+  c.authMethod = 'google';
+  c.googleSub = sub;
+  c.googleEmail = claims.email || null;
+  c.googleName = claims.name || null;
+  c.googlePicture = claims.picture || null;
+  c.email = claims.email || null;
+  c.username = claims.email || claims.name || '';
+  c.pendingLinkChoice = pendingChoice;
+  c.lastError = null;
+
+  memorySession = {
+    mode: 'google',
+    sub,
+    email: c.googleEmail,
+    name: c.googleName,
+    picture: c.googlePicture,
+  };
+
+  saveConfig();
+  return {
+    success: true,
+    needsWorkspaceLinkChoice: Boolean(pendingChoice),
+    pendingLinkChoice: pendingChoice,
+    status: getStatus(),
+  };
+}
+
+async function resolveWorkspaceLinkChoice(choice, { databaseImpl = database } = {}) {
+  const c = loadConfig();
+  const pending = c.pendingLinkChoice;
+  const sub = pending?.candidateSub || activeSession()?.sub;
+  if (!sub) {
+    return { success: false, error: 'No pending Google account link found.' };
+  }
+
+  if (choice === 'link-local') {
+    c.boundSub = sub;
+    c.pendingLinkChoice = null;
+    saveConfig();
+    return { success: true, choice, status: getStatus() };
+  }
+
+  if (choice === 'separate-local') {
+    const hash = require('crypto').createHash('sha256').update(sub).digest('hex').slice(0, 12);
+    const sepFile = `workspace-${hash}.db.enc`;
+    databaseImpl.setDbBasename(sepFile);
+    await databaseImpl.initDatabase();
+    c.pendingLinkChoice = null;
+    saveConfig();
+    return { success: true, choice, activeDbFile: sepFile, status: getStatus() };
+  }
+
+  if (choice === 'use-drive') {
+    // Caller triggers drive:restore; mark bound after restore finishes
+    c.boundSub = sub;
+    c.pendingLinkChoice = null;
+    saveConfig();
+    return { success: true, choice, status: getStatus() };
+  }
+
+  return { success: false, error: `Unknown workspace link choice: ${choice}` };
+}
+
+async function googleLogin(remember = true, opts = {}) {
+  const startEpoch = bumpSessionEpoch();
+  try {
+    const driveService = opts.driveService || require('./drive/drive-service');
+    const oauthMod = require('./drive/oauth');
+    const cfg = typeof driveService.oauthConfig === 'function'
+      ? driveService.oauthConfig()
+      : oauthMod.loadOAuthClientConfig({
+          moduleDir: path.join(__dirname, 'drive'),
+          resourcesPath: app?.isPackaged ? process.resourcesPath : undefined,
+          isPackaged: Boolean(app?.isPackaged),
+        });
+
+    if (!cfg || !cfg.clientId) {
+      return {
+        success: false,
+        code: 'E_DRIVE_NOT_CONFIGURED',
+        error: 'Google sign-in credentials are not configured in this build. Add a Desktop OAuth Client ID.',
+      };
+    }
+
+    // Unified Google OIDC + Drive consent (1 browser flow, secretless PKCE)
+    if (opts.authorizeOnly || !driveService || typeof driveService.connect !== 'function') {
+      const { shell } = require('electron');
+      const authFn = opts.authorizeFn || oauthMod.authorize;
+      const tokens = await authFn({
+        config: cfg,
+        openExternal: opts.openExternal || ((url) => shell.openExternal(url)),
+      });
+      if (getSessionEpoch() !== startEpoch) {
+        return { success: false, cancelledBySwitch: true, error: 'Sign-in discarded after account change.' };
       }
-      return loginWithPassword({
-        serverUrl: credentials.serverUrl || c.serverUrl,
-        username: credentials.username || c.username,
-        password: credentials.password,
-        remember: true,
+      if (!tokens?.claims?.sub) {
+        return { success: false, error: 'Google did not return a verified account subject.' };
+      }
+      return await applySignedInGoogleAccount({
+        claims: tokens.claims,
+        remember,
+        databaseImpl: opts.databaseImpl || database,
+        hasRemoteDriveBooks: Boolean(opts.hasRemoteDriveBooks),
       });
     }
-    c.rememberMe = true;
-    if (credentials && credentials.password) c.password = credentials.password;
-    saveConfig();
-    return { success: true, status: getStatus() };
+
+    const connRes = await driveService.connect({ skipInitialBackup: true, remember });
+    if (getSessionEpoch() !== startEpoch) {
+      return { success: false, cancelledBySwitch: true, error: 'Sign-in discarded after account change.' };
+    }
+    if (!connRes || !connRes.success) {
+      return {
+        success: false,
+        code: connRes?.code,
+        error: connRes?.error || 'Google sign-in failed.',
+      };
+    }
+
+    const claims = {
+      sub: connRes.status?.sub || connRes.claims?.sub,
+      email: connRes.status?.email || connRes.claims?.email,
+      name: connRes.status?.name || connRes.claims?.name,
+    };
+    return await applySignedInGoogleAccount({
+      claims,
+      remember,
+      databaseImpl: opts.databaseImpl || database,
+      hasRemoteDriveBooks: Boolean(connRes.remote?.exists || connRes.conflict),
+    });
+  } catch (err) {
+    if (err.message && err.message.includes('cancelled')) {
+      return { success: false, error: 'Google sign-in was cancelled.' };
+    }
+    return { success: false, error: err.message || 'Google sign-in failed. Please try again.' };
   }
-  c.rememberMe = false;
-  c.token = '';
-  c.password = '';
-  try { saveConfig(); } catch (e) {}
-  try {
-    const disk = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8'));
-    disk.token = '';
-    disk.password = '';
-    disk.rememberMe = false;
-    fs.writeFileSync(getConfigPath(), JSON.stringify(disk, null, 2));
-  } catch (e) {}
-  return { success: true, status: getStatus() };
 }
 
-function logout() {
+function syncGoogleIdentityFromDrive(claims, { remember = true } = {}) {
+  if (!claims || !claims.sub) return getStatus();
   const c = loadConfig();
-  const username = c.username;
-  const serverUrl = c.serverUrl;
-  const rememberMe = c.rememberMe !== false;
-  c.authMethod = 'password';
-  c.token = '';
-  c.password = '';
-  c.googleEmail = null;
-  c.googleName = null;
-  c.email = null;
-  c.lastResult = null;
-  c.lastError = null;
-  if (rememberMe) {
-    // Remembered logout keeps the identity so the gate can offer one-click
-    // sign-in context, but never the secrets.
-    c.username = username;
-    c.serverUrl = serverUrl;
-  } else {
-    c.username = '';
+  c.rememberMe = remember !== false;
+  c.mode = 'google';
+  c.authMethod = 'google';
+  c.googleSub = String(claims.sub);
+  c.googleEmail = claims.email || c.googleEmail;
+  c.googleName = claims.name || c.googleName;
+  c.googlePicture = claims.picture || c.googlePicture;
+  c.email = claims.email || c.email;
+  c.username = claims.email || claims.name || '';
+  if (!c.boundSub && database.getDbBasename() === 'einvoice.db.enc') {
+    c.boundSub = String(claims.sub);
   }
+  memorySession = {
+    mode: 'google',
+    sub: String(claims.sub),
+    email: c.googleEmail,
+    name: c.googleName,
+    picture: c.googlePicture,
+  };
   saveConfig();
   return getStatus();
 }
 
-async function performSync() {
-  // Cloud upload is retired. Accounting data now goes only to the user's own
-  // Google Drive, encrypted with their passphrase. Portal auth stays for
-  // login, approvals and updates.
+async function loginWithPassword() {
   return {
     success: false,
-    error: 'Web Sync has been retired. Invoix now backs up to your own Google Drive.',
+    retired: true,
+    code: 'RETIRED_AUTH',
+    error: 'Manual User ID and password sign-in has been retired. Choose Continue with Google or Continue offline.',
   };
 }
 
-function queueAutoSync(reason) {
-  return { queued: false, retired: true };
+async function handoffGoogleIdToken() {
+  return {
+    success: false,
+    retired: true,
+    code: 'RETIRED_PORTAL_AUTH',
+    error: 'Server ID-token relay has been retired. Desktop uses direct Google OAuth + PKCE.',
+  };
 }
 
-function startAutoSync() {
-  // Retired with cloud upload. Google Drive backup has its own scheduler.
-  return { started: false, retired: true };
-}
-
-function saveSyncConfig(data) {
+async function setRemember(remember, { disconnectOnDisable = false } = {}) {
   const c = loadConfig();
-  if (data.serverUrl !== undefined) c.serverUrl = String(data.serverUrl).trim();
-  if (data.username !== undefined) c.username = String(data.username).trim();
-  if (data.password !== undefined && data.password !== '') c.password = String(data.password);
-  if (data.autoSync !== undefined) c.autoSync = Boolean(data.autoSync);
-  if (data.authMethod === 'password' || (data.authMethod === undefined && c.authMethod !== 'google')) {
-    c.authMethod = data.authMethod || 'password';
-    c.token = '';
-    c.googleEmail = null;
-    c.googleName = null;
+  c.rememberMe = Boolean(remember);
+  if (!remember) {
+    // Scrub persisted session on disk immediately; keep active memorySession until quit
+    saveConfig();
+    if (disconnectOnDisable) {
+      try {
+        const driveService = require('./drive/drive-service');
+        await driveService.disconnect({ revoke: false });
+      } catch (e) {}
+    }
+    return { success: true, status: getStatus() };
   }
   saveConfig();
-  startAutoSync();
+  return { success: true, status: getStatus() };
+}
+
+async function logout({ revokeDrive = true } = {}) {
+  bumpSessionEpoch();
+  const c = loadConfig();
+  memorySession = null;
+  c.mode = 'unset';
+  c.authMethod = 'unset';
+  c.googleSub = null;
+  c.googleEmail = null;
+  c.googleName = null;
+  c.googlePicture = null;
+  c.email = null;
+  c.username = '';
+  c.pendingLinkChoice = null;
+  c.lastResult = null;
+  c.lastError = null;
+  saveConfig();
+
+  try {
+    const driveService = require('./drive/drive-service');
+    await driveService.disconnect({ revoke: revokeDrive });
+  } catch (e) {}
+
   return getStatus();
+}
+
+function signOut() {
+  return logout({ revokeDrive: true });
 }
 
 function setMainWindow(win) {
   mainWindowRef = win;
 }
 
-async function handoffGoogleIdToken(idToken, { remember = true, fetchImpl = fetch } = {}) {
-  if (!idToken) return { success: false, error: 'No ID token provided.' };
+function saveSyncConfig(data) {
   const c = loadConfig();
-  const base = (c.serverUrl || PRODUCTION_PORTAL).replace(/\/+$/, '');
-
-  try {
-    const res = await fetchImpl(`${base}/api/auth/google`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id_token: idToken }),
-    });
-
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 409 && data.code === 'NEEDS_USER_ID') {
-      return {
-        success: false,
-        code: 'NEEDS_USER_ID',
-        suggestedUserId: data.suggestedUserId,
-        email: data.email,
-        name: data.name,
-        error: data.error || 'Pick a user id to finish creating your Google account.',
-      };
-    }
-
-    if (!res.ok || !data.token) {
-      return {
-        success: false,
-        error: data.error || `Portal authentication failed (HTTP ${res.status}).`,
-      };
-    }
-
-    return await finishGoogleLogin(c, base, data.token, data.user, remember, fetchImpl);
-  } catch (err) {
-    const isConnErr = /fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(err.message || '');
-    return {
-      success: false,
-      error: isConnErr ? 'Could not reach the web portal.' : (err.message || 'Google sign-in handoff failed.'),
-    };
-  }
-}
-
-async function googleLogin(remember = true) {
-  // Always use the system default browser with PKCE loopback.
-  // This allows Google to present the user's existing logged-in accounts
-  // with profile pictures for instant 1-click account selection.
-  try {
-    let cfg = null;
-    try {
-      const driveService = require('./drive/drive-service');
-      if (typeof driveService.oauthConfig === 'function') {
-        cfg = driveService.oauthConfig();
-      }
-    } catch (e) {}
-
-    if (!cfg || !cfg.clientId || !cfg.clientSecret) {
-      const { loadOAuthClientConfig } = require('./drive/oauth');
-      const { app } = require('electron');
-      cfg = loadOAuthClientConfig({
-        moduleDir: path.join(__dirname, 'drive'),
-        resourcesPath: app?.isPackaged ? process.resourcesPath : undefined,
-      });
-    }
-
-    if (!cfg || !cfg.clientId || !cfg.clientSecret) {
-      return {
-        success: false,
-        error: 'Google sign-in credentials are not configured in this build. Please configure oauth-config.json.',
-      };
-    }
-
-    const { authorize } = require('./drive/oauth');
-    const { shell } = require('electron');
-    const tokens = await authorize({
-      config: cfg,
-      openExternal: (url) => shell.openExternal(url),
-    });
-
-    if (tokens && tokens.idToken) {
-      const handoff = await handoffGoogleIdToken(tokens.idToken, { remember });
-      if (mainWindowRef && !mainWindowRef.isDestroyed()) {
-        try {
-          if (typeof mainWindowRef.isMinimized === 'function' && mainWindowRef.isMinimized()) {
-            mainWindowRef.restore();
-          }
-          if (typeof mainWindowRef.show === 'function') mainWindowRef.show();
-          if (typeof mainWindowRef.focus === 'function') mainWindowRef.focus();
-        } catch (e) {}
-      }
-
-      if (handoff.success) return handoff;
-      if (handoff.code === 'NEEDS_USER_ID') {
-        const base = (loadConfig().serverUrl || PRODUCTION_PORTAL).replace(/\/+$/, '');
-        if (shell && typeof shell.openExternal === 'function') {
-          shell.openExternal(`${base}/auth/google-setup`).catch(() => {});
-        }
-        return {
-          success: false,
-          code: 'NEEDS_USER_ID',
-          suggestedUserId: handoff.suggestedUserId,
-          error: 'First time signing in with Google? Complete setup in your browser to choose your User ID.',
-        };
-      }
-      return handoff;
-    }
-    return { success: false, error: 'Google did not return an authorization token.' };
-  } catch (err) {
-    if (mainWindowRef && !mainWindowRef.isDestroyed()) {
-      try {
-        if (typeof mainWindowRef.isMinimized === 'function' && mainWindowRef.isMinimized()) {
-          mainWindowRef.restore();
-        }
-        if (typeof mainWindowRef.show === 'function') mainWindowRef.show();
-        if (typeof mainWindowRef.focus === 'function') mainWindowRef.focus();
-      } catch (e) {}
-    }
-    if (err.message && err.message.includes('cancelled')) {
-      return { success: false, error: 'Google sign-in was cancelled.' };
-    }
-    console.warn('[sync-service] Google OAuth error:', err.message);
-    return { success: false, error: err.message || 'Google sign-in failed. Please try again.' };
-  }
-}
-
-function legacyGooglePopupLogin(remember = true) {
-  // Retired: Embedded BrowserWindow popup login is permanently deprecated in favor of PKCE system browser.
-  return googleLogin(remember);
-}
-
-async function finishGoogleLogin(c, base, token, userJson, remember = true, fetchImpl = fetch) {
-  let user = null;
-  if (typeof userJson === 'object' && userJson !== null) {
-    user = userJson;
-  } else {
-    try { user = JSON.parse(userJson); } catch (e) {}
-  }
-  let uid = user && user.userId ? user.userId : '';
-
-  // Validate the token against the portal so we store a live session.
-  // We probe /api/auth/me (falling back to /api/sync/status).
-  let syncWarning = null;
-  try {
-    let statusRes = await fetchImpl(`${base}/api/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (statusRes.status === 404) {
-      statusRes = await fetchImpl(`${base}/api/sync/status`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    }
-    if (statusRes.status === 401 || statusRes.status === 403) {
-      let detail = '';
-      try { detail = (await statusRes.text()).slice(0, 200); } catch (e) {}
-      console.error(`[google-auth] session rejected: HTTP ${statusRes.status} ${detail}`);
-      return {
-        success: false,
-        error: 'Google sign-in did not produce a working session. Please try again.',
-      };
-    }
-    if (statusRes.ok) {
-      try {
-        const body = await statusRes.json();
-        if (body && body.user) {
-          user = { ...(user || {}), ...body.user };
-          if (body.user.userId) uid = body.user.userId;
-        }
-      } catch (e) {}
-    } else {
-      syncWarning = `Signed in. Portal session could not be verified (HTTP ${statusRes.status}).`;
-    }
-  } catch (e) {
-    console.error('[google-auth] session check failed:', e.message || String(e));
-    syncWarning = 'Signed in. Portal could not be reached for a session check.';
-  }
-
-  c.token = token;
-  c.authMethod = 'google';
-  c.username = uid;
-  c.googleEmail = (user && user.email) || null;
-  c.googleName = (user && user.name) || null;
-  c.password = '';
-  c.lastResult = null;
-  c.lastError = syncWarning;
-  c.rememberMe = remember !== false;
-  saveConfig();
-  if (!c.rememberMe) {
-    try {
-      const disk = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8'));
-      disk.token = '';
-      disk.password = '';
-      disk.rememberMe = false;
-      fs.writeFileSync(getConfigPath(), JSON.stringify(disk, null, 2));
-    } catch (e) {}
-  }
-  startAutoSync();
-  return { success: true, status: getStatus() };
-}
-
-function signOut() {
-  const c = loadConfig();
-  c.authMethod = 'password';
-  c.token = '';
-  c.username = '';
-  c.password = '';
-  c.googleEmail = null;
-  c.googleName = null;
-  c.lastResult = null;
-  c.lastError = null;
+  if (data.autoSync !== undefined) c.autoSync = Boolean(data.autoSync);
   saveConfig();
   return getStatus();
 }
 
+async function performSync() {
+  return {
+    success: false,
+    retired: true,
+    error: 'Portal cloud sync has been retired. Backups are encrypted and stored in your own Google Drive.',
+  };
+}
+
+function queueAutoSync() {
+  return { queued: false, retired: true };
+}
+
+function startAutoSync() {
+  return { started: false, retired: true };
+}
+
 function getBackupHealth() {
-  const c = loadConfig();
+  const ds = safeDriveStatus();
   let lastLocalBackupAt = null;
   try {
-    const database = require('../database');
     const backups = database.listBackups();
     if (backups && backups[0] && backups[0].mtime) {
       lastLocalBackupAt = new Date(backups[0].mtime).toISOString();
     }
   } catch (e) {}
 
+  const c = loadConfig();
   return core.syncHealth.computeBackupHealth({
     lastLocalBackupAt,
-    lastSyncAt: c.lastSync,
-    lastSyncOk: c.lastResult === 'ok',
-    lastError: c.lastError
+    lastSyncAt: ds?.lastBackupAt || c.lastSync,
+    lastSyncOk: ds ? ds.lastResult === 'ok' : false,
+    lastError: ds?.lastError || c.lastError,
   });
 }
 
@@ -498,11 +567,19 @@ module.exports = {
   queueAutoSync,
   startAutoSync,
   googleLogin,
+  continueOffline,
+  applySignedInGoogleAccount,
+  resolveWorkspaceLinkChoice,
+  syncGoogleIdentityFromDrive,
   handoffGoogleIdToken,
   signOut,
   loginWithPassword,
   setRemember,
   logout,
+  resolveInitialDbBasename,
+  getSessionEpoch,
+  bumpSessionEpoch,
   setMainWindow,
+  resetConfigForTests,
   PRODUCTION_PORTAL,
 };

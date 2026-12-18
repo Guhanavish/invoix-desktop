@@ -36,9 +36,16 @@ const notice = (tone) => ({
   fontSize: 13,
   lineHeight: 1.5,
   marginBottom: 12,
-  background: tone === 'danger' ? 'var(--danger-soft)' : 'var(--accent-soft)',
-  color: tone === 'danger' ? 'var(--danger)' : 'var(--accent-dark)',
+  background: tone === 'danger' ? 'var(--danger-soft)' : tone === 'ok' ? 'var(--success-soft)' : 'var(--accent-soft)',
+  color: tone === 'danger' ? 'var(--danger)' : tone === 'ok' ? 'var(--success)' : 'var(--accent-dark)',
 });
+
+const RESTORE_STEPS = [
+  'Verifying the encrypted backup',
+  'Creating a safety copy of this PC',
+  'Replacing the books',
+  'Restarting Invoix',
+];
 
 /**
  * Restore flow shared by Settings and the first-run sign-in screen.
@@ -49,7 +56,8 @@ const notice = (tone) => ({
  * uploaded over them.
  *
  * v2 snapshots open with the sync key. Only an older v1 snapshot asks for the
- * passphrase it was created with.
+ * passphrase it was created with. When the vault is locked, the dialog asks for
+ * the Recovery Key / Sync Key instead of claiming there are no backups.
  */
 export default function DriveRestoreDialog({ open, onClose, onRestored, initialFileId = '' }) {
   const [status, setStatus] = useState(null);
@@ -63,14 +71,31 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
   const [needPassphrase, setNeedPassphrase] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [restored, setRestored] = useState(false);
+  const [restoredResult, setRestoredResult] = useState(null);
+  const [vaultLocked, setVaultLocked] = useState(false);
+  const [unlockKey, setUnlockKey] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
 
   const connected = Boolean(status?.connected);
+
+  useEffect(() => {
+    if (busy !== 'restore') return undefined;
+    setElapsed(0);
+    const timer = window.setInterval(() => setElapsed((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   const loadSnapshots = async (preferredId) => {
     const result = await window.electronAPI?.driveList();
     if (!result || result.success === false) {
       if (result?.code === 'E_DRIVE_NOT_CONNECTED' || result?.code === 'E_DRIVE_REAUTH') {
         setStatus((current) => ({ ...(current || {}), connected: false }));
+        return;
+      }
+      if (result?.code === 'E_SYNC_KEY_REQUIRED' || result?.code === 'E_VAULT_RECOVERY_REQUIRED') {
+        setVaultLocked(true);
         return;
       }
       setError(result?.error || 'Could not read the backups in Google Drive.');
@@ -93,6 +118,10 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
     setNeedPassphrase(false);
     setConfirming(false);
     setRestored(false);
+    setRestoredResult(null);
+    setVaultLocked(false);
+    setUnlockKey('');
+    setUnlockError('');
     setLoading(true);
 
     (async () => {
@@ -100,6 +129,7 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
         const current = await window.electronAPI?.driveStatus();
         if (cancelled) return;
         setStatus(current || null);
+        if (current?.vaultLocked) setVaultLocked(true);
         if (current?.connected) {
           await loadSnapshots(initialFileId);
         }
@@ -128,6 +158,17 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
       }
       setStatus(result.status || null);
       if (result.warning) setNoticeText(result.warning);
+      if (result.vaultLocked) {
+        // Never fall through to "No backups found" while the vault is locked:
+        // the snapshots exist, this PC just cannot read them yet.
+        setVaultLocked(true);
+        setSnapshots(null);
+        return;
+      }
+      if (result.emptyDrive) {
+        setSnapshots([]);
+        return;
+      }
       if (result.needsLegacyMigration) {
         setNeedPassphrase(true);
         setNoticeText(
@@ -139,6 +180,35 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
       setError(err.message || 'Could not connect Google Drive.');
     } finally {
       setBusy('');
+    }
+  };
+
+  const handleUnlock = async () => {
+    const value = unlockKey.trim();
+    if (!value) {
+      setUnlockError('Enter your Recovery Key (INVR-…) or Sync Key (INVX-…).');
+      return;
+    }
+    setUnlocking(true);
+    setUnlockError('');
+    try {
+      const payload = value.toUpperCase().startsWith('INVX-')
+        ? { syncKeyText: value }
+        : { recoveryKey: value };
+      const res = await window.electronAPI?.driveUnlockVault?.(payload);
+      if (res?.status) setStatus(res.status);
+      if (!res?.success) {
+        setUnlockError(res?.error || 'Could not unlock the vault with that key.');
+        return;
+      }
+      setVaultLocked(false);
+      setUnlockKey('');
+      setError('');
+      await loadSnapshots();
+    } catch (err) {
+      setUnlockError(err.message || 'Could not unlock the vault.');
+    } finally {
+      setUnlocking(false);
     }
   };
 
@@ -158,15 +228,16 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
         } else if (result?.code === 'E_BACKUP_AUTH') {
           setNeedPassphrase(true);
           setError('That passphrase does not open this backup.');
-        } else if (result?.code === 'E_SYNC_KEY_REQUIRED') {
-          setError('This PC does not have the sync key for that backup. Connect the Google account that created it.');
+        } else if (result?.code === 'E_SYNC_KEY_REQUIRED' || result?.code === 'E_VAULT_RECOVERY_REQUIRED') {
+          setVaultLocked(true);
+          setError('This PC cannot unlock that backup yet. Enter your Recovery Key or Sync Key below.');
         } else {
           setError(result?.error || 'Restore failed.');
         }
         return;
       }
       setRestored(true);
-      onRestored?.(result);
+      setRestoredResult(result);
     } catch (err) {
       setError(err.message || 'Restore failed.');
     } finally {
@@ -174,33 +245,51 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
     }
   };
 
+  const finishRestore = () => {
+    onRestored?.(restoredResult);
+    setRestoredResult(null);
+  };
+
   const selected = (snapshots || []).find((snapshot) => snapshot.id === selectedId) || null;
   const selectedIsLegacy = Number(selected?.format) === 1;
   const showPassphrase = !connected || needPassphrase || selectedIsLegacy;
+  const restoring = busy === 'restore';
 
   const footer = restored ? (
-    <button type="button" className="btn btn-primary" disabled>
-      <Loader2 size={14} className="spin" /> Restarting…
-    </button>
+    <>
+      <button type="button" className="btn btn-secondary" onClick={() => { finishRestore(); onClose(); }}>
+        Close
+      </button>
+      <button
+        type="button"
+        className="btn btn-primary"
+        onClick={async () => {
+          finishRestore();
+          await window.electronAPI?.driveRestart?.();
+        }}
+      >
+        Restart now
+      </button>
+    </>
   ) : confirming ? (
     <>
-      <button type="button" className="btn btn-secondary" onClick={() => setConfirming(false)} disabled={busy === 'restore'}>
-        Cancel
+      <button type="button" className="btn btn-secondary" onClick={() => setConfirming(false)} disabled={restoring}>
+        Back
       </button>
-      <button type="button" className="btn btn-danger" onClick={handleRestore} disabled={busy === 'restore'}>
-        {busy === 'restore' ? <><Loader2 size={14} className="spin" /> Restoring…</> : <><RotateCcw size={14} /> Replace and restart</>}
+      <button type="button" className="btn btn-danger" onClick={handleRestore} disabled={restoring}>
+        {restoring ? <><Loader2 size={14} className="spin" /> Restoring… {elapsed}s</> : <><RotateCcw size={14} /> Replace and restart</>}
       </button>
     </>
   ) : (
     <>
-      <button type="button" className="btn btn-secondary" onClick={onClose} disabled={Boolean(busy)}>
-        Cancel
+      <button type="button" className="btn btn-secondary" onClick={onClose}>
+        {restoring ? 'Hide' : 'Cancel'}
       </button>
       {connected ? (
         <button
           type="button"
           className="btn btn-primary"
-          disabled={!selectedId || Boolean(busy)}
+          disabled={!selectedId || Boolean(busy) || vaultLocked}
           onClick={() => setConfirming(true)}
         >
           <CloudDownload size={14} /> Restore this backup
@@ -216,7 +305,7 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
   return (
     <Modal
       open={open}
-      onClose={busy ? () => {} : onClose}
+      onClose={restoring ? () => {} : restored ? () => { finishRestore(); onClose(); } : onClose}
       title="Restore from Google Drive"
       subtitle="Replace this PC's books with an encrypted backup from your own Drive."
       size="modal-lg"
@@ -229,7 +318,8 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
             Backup restored
           </div>
           <p style={{ fontSize: 13, color: 'var(--stone)', margin: 0 }}>
-            Invoix is restarting. Your previous database was saved as a safety copy in the app data folder.
+            Invoix restarts automatically in a few seconds. Your previous database was saved as a safety copy in
+            the app data folder.
           </p>
         </div>
       ) : (
@@ -240,6 +330,24 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
             </div>
           )}
 
+          {restoring && (
+            <div style={{ ...notice('warn'), display: 'block' }} aria-live="polite">
+              <div style={{ fontWeight: 600, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Loader2 size={14} className="spin" /> Restoring backup… {elapsed}s
+              </div>
+              <div style={{ display: 'grid', gap: 3 }}>
+                {RESTORE_STEPS.map((step, index) => (
+                  <div key={step} style={{ fontSize: 12, opacity: index === 0 ? 1 : 0.6 }}>
+                    {index === 0 ? '…' : '·'} {step}
+                  </div>
+                ))}
+              </div>
+              <div style={{ fontSize: 12, marginTop: 6, opacity: 0.8 }}>
+                You can hide this window: the restore finishes in the background and Invoix restarts.
+              </div>
+            </div>
+          )}
+
           {!loading && !connected && (
             <div style={{ ...notice('warn'), display: 'block' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, marginBottom: 4 }}>
@@ -247,6 +355,34 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
               </div>
               Sign in with Google. Invoix adopts the sync key stored in Drive, then lists the encrypted backups.
               Nothing on this PC is uploaded over your existing backups.
+            </div>
+          )}
+
+          {vaultLocked && !restored && (
+            <div style={{ ...notice('warn'), display: 'block' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, marginBottom: 4 }}>
+                <KeyRound size={15} /> Unlock your Drive vault on this PC
+              </div>
+              <div style={{ fontSize: 12, marginBottom: 8 }}>
+                Your backups are in Drive, but this PC needs your Recovery Key (<code>INVR-…</code>) or Sync Key
+                (<code>INVX-…</code>) to read them.
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <input
+                  className="input"
+                  type="password"
+                  aria-label="Recovery Key or Sync Key"
+                  value={unlockKey}
+                  onChange={(e) => setUnlockKey(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleUnlock(); }}
+                  placeholder="INVR-... or INVX-..."
+                  style={{ flex: 1, minWidth: 220 }}
+                />
+                <button type="button" className="btn btn-primary btn-sm" onClick={handleUnlock} disabled={unlocking}>
+                  {unlocking ? <Loader2 size={14} className="spin" /> : <KeyRound size={14} />} Unlock
+                </button>
+              </div>
+              {unlockError && <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 6 }}>{unlockError}</div>}
             </div>
           )}
 
@@ -283,13 +419,13 @@ export default function DriveRestoreDialog({ open, onClose, onRestored, initialF
                 ) : null}
               </div>
 
-              {snapshots === null && (
+              {snapshots === null && !vaultLocked && (
                 <div style={{ fontSize: 13, color: 'var(--stone)' }}>
                   <Loader2 size={14} className="spin" style={{ marginRight: 6 }} /> Reading backups…
                 </div>
               )}
 
-              {snapshots && snapshots.length === 0 && (
+              {!vaultLocked && snapshots && snapshots.length === 0 && (
                 <div style={{ fontSize: 13, color: 'var(--stone)', padding: '14px 0' }}>
                   <CloudOff size={16} style={{ marginRight: 6, verticalAlign: '-2px' }} />
                   No backups found in this Google account yet. Create one from Settings → Backup &amp; Sync first.

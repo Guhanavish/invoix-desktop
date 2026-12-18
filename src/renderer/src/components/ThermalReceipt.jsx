@@ -1,5 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Printer, X, FileText } from 'lucide-react';
+import { formatDisplayDate } from '../lib/date';
+
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function fmt(n) {
   return Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -8,8 +11,56 @@ function fmt(n) {
 export default function ThermalReceipt({ invoice, company, paymentInfo, onClose, defaultFormat = '80mm' }) {
   const [format, setFormat] = useState(defaultFormat); // '80mm' | '58mm'
   const receiptRef = useRef(null);
+  const panelRef = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  // Dialog keyboard contract: focus moves in, Tab stays inside, Escape closes,
+  // and focus returns to whatever opened the receipt.
+  useEffect(() => {
+    if (!invoice) return undefined;
+    const lastFocus = document.activeElement;
+    const panel = panelRef.current;
+    const nodes = () => Array.from(panel?.querySelectorAll(FOCUSABLE) || []);
+    const timer = window.setTimeout(() => {
+      const first = nodes()[0];
+      if (first) first.focus();
+      else panel?.focus();
+    }, 0);
+
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        closeRef.current?.();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = nodes();
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('keydown', onKeyDown);
+      if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+    };
+  }, [invoice]);
 
   if (!invoice) return null;
+
+  const operator = paymentInfo?.operator || invoice.created_by_name || '';
+  const terminal = paymentInfo?.terminal || invoice.terminal_id || '';
+  const paidAmount = Number(invoice.paid_amount ?? 0);
 
   const is58 = format === '58mm';
   const widthPx = is58 ? 220 : 300;
@@ -97,10 +148,13 @@ export default function ThermalReceipt({ invoice, company, paymentInfo, onClose,
         zIndex: 9999,
         padding: 16,
       }}
-      role="dialog"
-      aria-label="Thermal Receipt"
     >
       <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="thermal-receipt-title"
+        tabIndex={-1}
         style={{
           background: 'var(--paper)',
           border: '1px solid var(--line-strong)',
@@ -117,29 +171,28 @@ export default function ThermalReceipt({ invoice, company, paymentInfo, onClose,
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <FileText size={18} color="var(--accent)" />
-            <h3 style={{ fontSize: 15, fontWeight: 700, margin: 0 }}>Thermal Receipt</h3>
+            <h3 id="thermal-receipt-title" style={{ fontSize: 15, fontWeight: 700, margin: 0 }}>Thermal Receipt</h3>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <div className="seg" role="group" aria-label="Receipt size">
-              <button
-                type="button"
-                aria-selected={format === '80mm'}
-                onClick={() => setFormat('80mm')}
-                style={{ fontSize: 11, padding: '3px 8px' }}
-              >
-                80mm
-              </button>
-              <button
-                type="button"
-                aria-selected={format === '58mm'}
-                onClick={() => setFormat('58mm')}
-                style={{ fontSize: 11, padding: '3px 8px' }}
-              >
-                58mm
-              </button>
+              {['80mm', '58mm'].map((size) => (
+                <button
+                  key={size}
+                  type="button"
+                  aria-pressed={format === size}
+                  onClick={() => setFormat(size)}
+                  style={{
+                    fontSize: 11,
+                    padding: '3px 8px',
+                    ...(format === size ? { background: 'var(--ink)', color: 'var(--paper)' } : null),
+                  }}
+                >
+                  {size}
+                </button>
+              ))}
             </div>
             {onClose && (
-              <button className="btn btn-ghost btn-sm" onClick={onClose} style={{ padding: 4 }}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} style={{ padding: 4 }} aria-label="Close receipt">
                 <X size={16} />
               </button>
             )}
@@ -192,11 +245,11 @@ export default function ThermalReceipt({ invoice, company, paymentInfo, onClose,
             <div style={{ fontSize: is58 ? 9 : 10, marginBottom: 4 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>Rcpt: {invoice.invoice_no}</span>
-                <span>{invoice.invoice_date}</span>
+                <span>{formatDisplayDate(invoice.invoice_date)}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>Cust: {invoice.customer_name || 'Counter Sale'}</span>
-                <span>POS-1</span>
+                {(terminal || operator) && <span>{terminal || operator}</span>}
               </div>
               {invoice.customer_phone && <div>Tel: {invoice.customer_phone}</div>}
             </div>
@@ -288,8 +341,8 @@ export default function ThermalReceipt({ invoice, company, paymentInfo, onClose,
             {/* Payment Details */}
             <div style={{ borderTop: '1px dashed #000', margin: '4px 0', paddingTop: 3, fontSize: is58 ? 9 : 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>Paid ({paymentInfo?.mode || 'Cash'}):</span>
-                <span>₹{fmt(invoice.paid_amount || invoice.grand_total)}</span>
+                <span>{paidAmount >= Number(invoice.grand_total || 0) - 0.005 ? 'Paid' : 'Received'} ({paymentInfo?.mode || 'Cash'}):</span>
+                <span>₹{fmt(paidAmount)}</span>
               </div>
               {paymentInfo?.tendered && Number(paymentInfo.tendered) > Number(invoice.grand_total) && (
                 <>

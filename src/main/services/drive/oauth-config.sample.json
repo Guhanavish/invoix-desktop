@@ -1,0 +1,5 @@
+{
+  "clientId": "YOUR_INSTALLED_DESKTOP_CLIENT_ID.apps.googleusercontent.com",
+  "clientType": "installed",
+  "_comment": "Create a Desktop app (Installed) OAuth 2.0 Client ID in the same Google Cloud Console project as your web app. Never embed a confidential Web clientSecret in packaged Electron builds."
+}

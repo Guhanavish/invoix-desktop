@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FileText, Loader2, BarChart3, ArrowUpRight, Plus } from 'lucide-react';
+import { FileText, Loader2, BarChart3, ArrowUpRight, Plus, CheckCircle2, Circle, X } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Reveal, AnimatedList } from '../components/ui';
 import EmptyState from '../components/EmptyState';
@@ -9,6 +9,11 @@ import InvoiceStatus from '../components/InvoiceStatus';
 export default function Dashboard() {
   const [data, setData] = useState(null);
   const [collections, setCollections] = useState(null);
+  const [taxUnitCount, setTaxUnitCount] = useState(null);
+  const [driveReady, setDriveReady] = useState(null);
+  const [setupDismissed, setSetupDismissed] = useState(
+    () => localStorage.getItem('dashboardSetupDismissed') === '1'
+  );
   const [error, setError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const navigate = useNavigate();
@@ -50,10 +55,12 @@ export default function Dashboard() {
   }];
   useEffect(() => {
     const companyId = localStorage.getItem('activeCompanyId');
+    const numericCompanyId = Number(companyId) || 1;
     let cancelled = false;
     setCollections(null);
+    setData(null);
     window.electronAPI?.collectionsGetWorkspace?.({
-      companyId: Number(companyId) || 1
+      companyId: numericCompanyId
     }).then(result => {
       if (!cancelled) setCollections(result);
     }).catch(() => {
@@ -61,6 +68,12 @@ export default function Dashboard() {
         error: true
       });
     });
+    Promise.resolve(window.electronAPI?.listTaxUnits?.(numericCompanyId))
+      .then(list => { if (!cancelled) setTaxUnitCount(Array.isArray(list) ? list.length : 0); })
+      .catch(() => { if (!cancelled) setTaxUnitCount(0); });
+    Promise.resolve(window.electronAPI?.driveStatus?.())
+      .then(status => { if (!cancelled) setDriveReady(Boolean(status?.connected && status?.hasSyncKey)); })
+      .catch(() => { if (!cancelled) setDriveReady(false); });
     setError('');
     Promise.resolve(window.electronAPI?.getDashboardData(companyId || null)).then(result => {
       if (!cancelled) {
@@ -69,13 +82,13 @@ export default function Dashboard() {
     }).catch(() => {
       if (!cancelled) setError('Unable to load the dashboard. Please try again.');
     });
-    const interval = setInterval(() => {
-      const storedId = localStorage.getItem('activeCompanyId');
-      if (storedId !== companyId) setReloadKey(k => k + 1);
-    }, 500);
+    // Company changes arrive as an explicit event (Settings, switcher) instead
+    // of polling localStorage every 500 ms.
+    const onCompanyChanged = () => setReloadKey(k => k + 1);
+    window.addEventListener('invoix:company-changed', onCompanyChanged);
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      window.removeEventListener('invoix:company-changed', onCompanyChanged);
     };
   }, [reloadKey]);
   const formatCurrency = val => new Intl.NumberFormat('en-IN', {
@@ -99,6 +112,14 @@ export default function Dashboard() {
       </div>;
   }
   const outstanding = formatCurrency(data.totalPending);
+  const setupItems = [
+    { key: 'gstin', label: 'Add your GSTIN', hint: 'Printed on every tax invoice', done: Boolean(collections?.company?.gstin), go: () => navigate('/settings') },
+    { key: 'taxUnit', label: 'Create a tax unit', hint: 'GST state registration for this company', done: (taxUnitCount || 0) > 0, go: () => navigate('/tax-units') },
+    { key: 'customer', label: 'Add your first customer', hint: 'Parties you bill', done: Number(data?.totalCustomers || 0) > 0, go: () => navigate('/customers') },
+    { key: 'drive', label: 'Connect Google Drive backup', hint: 'Encrypted off-site backup of your books', done: Boolean(driveReady), go: () => navigate('/settings') },
+  ];
+  const setupPending = setupItems.filter((item) => !item.done);
+  const showSetup = !setupDismissed && collections !== null && setupPending.length > 0;
   return <div className="page atelier-dashboard">
       <Reveal>
         <header className="dash-hero">
@@ -118,6 +139,39 @@ export default function Dashboard() {
           </div>
         </header>
       </Reveal>
+
+      {showSetup && (
+        <Reveal>
+          <section className="card card-pad" style={{ marginBottom: 18 }} aria-label="Setup checklist">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 10 }}>
+              <div>
+                <h2 className="dash-panel-title" style={{ margin: 0 }}>Finish setting up</h2>
+                <div className="small text-muted">{setupPending.length} of {setupItems.length} steps left</div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                aria-label="Dismiss setup checklist"
+                onClick={() => { localStorage.setItem('dashboardSetupDismissed', '1'); setSetupDismissed(true); }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ display: 'grid', gap: 6 }}>
+              {setupItems.map((item) => (
+                <div key={item.key} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '6px 0' }}>
+                  {item.done ? <CheckCircle2 size={16} color="var(--success)" /> : <Circle size={16} color="var(--stone-light)" />}
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: item.done ? 'var(--stone)' : 'var(--ink)', textDecoration: item.done ? 'line-through' : 'none' }}>{item.label}</div>
+                    <div className="small text-muted">{item.hint}</div>
+                  </div>
+                  {!item.done && <button type="button" className="btn btn-secondary btn-sm" onClick={item.go}>Open</button>}
+                </div>
+              ))}
+            </div>
+          </section>
+        </Reveal>
+      )}
 
       <section className="atelier-receivables" aria-label="Accounts receivable">
         <div className="atelier-artwork" aria-hidden="true" />
